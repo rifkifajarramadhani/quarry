@@ -53,6 +53,17 @@ The script prints the path to the VSIX. Install it in VS Code with
 **Extensions: Install from VSIX…**. The VSIX includes `dbcored` and can run
 offline.
 
+To install the VSIX in a temporary VS Code profile and test it with a
+disposable SQLite database, run this from `extension/` on Linux.
+
+```sh
+xvfb-run -a node scripts/smoke-vsix.mjs quarry-linux-x64-*.vsix
+```
+
+On a Linux desktop you can omit `xvfb-run -a`. The test downloads VS Code
+1.95.3, runs SQL from the editor, checks the rows in the webview, and
+verifies that restarting the sidecar leaves the database unchanged.
+
 ## Privacy
 
 The core logs to the **DB Client: Core** output channel. It never logs SQL

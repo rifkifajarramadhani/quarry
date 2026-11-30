@@ -59,7 +59,7 @@ Set up the polyglot repository structure, strict formatting/linting, and automat
 - [x] Configure Cargo release profile (`lto = "thin"`, `codegen-units = 1`, `strip = true`, `opt-level = 3`, `panic = "unwind"`) and driver feature flags (`sqlite` enabled by default for Phase 0)
 - [x] Initialize `extension/` and `extension/webview-grid/` with a pinned package manager + lockfile, strict `tsconfig.json`, and checked-in Biome configuration (`check`, `typecheck`, `test`, `build` scripts)
 - [x] Add `.gitignore` keeping credentials, local DBs, exports, spill files, logs, and build artifacts out of Git
-- [ ] Add GitHub Actions PR workflow running `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, `cargo test --locked --workspace --all-features`, `cargo deny check`, and TS `check` / `typecheck` / `test`
+- [x] Add GitHub Actions PR workflow running `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, `cargo test --locked --workspace --all-features`, `cargo deny check`, and TS `check` / `typecheck` / `test`
 
 ### Milestone 0.2: Domain ports and SQLite driver
 
@@ -88,7 +88,7 @@ Lock the wire contract and generate TypeScript types from Rust before building t
 
 - [x] Define Phase 0 wire DTOs in `dbcore-protocol`: `initialize` (with integer `protocolVersion`), `db/connect`, `db/disconnect`, `db/execute`, `db/queryEvent`, `db/fetchRows`, `db/cancel`, `db/disposeResult`, and JSON-RPC error payload (`data.code`)
 - [x] Encode row pages as JSON arrays (`[[1, "a"], ...]`), preserving `i64` outside `±2^53` and `Decimal` as strings, and enforce `limit <= 2000` at the RPC boundary
-- [ ] Wire Rust-to-TS type generation (`ts-rs` or `specta`) writing tracked types into `extension/src/protocol/` and add a CI drift check + golden JSON serialization fixtures
+- [x] Wire Rust-to-TS type generation (`ts-rs` or `specta`) writing tracked types into `extension/src/protocol/` and add a CI drift check + golden JSON serialization fixtures
 - [x] Build `crates/dbcored` with `--stdio` (LSP `Content-Length` framing over stdin/stdout, JSON `tracing` spans to stderr) and a minimal `dbcored repl` mode for standalone debugging
 - [x] Add a lint/test ensuring zero non-protocol output reaches `stdout` and verify `initialize` responds in `< 50 ms`
 
@@ -106,8 +106,8 @@ Connect VS Code to `dbcored` with full lifecycle discipline and the thinnest usa
 Prove packaging and end-to-end execution early rather than at the end of MVP.
 
 - [x] Add build script bundling the release `dbcored` binary into `extension/` and producing `vsce package --target linux-x64`
-- [ ] Add CI job that builds the `linux-x64` VSIX, extracts/launches the packaged `dbcored`, verifies `initialize` succeeds within `< 50 ms`, and validates binary size baseline
-- [ ] Add `@vscode/test-electron` end-to-end smoke test: activate extension, open disposable SQLite DB, execute a `.sql` query from an editor, assert rows appear in the results panel, and verify clean recovery after killing `dbcored`
+- [x] Add CI job that builds the `linux-x64` VSIX, extracts/launches the packaged `dbcored`, verifies `initialize` succeeds within `< 50 ms`, and validates binary size baseline
+- [x] Add `@vscode/test-electron` end-to-end smoke test: activate extension, open disposable SQLite DB, execute a `.sql` query from an editor, assert rows appear in the results panel, and verify clean recovery after killing `dbcored`
 
 ### Phase 0 exit gate
 
