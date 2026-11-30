@@ -257,6 +257,13 @@ fn round_trips_a_query_with_pure_stdout_and_redacted_logs() {
         "db/execute",
         json!({"sessionId": session, "sql": "CREATE TABLE t (x INTEGER)"}),
     );
+    assert!(
+        !core
+            .pending
+            .iter()
+            .any(|frame| frame["params"]["queryId"] == create["queryId"]),
+        "query events must follow the execute response"
+    );
     let outcome = core.outcome(create["queryId"].as_str().expect("query id"));
     assert_eq!(outcome["kind"], "finished", "{outcome}");
 

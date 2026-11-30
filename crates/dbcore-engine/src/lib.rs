@@ -16,4 +16,6 @@ pub use events::{PROGRESS_INTERVAL, QueryEvent, QueryEventKind, QueryEventSink};
 pub use ids::{QueryId, ResultId, SessionId};
 pub use registry::DriverRegistry;
 pub use result_store::{DEFAULT_CHUNK_ROWS, Page, ResultStore};
-pub use session::{EngineConfig, ExecTarget, ExecuteAccepted, SessionInfo, SessionManager};
+pub use session::{
+    EngineConfig, ExecTarget, ExecuteAccepted, PreparedExecution, SessionInfo, SessionManager,
+};

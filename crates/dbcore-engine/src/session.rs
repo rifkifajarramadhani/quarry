@@ -69,6 +69,36 @@ pub struct ExecuteAccepted {
     pub statement: Range<usize>,
 }
 
+/// A reserved place in the session queue. The caller can acknowledge the
+/// query ID before submitting it, so no progress event overtakes the reply.
+pub struct PreparedExecution {
+    accepted: ExecuteAccepted,
+    job: Job,
+    permit: mpsc::OwnedPermit<Command>,
+    shared: Arc<Shared>,
+}
+
+impl PreparedExecution {
+    #[must_use]
+    pub fn accepted(&self) -> &ExecuteAccepted {
+        &self.accepted
+    }
+
+    pub fn submit(self) -> ExecuteAccepted {
+        lock(&self.shared.queries).insert(self.job.query_id.clone(), self.job.control.clone());
+        self.permit.send(Command::Execute(self.job));
+        self.accepted
+    }
+}
+
+impl std::fmt::Debug for PreparedExecution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedExecution")
+            .field("accepted", &self.accepted)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionInfo {
     pub session_id: SessionId,
@@ -254,6 +284,16 @@ impl SessionManager {
         sql: &str,
         target: ExecTarget,
     ) -> Result<ExecuteAccepted, EngineError> {
+        Ok(self.prepare_execute(session_id, sql, target)?.submit())
+    }
+
+    /// Validates the statement and reserves room in the session queue.
+    pub fn prepare_execute(
+        &self,
+        session_id: &SessionId,
+        sql: &str,
+        target: ExecTarget,
+    ) -> Result<PreparedExecution, EngineError> {
         let range = resolve_statement(sql, target)?;
         let statement = Statement::new(&sql[range.clone()]);
         let handle = lock(&self.shared.sessions)
@@ -261,20 +301,10 @@ impl SessionManager {
             .cloned()
             .ok_or_else(|| EngineError::SessionNotFound(session_id.to_string()))?;
 
-        let query_id = QueryId::generate();
-        let control = Arc::new(QueryControl {
-            session: session_id.clone(),
-            cancelled: AtomicBool::new(false),
-        });
-        lock(&self.shared.queries).insert(query_id.clone(), control.clone());
-        let job = Job {
-            query_id: query_id.clone(),
-            statement,
-            control,
-        };
-        if let Err(err) = handle.commands.try_send(Command::Execute(job)) {
-            lock(&self.shared.queries).remove(&query_id);
-            return Err(match err {
+        let permit = handle
+            .commands
+            .try_reserve_owned()
+            .map_err(|err| match err {
                 mpsc::error::TrySendError::Full(_) => EngineError::InvalidRequest(
                     "the session has too many queued queries; wait or cancel one".into(),
                 ),
@@ -282,11 +312,25 @@ impl SessionManager {
                     lock(&self.shared.sessions).remove(session_id);
                     EngineError::SessionNotFound(session_id.to_string())
                 }
-            });
-        }
-        Ok(ExecuteAccepted {
-            query_id,
-            statement: range,
+            })?;
+        let query_id = QueryId::generate();
+        let control = Arc::new(QueryControl {
+            session: session_id.clone(),
+            cancelled: AtomicBool::new(false),
+        });
+        let job = Job {
+            query_id: query_id.clone(),
+            statement,
+            control,
+        };
+        Ok(PreparedExecution {
+            accepted: ExecuteAccepted {
+                query_id,
+                statement: range,
+            },
+            job,
+            permit,
+            shared: self.shared.clone(),
         })
     }
 
@@ -387,7 +431,7 @@ async fn run_session(
 
     // Fail whatever is still queued so every query gets a final event.
     commands.close();
-    while let Ok(command) = commands.try_recv() {
+    while let Some(command) = commands.recv().await {
         match command {
             Command::Execute(job) => {
                 lock(&shared.queries).remove(&job.query_id);

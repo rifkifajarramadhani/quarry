@@ -9,8 +9,8 @@ use std::time::Instant;
 
 use dbcore_domain::{Credentials, SecretString};
 use dbcore_engine::{
-    DEFAULT_CHUNK_ROWS, DriverRegistry, EngineConfig, ExecTarget, QueryEvent, QueryEventSink,
-    QueryId, ResultId, ResultStore, SessionId, SessionManager,
+    DEFAULT_CHUNK_ROWS, DriverRegistry, EngineConfig, ExecTarget, PreparedExecution, QueryEvent,
+    QueryEventSink, QueryId, ResultId, ResultStore, SessionId, SessionManager,
 };
 use dbcore_protocol::{
     self as wire, Cell, ErrorCode, MAX_PAGE_LIMIT, PROTOCOL_VERSION, methods, rpc_codes,
@@ -216,9 +216,20 @@ impl Server {
         let server = self.clone();
         tokio::spawn(async move {
             let started = Instant::now();
-            let outcome = AssertUnwindSafe(server.dispatch(&method, params))
-                .catch_unwind()
-                .await;
+            let outcome = AssertUnwindSafe(async {
+                if method == methods::EXECUTE {
+                    server
+                        .prepare_execute(params)
+                        .map(|(response, execution)| (response, Some(execution)))
+                } else {
+                    server
+                        .dispatch(&method, params)
+                        .await
+                        .map(|response| (response, None))
+                }
+            })
+            .catch_unwind()
+            .await;
             let result = outcome.unwrap_or_else(|_| {
                 tracing::error!(method = %method, "request handler panicked");
                 Err(RpcError::internal(
@@ -226,7 +237,15 @@ impl Server {
                 ))
             });
             let level_ok = result.is_ok();
-            server.out.respond(id, result);
+            match result {
+                Ok((response, execution)) => {
+                    server.out.respond(id, Ok(response));
+                    if let Some(execution) = execution {
+                        execution.submit();
+                    }
+                }
+                Err(err) => server.out.respond(id, Err(err)),
+            }
             tracing::debug!(
                 method = %method,
                 ok = level_ok,
@@ -304,7 +323,6 @@ impl Server {
                     .await?;
                 to_value(&wire::EmptyResult {})
             }
-            methods::EXECUTE => self.execute(params),
             methods::FETCH_ROWS => self.fetch_rows(params),
             methods::CANCEL => {
                 let p: wire::CancelParams = parse(params)?;
@@ -344,7 +362,10 @@ impl Server {
         })
     }
 
-    fn execute(&self, params: Option<Value>) -> Result<Value, RpcError> {
+    fn prepare_execute(
+        &self,
+        params: Option<Value>,
+    ) -> Result<(Value, PreparedExecution), RpcError> {
         let p: wire::ExecuteParams = parse(params)?;
         let target = match p.cursor_offset {
             None => ExecTarget::Verbatim,
@@ -355,21 +376,23 @@ impl Server {
                     .ok_or_else(|| RpcError::invalid_params("cursorOffset is outside the text"))?,
             },
         };
-        let accepted = self
-            .engine
-            .execute(&SessionId::from(p.session_id), &p.sql, target)?;
+        let execution =
+            self.engine
+                .prepare_execute(&SessionId::from(p.session_id), &p.sql, target)?;
+        let accepted = execution.accepted();
         let to_utf16 = |byte: usize| {
             byte_to_utf16(&p.sql, byte)
                 .and_then(|o| u32::try_from(o).ok())
                 .ok_or_else(|| RpcError::internal("statement range is not on a character boundary"))
         };
-        to_value(&wire::ExecuteResult {
+        let response = to_value(&wire::ExecuteResult {
             query_id: accepted.query_id.to_string(),
             statement_range: wire::TextRange {
                 start: to_utf16(accepted.statement.start)?,
                 end: to_utf16(accepted.statement.end)?,
             },
-        })
+        })?;
+        Ok((response, execution))
     }
 
     fn fetch_rows(&self, params: Option<Value>) -> Result<Value, RpcError> {

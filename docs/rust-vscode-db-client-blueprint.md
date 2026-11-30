@@ -204,7 +204,7 @@ The protocol is **command plus pull**. `db/execute` returns at once with a `quer
 
 1. User presses Ctrl+Enter. The extension finds the statement under the cursor and sends `db/execute`.
 2. The core splits the script into statements and creates one `resultId` per statement that returns rows.
-3. The core emits `columns`, then `progress` (row count, elapsed) at most every 100 ms.
+3. The core replies with the query ID before emitting any events for it. It emits `columns`, then `progress` (row count, elapsed) at most every 100 ms.
 4. The webview asks for rows 0–199 through the extension, then more as the user scrolls.
 5. `finished` carries the summary: rows, affected count, duration, notices, truncated flag.
 
