@@ -222,7 +222,7 @@ fn run_statement(
             .collect::<Result<Row, DbError>>()?;
         batch.push(values);
         returned += 1;
-        if batch.len() >= BATCH_ROWS || batch_started.elapsed() >= BATCH_MAX_AGE {
+        if returned == 1 || batch.len() >= BATCH_ROWS || batch_started.elapsed() >= BATCH_MAX_AGE {
             send(tx, Chunk::Rows(mem::take(&mut batch)))?;
             batch_started = Instant::now();
         }

@@ -642,7 +642,7 @@ impl RowSink for StoreSink<'_> {
             self.flush();
         }
         let now = Instant::now();
-        if now.duration_since(self.last_progress) >= PROGRESS_INTERVAL {
+        if self.rows == 1 || now.duration_since(self.last_progress) >= PROGRESS_INTERVAL {
             self.flush();
             self.last_progress = now;
             self.shared.emit(

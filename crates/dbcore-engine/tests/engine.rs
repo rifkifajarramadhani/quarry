@@ -215,6 +215,29 @@ async fn progress_events_are_throttled() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn the_first_row_is_available_while_the_next_is_pending() {
+    let mut h = harness(EngineConfig::default());
+    let session = connect(&h).await;
+    let query = run(&h.manager, &session, "slow 2 20");
+    let event = h
+        .wait_for(&query, |kind| {
+            matches!(kind, QueryEventKind::Progress { .. })
+        })
+        .await;
+    let QueryEventKind::Progress {
+        result_id, rows, ..
+    } = event
+    else {
+        panic!("expected first-row progress");
+    };
+    assert_eq!(rows, 1);
+    let page = h.results.fetch_rows(&result_id, 0, 200).unwrap();
+    assert_eq!(ints(&page.rows), [0]);
+    assert!(!page.complete);
+    h.outcome(&query).await;
+}
+
 #[tokio::test]
 async fn a_panic_fails_only_its_own_session() {
     let mut h = harness(EngineConfig::default());
