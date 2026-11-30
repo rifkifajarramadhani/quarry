@@ -1,0 +1,32 @@
+# Rust build output
+/target/
+
+# Node / extension build output
+node_modules/
+/extension/dist/
+/extension/out/
+/extension/bin/
+/extension/.vscode-test/
+*.vsix
+
+# Local databases, exports, spill files, and logs
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.spill
+*.log
+/exports/
+
+# Credentials and local settings
+.env
+.env.*
+*.pem
+*.key
+.claude/settings.local.json
+
+# Editors and OS
+.DS_Store
+.idea/

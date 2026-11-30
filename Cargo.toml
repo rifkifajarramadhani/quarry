@@ -1,0 +1,51 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "UNLICENSED"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+# stdout is reserved for LSP protocol frames; a stray print corrupts the stream.
+print_stdout = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unwrap_used = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+# Session actors catch panics so one failing session cannot take down dbcored.
+panic = "unwind"
+
+[workspace.dependencies]
+dbcore-domain = { path = "crates/dbcore-domain" }
+dbcore-engine = { path = "crates/dbcore-engine" }
+dbcore-sql = { path = "crates/dbcore-sql" }
+dbcore-protocol = { path = "crates/dbcore-protocol" }
+dbcore-driver-sqlite = { path = "crates/dbcore-driver-sqlite" }
+
+async-trait = "0.1.92"
+time = { version = "0.3.55", default-features = false, features = ["std", "formatting", "macros"] }
+futures = { version = "0.3.34", default-features = false, features = ["std", "async-await"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+secrecy = "0.10.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", default-features = false }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "fmt", "json", "env-filter"] }
+ts-rs = "12.0.1"
+uuid = { version = "1.29.3", default-features = false, features = ["std"] }

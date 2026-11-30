@@ -1,0 +1,11 @@
+[package]
+name = "dbcore-driver-sqlite"
+description = "Quarry SQLite driver adapter (rusqlite on spawn_blocking)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

@@ -55,10 +55,10 @@ Enforce these rules from the first commit so later phases never require a rewrit
 
 Set up the polyglot repository structure, strict formatting/linting, and automated checks before writing application logic.
 
-- [ ] Initialize Cargo workspace (`Cargo.toml`, `rust-toolchain.toml`, `deny.toml`) with crate skeletons: `crates/dbcore-domain`, `crates/dbcore-engine`, `crates/dbcore-sql`, `crates/dbcore-driver-sqlite`, `crates/dbcore-protocol`, and `crates/dbcored`
+- [x] Initialize Cargo workspace (`Cargo.toml`, `rust-toolchain.toml`, `deny.toml`) with crate skeletons: `crates/dbcore-domain`, `crates/dbcore-engine`, `crates/dbcore-sql`, `crates/dbcore-driver-sqlite`, `crates/dbcore-protocol`, and `crates/dbcored`
 - [ ] Configure Cargo release profile (`lto = "thin"`, `codegen-units = 1`, `strip = true`, `opt-level = 3`, `panic = "unwind"`) and driver feature flags (`sqlite` enabled by default for Phase 0)
 - [ ] Initialize `extension/` and `extension/webview-grid/` with a pinned package manager + lockfile, strict `tsconfig.json`, and checked-in Biome configuration (`check`, `typecheck`, `test`, `build` scripts)
-- [ ] Add `.gitignore` keeping credentials, local DBs, exports, spill files, logs, and build artifacts out of Git
+- [x] Add `.gitignore` keeping credentials, local DBs, exports, spill files, logs, and build artifacts out of Git
 - [ ] Add GitHub Actions PR workflow running `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, `cargo test --locked --workspace --all-features`, `cargo deny check`, and TS `check` / `typecheck` / `test`
 
 ### Milestone 0.2: Domain ports and SQLite driver
