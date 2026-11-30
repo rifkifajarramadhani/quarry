@@ -1,0 +1,10 @@
+{
+  "processId": 4242,
+  "clientInfo": { "name": "Visual Studio Code", "version": "1.95.0" },
+  "rootUri": null,
+  "capabilities": {},
+  "initializationOptions": {
+    "protocolVersion": 1,
+    "globalStoragePath": "/tmp/quarry"
+  }
+}

@@ -86,8 +86,8 @@ Prove session ownership, panic containment, and command-plus-pull paging without
 
 Lock the wire contract and generate TypeScript types from Rust before building the extension UI.
 
-- [ ] Define Phase 0 wire DTOs in `dbcore-protocol`: `initialize` (with integer `protocolVersion`), `db/connect`, `db/disconnect`, `db/execute`, `db/queryEvent`, `db/fetchRows`, `db/cancel`, `db/disposeResult`, and JSON-RPC error payload (`data.code`)
-- [ ] Encode row pages as JSON arrays (`[[1, "a"], ...]`), preserving `i64` outside `±2^53` and `Decimal` as strings, and enforce `limit <= 2000` at the RPC boundary
+- [x] Define Phase 0 wire DTOs in `dbcore-protocol`: `initialize` (with integer `protocolVersion`), `db/connect`, `db/disconnect`, `db/execute`, `db/queryEvent`, `db/fetchRows`, `db/cancel`, `db/disposeResult`, and JSON-RPC error payload (`data.code`)
+- [x] Encode row pages as JSON arrays (`[[1, "a"], ...]`), preserving `i64` outside `±2^53` and `Decimal` as strings, and enforce `limit <= 2000` at the RPC boundary
 - [ ] Wire Rust-to-TS type generation (`ts-rs` or `specta`) writing tracked types into `extension/src/protocol/` and add a CI drift check + golden JSON serialization fixtures
 - [ ] Build `crates/dbcored` with `--stdio` (LSP `Content-Length` framing over stdin/stdout, JSON `tracing` spans to stderr) and a minimal `dbcored repl` mode for standalone debugging
 - [ ] Add a lint/test ensuring zero non-protocol output reaches `stdout` and verify `initialize` responds in `< 50 ms`

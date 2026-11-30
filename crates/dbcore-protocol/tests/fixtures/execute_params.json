@@ -1,0 +1,5 @@
+{
+  "cursorOffset": 12,
+  "sessionId": "s-1",
+  "sql": "SELECT 1;\nSELECT 2;"
+}

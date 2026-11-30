@@ -1,0 +1,11 @@
+{
+  "capabilities": {},
+  "drivers": [
+    "sqlite"
+  ],
+  "protocolVersion": 1,
+  "serverInfo": {
+    "name": "dbcored",
+    "version": "0.1.0"
+  }
+}

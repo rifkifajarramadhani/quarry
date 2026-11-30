@@ -1,0 +1,229 @@
+//! Golden JSON fixtures pin the wire shapes. A failing test here means the
+//! protocol changed: keep changes additive, then refresh the fixtures with
+//! `UPDATE_FIXTURES=1 cargo test -p dbcore-protocol --test golden` and review
+//! the diff.
+
+use std::path::PathBuf;
+
+use dbcore_protocol::{
+    BinaryPreview, CancelParams, Capabilities, Cell, Column, ConnectParams, ConnectResult,
+    DriverName, ErrorCode, ErrorData, ExecuteParams, ExecuteResult, FetchRowsParams,
+    FetchRowsResult, InitializeParams, InitializeResult, LspServerCapabilities, QueryError,
+    QueryEvent, QueryEventParams, ServerInfo, TextRange,
+};
+use secrecy::ExposeSecret;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+fn fixture_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(format!("{name}.json"))
+}
+
+fn read_fixture(name: &str) -> Value {
+    let text = std::fs::read_to_string(fixture_path(name))
+        .unwrap_or_else(|e| panic!("missing fixture {name}: {e}"));
+    serde_json::from_str(&text).expect("fixture is valid JSON")
+}
+
+/// Serializes `value`, compares it to the fixture, and checks the fixture
+/// still deserializes to the same value (backward compatibility).
+fn assert_golden<T>(name: &str, value: &T)
+where
+    T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug,
+{
+    let actual = serde_json::to_value(value).expect("serializable");
+    if std::env::var_os("UPDATE_FIXTURES").is_some() {
+        let mut text = serde_json::to_string_pretty(&actual).expect("serializable");
+        text.push('\n');
+        std::fs::write(fixture_path(name), text).expect("fixture written");
+    }
+    let expected = read_fixture(name);
+    assert_eq!(actual, expected, "wire shape of {name} changed");
+    let parsed: T = serde_json::from_value(expected).expect("fixture parses");
+    assert_eq!(
+        &parsed, value,
+        "fixture {name} no longer parses to the same value"
+    );
+}
+
+#[test]
+fn initialize() {
+    let params: InitializeParams = serde_json::from_value(read_fixture("initialize_params"))
+        .expect("LSP initialize params parse, ignoring unknown fields");
+    let options = params.initialization_options.unwrap();
+    assert_eq!(options.protocol_version, 1);
+    assert_eq!(options.global_storage_path.as_deref(), Some("/tmp/quarry"));
+
+    assert_golden(
+        "initialize_result",
+        &InitializeResult {
+            capabilities: LspServerCapabilities {},
+            server_info: ServerInfo {
+                name: "dbcored".into(),
+                version: "0.1.0".into(),
+            },
+            protocol_version: 1,
+            drivers: vec![DriverName::Sqlite],
+        },
+    );
+}
+
+#[test]
+fn connect() {
+    let params: ConnectParams = serde_json::from_value(read_fixture("connect_params")).unwrap();
+    assert_eq!(params.profile_id, "p1");
+    assert_eq!(
+        params.secret.as_ref().map(|s| s.expose_secret().to_owned()),
+        Some("sentinel-password".into())
+    );
+    assert!(
+        !format!("{params:?}").contains("sentinel-password"),
+        "Debug must redact the secret"
+    );
+
+    assert_golden(
+        "connect_result",
+        &ConnectResult {
+            session_id: "s-1".into(),
+            server_version: "SQLite 3.50.0".into(),
+            capabilities: Capabilities {
+                cancel: true,
+                transactions: true,
+                schemas: false,
+                introspection: true,
+            },
+        },
+    );
+}
+
+#[test]
+fn execute_and_cancel() {
+    assert_golden(
+        "execute_params",
+        &ExecuteParams {
+            session_id: "s-1".into(),
+            sql: "SELECT 1;\nSELECT 2;".into(),
+            cursor_offset: Some(12),
+        },
+    );
+    let verbatim: ExecuteParams =
+        serde_json::from_str(r#"{"sessionId":"s-1","sql":"SELECT 1"}"#).unwrap();
+    assert_eq!(verbatim.cursor_offset, None);
+
+    assert_golden(
+        "execute_result",
+        &ExecuteResult {
+            query_id: "q-1".into(),
+            statement_range: TextRange { start: 10, end: 18 },
+        },
+    );
+    assert_golden(
+        "cancel_params",
+        &CancelParams {
+            query_id: "q-1".into(),
+        },
+    );
+}
+
+#[test]
+fn query_events() {
+    let events = vec![
+        QueryEventParams {
+            query_id: "q-1".into(),
+            event: QueryEvent::Started {},
+        },
+        QueryEventParams {
+            query_id: "q-1".into(),
+            event: QueryEvent::Columns {
+                result_id: "r-1".into(),
+                columns: vec![Column {
+                    name: "id".into(),
+                    type_name: Some("INTEGER".into()),
+                }],
+            },
+        },
+        QueryEventParams {
+            query_id: "q-1".into(),
+            event: QueryEvent::Progress {
+                result_id: "r-1".into(),
+                row_count: 1024,
+                elapsed_ms: 100,
+            },
+        },
+        QueryEventParams {
+            query_id: "q-1".into(),
+            event: QueryEvent::Finished {
+                result_id: Some("r-1".into()),
+                row_count: 2000,
+                rows_affected: None,
+                elapsed_ms: 140,
+                truncated: false,
+            },
+        },
+        QueryEventParams {
+            query_id: "q-2".into(),
+            event: QueryEvent::Failed {
+                error: QueryError {
+                    code: ErrorCode::SqlError,
+                    message: "near \"SELEC\": syntax error".into(),
+                    sqlstate: None,
+                    position: Some(1),
+                },
+                elapsed_ms: 2,
+            },
+        },
+    ];
+    assert_golden("query_events", &events);
+}
+
+#[test]
+fn fetch_rows() {
+    assert_golden(
+        "fetch_rows_params",
+        &FetchRowsParams {
+            result_id: "r-1".into(),
+            offset: 0,
+            limit: 200,
+        },
+    );
+    assert_golden(
+        "fetch_rows_result",
+        &FetchRowsResult {
+            rows: vec![
+                vec![
+                    Cell::Int(1),
+                    Cell::Text("9007199254740993".into()),
+                    Cell::Float(2.5),
+                    Cell::Null,
+                ],
+                vec![
+                    Cell::Bool(true),
+                    Cell::Text("12.3400".into()),
+                    Cell::Binary(BinaryPreview {
+                        len: 3,
+                        preview_hex: "00ff10".into(),
+                    }),
+                    Cell::Text(String::new()),
+                ],
+            ],
+            total_known: 2,
+            complete: true,
+            truncated: false,
+        },
+    );
+}
+
+#[test]
+fn error_data() {
+    assert_golden(
+        "error_data",
+        &ErrorData {
+            code: ErrorCode::InvalidParams,
+            sqlstate: None,
+            position: None,
+        },
+    );
+}

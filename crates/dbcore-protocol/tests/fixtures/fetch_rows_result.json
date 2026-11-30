@@ -1,0 +1,22 @@
+{
+  "complete": true,
+  "rows": [
+    [
+      1,
+      "9007199254740993",
+      2.5,
+      null
+    ],
+    [
+      true,
+      "12.3400",
+      {
+        "len": 3,
+        "previewHex": "00ff10"
+      },
+      ""
+    ]
+  ],
+  "totalKnown": 2,
+  "truncated": false
+}

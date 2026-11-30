@@ -1,0 +1,10 @@
+{
+  "capabilities": {
+    "cancel": true,
+    "introspection": true,
+    "schemas": false,
+    "transactions": true
+  },
+  "serverVersion": "SQLite 3.50.0",
+  "sessionId": "s-1"
+}

@@ -1,0 +1,9 @@
+{
+  "profileId": "p1",
+  "config": {
+    "driver": "sqlite",
+    "path": "/tmp/quarry/test.db",
+    "createIfMissing": true
+  },
+  "secret": "sentinel-password"
+}
