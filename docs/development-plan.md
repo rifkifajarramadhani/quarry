@@ -90,7 +90,7 @@ Lock the wire contract and generate TypeScript types from Rust before building t
 - [x] Encode row pages as JSON arrays (`[[1, "a"], ...]`), preserving `i64` outside `±2^53` and `Decimal` as strings, and enforce `limit <= 2000` at the RPC boundary
 - [ ] Wire Rust-to-TS type generation (`ts-rs` or `specta`) writing tracked types into `extension/src/protocol/` and add a CI drift check + golden JSON serialization fixtures
 - [x] Build `crates/dbcored` with `--stdio` (LSP `Content-Length` framing over stdin/stdout, JSON `tracing` spans to stderr) and a minimal `dbcored repl` mode for standalone debugging
-- [ ] Add a lint/test ensuring zero non-protocol output reaches `stdout` and verify `initialize` responds in `< 50 ms`
+- [x] Add a lint/test ensuring zero non-protocol output reaches `stdout` and verify `initialize` responds in `< 50 ms`
 
 ### Milestone 0.5: Thin VS Code extension and minimal results webview
 
@@ -105,7 +105,7 @@ Connect VS Code to `dbcored` with full lifecycle discipline and the thinnest usa
 
 Prove packaging and end-to-end execution early rather than at the end of MVP.
 
-- [ ] Add build script bundling the release `dbcored` binary into `extension/` and producing `vsce package --target linux-x64`
+- [x] Add build script bundling the release `dbcored` binary into `extension/` and producing `vsce package --target linux-x64`
 - [ ] Add CI job that builds the `linux-x64` VSIX, extracts/launches the packaged `dbcored`, verifies `initialize` succeeds within `< 50 ms`, and validates binary size baseline
 - [ ] Add `@vscode/test-electron` end-to-end smoke test: activate extension, open disposable SQLite DB, execute a `.sql` query from an editor, assert rows appear in the results panel, and verify clean recovery after killing `dbcored`
 

@@ -1,5 +1,9 @@
 packages:
   - webview-grid
 
+# Only esbuild needs its install script (it fetches its platform binary).
+# vsce-sign is only used to verify Marketplace signatures, which packaging
+# does not need.
 allowBuilds:
   esbuild: true
+  "@vscode/vsce-sign": false

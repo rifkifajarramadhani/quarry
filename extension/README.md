@@ -1,0 +1,59 @@
+# Quarry
+
+Quarry is a database client for VS Code. A Rust core (`dbcored`) runs
+SQLite connections and queries in a separate process. Phase 0 supports one
+statement at a time and displays the results in a paged table.
+
+## Use it
+
+1. Open a `.sql` file (or a new editor with the SQL language).
+2. Run **DB Client: Open SQLite Database…** and pick a database file. The
+   current SQL editor is bound to it.
+3. Put the cursor in a statement and press `Ctrl+Enter` (`Cmd+Enter` on
+   macOS). A non-empty selection runs exactly as selected and must hold one
+   statement.
+
+The **Quarry** panel shows up to 200 rows per page by default, along with
+the row count and duration. It displays `NULL` distinctly from empty text.
+Use **DB Client: Cancel Query** or the panel's **Cancel** button to stop a
+running query.
+
+If the core crashes or stops answering, Quarry restarts it and offers to
+reconnect. It never re-runs SQL on its own.
+
+## Commands
+
+| Command                              | What it does                                               |
+| ------------------------------------ | ---------------------------------------------------------- |
+| DB Client: Open SQLite Database…     | Opens a SQLite file and binds the current SQL editor to it |
+| DB Client: Run Statement / Selection | Runs the selection, or the statement under the cursor      |
+| DB Client: Cancel Query              | Cancels the running query                                  |
+| DB Client: Restart Core              | Restarts the core process; sessions must reconnect         |
+
+## Settings
+
+| Setting                     | Default | Description                                                                          |
+| --------------------------- | ------- | ------------------------------------------------------------------------------------ |
+| `dbclient.core.path`        | `""`    | Use a different `dbcored` binary, such as a development build. Machine-scoped.       |
+| `dbclient.core.logLevel`    | `info`  | Core log level (`error` to `trace`), shown in the **DB Client: Core** output channel |
+| `dbclient.results.pageSize` | `200`   | Rows per page, up to 2,000                                                           |
+
+## Build the Linux x64 VSIX
+
+Run these commands from the repository root on Linux x64 with the pinned
+Rust, Node, and pnpm versions.
+
+```sh
+cd extension
+pnpm install --frozen-lockfile
+node scripts/package.mjs --target linux-x64
+```
+
+The script prints the path to the VSIX. Install it in VS Code with
+**Extensions: Install from VSIX…**. The VSIX includes `dbcored` and can run
+offline.
+
+## Privacy
+
+The core logs to the **DB Client: Core** output channel. It never logs SQL
+text, parameter values, or credentials.
