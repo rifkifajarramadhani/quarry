@@ -1,0 +1,36 @@
+{
+  "name": "quarry",
+  "displayName": "Quarry",
+  "description": "A fast database client for VS Code, powered by a Rust core.",
+  "version": "0.1.0",
+  "publisher": "quarry-dev",
+  "license": "UNLICENSED",
+  "private": true,
+  "packageManager": "pnpm@12.23.0",
+  "engines": {
+    "vscode": "^1.95.0",
+    "node": ">=24"
+  },
+  "categories": [
+    "Data Science",
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "scripts": {
+    "check": "biome check .",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "build": "node scripts/build.mjs"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.8",
+    "@types/node": "24.19.4",
+    "@types/vscode": "1.95.0",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2",
+    "vitest": "5.1.0"
+  },
+  "dependencies": {
+    "vscode-languageclient": "11.0.0"
+  }
+}
