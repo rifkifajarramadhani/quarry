@@ -3,7 +3,7 @@
 # Claude Code in Quarry
 
 Quarry is a VS Code database client with a thin TypeScript extension and a
-Rust sidecar named `dbcored`. The [blueprint](rust-vscode-db-client-blueprint.md)
+Rust sidecar named `dbcored`. The [blueprint](docs/rust-vscode-db-client-blueprint.md)
 defines the architecture and phase gates. Start with the SQLite editor-to-grid
 path and the Linux x64 VSIX smoke test.
 

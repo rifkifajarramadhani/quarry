@@ -1,6 +1,6 @@
 # Quarry engineering guidelines
 
-Read the [project blueprint](rust-vscode-db-client-blueprint.md) before changing
+Read the [project blueprint](docs/rust-vscode-db-client-blueprint.md) before changing
 architecture, database behavior, protocol, UI, or packaging. Use its roadmap
 to resolve phase scope. Read any directory-specific guidance that applies.
 
