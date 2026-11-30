@@ -108,7 +108,24 @@ async function run() {
     await runStatement();
     await grid.getByRole("columnheader", { name: "after_crash", exact: true }).waitFor();
     await cell(/^1$/).waitFor();
-    process.stdout.write("Packaged SQLite editor, results, paging, and crash recovery passed.\n");
+
+    const config = vscode.workspace.getConfiguration("dbclient.core");
+    const setBinary = (path) => config.update("path", path, vscode.ConfigurationTarget.Global);
+    const restart = () => vscode.commands.executeCommand("dbclient.restartCore");
+    await setBinary(join(root, "broken-core"));
+    await restart();
+    assert.equal(api.corePid(), undefined, "a spawn failure must clear the sidecar");
+
+    await setBinary(join(root, "silent-core"));
+    const stuck = restart();
+    const silentPid = await waitFor(() => api.corePid(), "the silent sidecar");
+    await setBinary(undefined);
+    await Promise.all([stuck, restart()]);
+    assert(api.corePid() && api.corePid() !== silentPid, "restart must replace the timed-out core");
+    assert.throws(() => process.kill(silentPid, 0), { code: "ESRCH" });
+    process.stdout.write(
+      "Packaged SQLite editor, paging, crash recovery, and startup checks passed.\n",
+    );
   } finally {
     await browser.close();
   }

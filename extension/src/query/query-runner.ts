@@ -29,7 +29,10 @@ export class QueryRunner {
    * `DB Client: Open SQLite Database…`. Accepts `{ path, createIfMissing }`
    * when called programmatically; otherwise shows a file picker.
    */
-  async openSqlite(args?: OpenSqliteArgs): Promise<SqliteProfile | undefined> {
+  async openSqlite(
+    args?: OpenSqliteArgs,
+    document = vscode.window.activeTextEditor?.document,
+  ): Promise<SqliteProfile | undefined> {
     let path = args?.path;
     if (path === undefined) {
       const picked = await vscode.window.showOpenDialog({
@@ -51,9 +54,8 @@ export class QueryRunner {
       );
       return undefined;
     }
-    const editor = vscode.window.activeTextEditor;
-    if (editor && editor.document.languageId === "sql") {
-      await this.sessions.bind(editor.document.uri, profile.id);
+    if (document?.languageId === "sql") {
+      await this.sessions.bind(document.uri, profile.id);
     }
     void vscode.window.setStatusBarMessage(`Connected to ${profile.label}`, 4000);
     return profile;
@@ -66,12 +68,8 @@ export class QueryRunner {
       void vscode.window.showInformationMessage("Open a SQL editor to run a statement.");
       return;
     }
-    const profile = await this.profileFor(editor.document);
-    if (!profile) {
-      return;
-    }
-
     const document = editor.document;
+    const version = document.version;
     const selection = editor.selection;
     const text = document.getText();
     const editorState = {
@@ -80,6 +78,10 @@ export class QueryRunner {
       selectionEnd: document.offsetAt(selection.end),
       cursor: document.offsetAt(selection.active),
     };
+    const profile = await this.profileFor(document);
+    if (!profile) {
+      return;
+    }
 
     let sessionId: string;
     try {
@@ -102,7 +104,9 @@ export class QueryRunner {
         params.sql.slice(accepted.statementRange.start, accepted.statementRange.end),
       );
       this.results.beginQuery(accepted.queryId, statement);
-      this.highlight(editor, params.cursorOffset === undefined, accepted);
+      if (document.version === version) {
+        this.highlight(editor, params.cursorOffset === undefined, accepted);
+      }
     } catch (err) {
       const error = toCoreError(err);
       if (error.code === "SESSION_LOST") {
@@ -167,11 +171,11 @@ export class QueryRunner {
     if (!picked) {
       return undefined;
     }
-    const profile = picked.profile ?? (await this.openSqlite());
-    if (profile) {
-      await this.sessions.bind(document.uri, profile.id);
+    if (!picked.profile) {
+      return this.openSqlite(undefined, document);
     }
-    return profile;
+    await this.sessions.bind(document.uri, picked.profile.id);
+    return picked.profile;
   }
 
   /** Briefly selects the statement that ran when the cursor chose it. */

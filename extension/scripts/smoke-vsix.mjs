@@ -25,6 +25,10 @@ try {
     join(workspace, "smoke.sql"),
     "SELECT n, label FROM smoke ORDER BY n;\nSELECT 99 AS selected;\n",
   );
+  await writeFile(join(root, "broken-core"), "#!/missing-quarry-smoke-interpreter\n", {
+    mode: 0o755,
+  });
+  await writeFile(join(root, "silent-core"), "#!/bin/sh\nexec sleep 60\n", { mode: 0o755 });
 
   const db = new DatabaseSync(join(workspace, "smoke.sqlite"));
   try {

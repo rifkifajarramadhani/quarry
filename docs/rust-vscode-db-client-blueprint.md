@@ -354,7 +354,7 @@ Use `rustls` everywhere instead of OpenSSL. That one choice removes most cross-c
 
 ### Dev loop
 
-- `dbclient.core.path` points the extension at `target/debug/dbcored`, so you rebuild Rust and run "Restart Core" without repackaging.
+- Set `dbclient.core.path` to the absolute path of your development `target/debug/dbcored`. Rebuild Rust and run "Restart Core" without repackaging.
 - Keep a small CLI mode (`dbcored --stdio` vs `dbcored repl`) to drive the core by hand. This is very useful when debugging a driver without VS Code.
 
 ## 9. Testing and observability

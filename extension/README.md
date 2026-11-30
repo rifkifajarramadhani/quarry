@@ -34,7 +34,7 @@ reconnect. It never re-runs SQL on its own.
 
 | Setting                     | Default | Description                                                                          |
 | --------------------------- | ------- | ------------------------------------------------------------------------------------ |
-| `dbclient.core.path`        | `""`    | Use a different `dbcored` binary, such as a development build. Machine-scoped.       |
+| `dbclient.core.path`        | `""`    | Absolute path to a development `dbcored` binary. Machine-scoped.                     |
 | `dbclient.core.logLevel`    | `info`  | Core log level (`error` to `trace`), shown in the **DB Client: Core** output channel |
 | `dbclient.results.pageSize` | `200`   | Rows per page, up to 2,000                                                           |
 

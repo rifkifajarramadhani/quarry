@@ -11,16 +11,14 @@ const BINARY_NAME = process.platform === "win32" ? "dbcored.exe" : "dbcored";
 export async function resolveCoreBinary(
   extensionPath: string,
   configuredPath: string,
-  workspaceRoot: string | undefined,
 ): Promise<string> {
   const override = configuredPath.trim();
   if (override.length > 0) {
-    const path =
-      isAbsolute(override) || workspaceRoot === undefined
-        ? override
-        : join(workspaceRoot, override);
-    await assertExecutable(path, "dbclient.core.path");
-    return path;
+    if (!isAbsolute(override)) {
+      throw new Error("dbclient.core.path requires an absolute path.");
+    }
+    await assertExecutable(override, "dbclient.core.path");
+    return override;
   }
   const bundled = join(extensionPath, "bin", BINARY_NAME);
   await ensureExecutable(bundled);

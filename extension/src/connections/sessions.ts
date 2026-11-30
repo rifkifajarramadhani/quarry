@@ -1,7 +1,8 @@
 import { basename } from "node:path";
 import type * as vscode from "vscode";
 import type { CoreClient } from "../core/core-client";
-import type { ConnectParams, ConnectResult } from "../protocol/generated";
+import { CoreError } from "../core/core-error";
+import type { ConnectParams, ConnectResult, DisconnectParams } from "../protocol/generated";
 import { Methods } from "../protocol/generated";
 
 /** A saved SQLite connection. Holds no secrets. */
@@ -73,10 +74,23 @@ export class Sessions {
     }
     let pending = this.connecting.get(profile.id);
     if (pending === undefined) {
-      pending = this.connect(profile, options.createIfMissing === true).finally(() => {
-        this.connecting.delete(profile.id);
-      });
-      this.connecting.set(profile.id, pending);
+      const tracked = this.connect(profile, options.createIfMissing === true)
+        .then((id) => {
+          if (this.connecting.get(profile.id) !== tracked) {
+            const params: DisconnectParams = { sessionId: id };
+            void this.core.request(Methods.disconnect, params).catch(() => {});
+            throw new CoreError("The core restarted while connecting.", "SESSION_LOST");
+          }
+          this.live.set(profile.id, id);
+          return id;
+        })
+        .finally(() => {
+          if (this.connecting.get(profile.id) === tracked) {
+            this.connecting.delete(profile.id);
+          }
+        });
+      this.connecting.set(profile.id, tracked);
+      pending = tracked;
     }
     return pending;
   }
@@ -106,7 +120,6 @@ export class Sessions {
       config: { driver: "sqlite", path: profile.path, createIfMissing },
     };
     const result = await this.core.request<ConnectResult>(Methods.connect, params);
-    this.live.set(profile.id, result.sessionId);
     return result.sessionId;
   }
 }

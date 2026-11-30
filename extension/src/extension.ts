@@ -39,7 +39,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         logLevel: LOG_LEVELS.has(level) ? level : "info",
       };
     },
-    () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
     () => sessions?.hasSessions() ?? false,
   );
   activeCore = core;

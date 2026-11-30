@@ -84,7 +84,7 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "markdownDescription": "Path to a `dbcored` binary to use instead of the bundled one, for development builds (for example `target/debug/dbcored`). Run **DB Client: Restart Core** after changing it. Machine-scoped so a workspace cannot point it at another program."
+          "markdownDescription": "Absolute path to a `dbcored` binary to use instead of the bundled one, for development builds. Run **DB Client: Restart Core** after changing it. Machine-scoped so a workspace cannot point it at another program."
         },
         "dbclient.core.logLevel": {
           "type": "string",

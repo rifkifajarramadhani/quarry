@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { createInterface } from "node:readline";
+import { once } from "node:events";
 import * as vscode from "vscode";
 import {
   CloseAction,
@@ -19,6 +19,7 @@ import { CoreError, toCoreError } from "./core-error";
 
 const HEALTH_INTERVAL_MS = 30_000;
 const HEALTH_TIMEOUT_MS = 5_000;
+const START_TIMEOUT_MS = 5_000;
 const STOP_TIMEOUT_MS = 2_000;
 /** Crash-loop guard: give up after this many unexpected exits in the window. */
 const MAX_CRASHES = 5;
@@ -31,6 +32,13 @@ export interface CoreSettings {
   logLevel: string;
 }
 
+interface CoreProcess {
+  client: LanguageClient;
+  child?: ChildProcess;
+  exited?: Promise<void>;
+  ready: boolean;
+}
+
 /**
  * Owns the `dbcored` process for this window: lazy spawn, the protocol
  * version check, health pings while sessions exist, and crash recovery.
@@ -39,10 +47,8 @@ export interface CoreSettings {
  * `onDidLoseState` and restarts the process; reconnecting is the user's call.
  */
 export class CoreClient implements vscode.Disposable {
-  private client: LanguageClient | undefined;
-  private starting: Promise<LanguageClient> | undefined;
-  private process: ChildProcess | undefined;
-  private intentionalStop = false;
+  private instance: CoreProcess | undefined;
+  private lifecycle: Promise<void> = Promise.resolve();
   private disposed = false;
   private crashes: number[] = [];
   private healthTimer: NodeJS.Timeout | undefined;
@@ -59,17 +65,12 @@ export class CoreClient implements vscode.Disposable {
     private readonly extensionPath: string,
     private readonly output: vscode.LogOutputChannel,
     private readonly settings: () => CoreSettings,
-    private readonly workspaceRoot: () => string | undefined,
     private readonly hasSessions: () => boolean,
   ) {}
 
   /** The running process ID, for diagnostics and tests. */
   get pid(): number | undefined {
-    return this.process?.pid;
-  }
-
-  get isRunning(): boolean {
-    return this.client?.isRunning() ?? false;
+    return this.instance?.child?.pid;
   }
 
   async request<R>(method: string, params: unknown): Promise<R> {
@@ -83,47 +84,75 @@ export class CoreClient implements vscode.Disposable {
 
   /** Sends a notification if the core is running; otherwise drops it. */
   notify(method: string, params: unknown): void {
-    if (this.client?.isRunning()) {
-      this.client.sendNotification(method, params).catch((err: unknown) => {
+    const client = this.instance?.client;
+    if (client?.isRunning()) {
+      client.sendNotification(method, params).catch((err: unknown) => {
         this.output.warn(`Notification ${method} failed: ${toCoreError(err).message}`);
       });
     }
   }
 
-  ensureStarted(): Promise<LanguageClient> {
-    if (this.disposed) {
-      return Promise.reject(new CoreError("The extension is shutting down.", "CORE_UNAVAILABLE"));
-    }
-    if (this.client?.isRunning()) {
-      return Promise.resolve(this.client);
-    }
-    this.starting ??= this.start().finally(() => {
-      this.starting = undefined;
+  private ensureStarted(): Promise<LanguageClient> {
+    return this.transition(async () => {
+      this.checkActive();
+      if (this.instance?.client.isRunning()) {
+        return this.instance.client;
+      }
+      if (this.instance) {
+        await this.stop(true);
+        this.lostState.fire("crash");
+      }
+      return this.start();
     });
-    return this.starting;
   }
 
   /** User-requested restart: stop, report lost state, start again. */
-  async restart(): Promise<void> {
-    await this.stop();
-    this.lostState.fire("restart");
-    this.crashes = [];
-    await this.ensureStarted();
+  restart(): Promise<void> {
+    return this.transition(async () => {
+      this.checkActive();
+      await this.stop();
+      this.lostState.fire("restart");
+      this.crashes = [];
+      await this.start();
+    });
   }
 
   async dispose(): Promise<void> {
     this.disposed = true;
-    await this.stop();
+    await this.transition(() => this.stop());
     this.queryEvents.dispose();
     this.lostState.dispose();
   }
 
+  private transition<T>(run: () => Promise<T>): Promise<T> {
+    const next = this.lifecycle.then(run);
+    this.lifecycle = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  private checkActive(): void {
+    if (this.disposed) {
+      throw new CoreError("The extension is shutting down.", "CORE_UNAVAILABLE");
+    }
+  }
+
   private async start(): Promise<LanguageClient> {
+    this.checkActive();
     const settings = this.settings();
-    const binary = await resolveCoreBinary(this.extensionPath, settings.path, this.workspaceRoot());
+    const binary = await resolveCoreBinary(this.extensionPath, settings.path);
     const initializationOptions: InitializationOptions = { protocolVersion: PROTOCOL_VERSION };
 
+    let instance: CoreProcess;
     const serverOptions: ServerOptions = async () => {
+      if (this.instance !== instance || this.disposed) {
+        throw new CoreError(
+          "The extension stopped the core before it started.",
+          "CORE_UNAVAILABLE",
+        );
+      }
       const child = spawn(binary, ["--stdio"], {
         // RUST_LOG only carries a level; credentials never travel in the
         // environment or arguments.
@@ -131,14 +160,17 @@ export class CoreClient implements vscode.Disposable {
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });
-      this.process = child;
-      if (child.stderr) {
-        createInterface({ input: child.stderr }).on("line", (line) =>
-          this.output.append(`${line}\n`),
-        );
-      }
+      instance.child = child;
+      instance.exited = new Promise((resolve) => {
+        child.once("exit", () => resolve());
+      });
       child.on("exit", (code, signal) => {
         this.output.info(`Core exited (code ${code ?? "none"}, signal ${signal ?? "none"}).`);
+        this.scheduleRecovery(instance, "crash");
+      });
+      await once(child, "spawn");
+      child.on("error", (err) => {
+        this.output.error(`Core process error: ${err.message}`);
       });
       return child;
     };
@@ -157,9 +189,7 @@ export class CoreClient implements vscode.Disposable {
           action: (count ?? 0) <= 3 ? ErrorAction.Continue : ErrorAction.Shutdown,
         }),
         closed: () => {
-          if (!this.intentionalStop) {
-            void this.handleUnexpectedExit("crash");
-          }
+          this.scheduleRecovery(instance, "crash");
           return { action: CloseAction.DoNotRestart, handled: true };
         },
       },
@@ -172,65 +202,85 @@ export class CoreClient implements vscode.Disposable {
       clientOptions,
     );
     client.onNotification(Methods.queryEvent, (params: QueryEventParams) => {
-      this.queryEvents.fire(params);
+      if (this.instance === instance && instance.ready) {
+        this.queryEvents.fire(params);
+      }
     });
 
-    this.intentionalStop = false;
+    instance = { client, ready: false };
+    this.instance = instance;
+    let timer: NodeJS.Timeout | undefined;
     try {
-      await client.start();
+      const deadline = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new CoreError("The Quarry core timed out during initialization.", "TIMEOUT"));
+        }, START_TIMEOUT_MS);
+      });
+      await Promise.race([client.start(), deadline]);
+      const serverVersion = readProtocolVersion(client.initializeResult);
+      if (serverVersion !== PROTOCOL_VERSION) {
+        throw new CoreError(
+          `The core at ${binary} speaks protocol ${serverVersion ?? "unknown"}, but this extension needs protocol ${PROTOCOL_VERSION}. Rebuild the core or clear dbclient.core.path.`,
+          "UNSUPPORTED_PROTOCOL",
+        );
+      }
+      this.checkActive();
+      instance.ready = true;
+      this.startHealthChecks();
+      this.output.info(
+        `Core started (pid ${instance.child?.pid ?? "?"}, protocol ${serverVersion}).`,
+      );
+      return client;
     } catch (err) {
-      await this.disposeClient(client);
+      await this.stop(true);
+      if (err instanceof CoreError) {
+        throw err;
+      }
       throw new CoreError(
         `The Quarry core failed to start: ${toCoreError(err).message}`,
         "CORE_UNAVAILABLE",
       );
+    } finally {
+      clearTimeout(timer);
     }
-
-    const serverVersion = readProtocolVersion(client.initializeResult);
-    if (serverVersion !== PROTOCOL_VERSION) {
-      await this.disposeClient(client);
-      throw new CoreError(
-        `The core at ${binary} speaks protocol ${serverVersion ?? "unknown"}, but this extension needs protocol ${PROTOCOL_VERSION}. Rebuild the core or clear dbclient.core.path.`,
-        "UNSUPPORTED_PROTOCOL",
-      );
-    }
-
-    this.client = client;
-    this.startHealthChecks();
-    this.output.info(`Core started (pid ${this.process?.pid ?? "?"}, protocol ${serverVersion}).`);
-    return client;
   }
 
-  private async stop(): Promise<void> {
+  private async stop(abrupt = false): Promise<void> {
     this.stopHealthChecks();
-    const client = this.client;
-    this.client = undefined;
-    if (client) {
-      this.intentionalStop = true;
-      await this.disposeClient(client);
+    const instance = this.instance;
+    this.instance = undefined;
+    if (!instance) {
+      return;
     }
-  }
-
-  private async disposeClient(client: LanguageClient): Promise<void> {
-    this.intentionalStop = true;
+    if (abrupt) {
+      await this.terminate(instance);
+    }
     try {
-      await client.dispose(STOP_TIMEOUT_MS);
+      await instance.client.dispose(STOP_TIMEOUT_MS);
     } catch {
-      // The process may already be gone; make sure it is.
+      // An exited or partially initialized client cannot perform LSP shutdown.
+    } finally {
+      await this.terminate(instance);
     }
-    this.killProcess();
   }
 
-  private killProcess(): void {
-    const child = this.process;
-    this.process = undefined;
-    if (child && child.exitCode === null && child.signalCode === null) {
+  private async terminate({ child, exited }: CoreProcess): Promise<void> {
+    if (child?.pid && child.exitCode === null && child.signalCode === null) {
       child.kill("SIGKILL");
+      await exited;
     }
   }
 
-  private async handleUnexpectedExit(reason: CoreStopReason): Promise<void> {
-    if (this.disposed) {
+  private scheduleRecovery(instance: CoreProcess, reason: "crash" | "hang"): void {
+    if (this.instance === instance && instance.ready && !this.disposed) {
+      void this.transition(() => this.recover(instance, reason)).catch((err: unknown) => {
+        this.output.error(`Restarting the core failed: ${toCoreError(err).message}`);
+      });
+    }
+  }
+
+  private async recover(instance: CoreProcess, reason: "crash" | "hang"): Promise<void> {
+    if (this.instance !== instance || this.disposed) {
       return;
     }
     this.output.error(
@@ -238,12 +288,7 @@ export class CoreClient implements vscode.Disposable {
         ? "The core stopped answering health checks and was stopped."
         : "The core exited unexpectedly.",
     );
-    const dead = this.client;
-    this.client = undefined;
-    this.stopHealthChecks();
-    if (dead) {
-      await this.disposeClient(dead);
-    }
+    await this.stop(true);
     this.lostState.fire(reason);
 
     const now = Date.now();
@@ -255,11 +300,7 @@ export class CoreClient implements vscode.Disposable {
       );
       return;
     }
-    try {
-      await this.ensureStarted();
-    } catch (err) {
-      this.output.error(`Restarting the core failed: ${toCoreError(err).message}`);
-    }
+    await this.start();
   }
 
   private startHealthChecks(): void {
@@ -275,8 +316,9 @@ export class CoreClient implements vscode.Disposable {
   }
 
   private async checkHealth(): Promise<void> {
-    const client = this.client;
-    if (!client?.isRunning() || !this.hasSessions()) {
+    const instance = this.instance;
+    const client = instance?.client;
+    if (!instance || !client?.isRunning() || !this.hasSessions()) {
       return;
     }
     let timer: NodeJS.Timeout | undefined;
@@ -285,11 +327,8 @@ export class CoreClient implements vscode.Disposable {
     });
     try {
       const outcome = await Promise.race([client.sendRequest(Methods.ping, {}), timeout]);
-      if (outcome === "timeout" && this.client === client) {
-        // Kill the hung process; the close handler would not run otherwise.
-        this.intentionalStop = true;
-        this.killProcess();
-        await this.handleUnexpectedExit("hang");
+      if (outcome === "timeout") {
+        this.scheduleRecovery(instance, "hang");
       }
     } catch {
       // A closed connection is handled by the close handler.
