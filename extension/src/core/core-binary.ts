@@ -16,7 +16,9 @@ export async function resolveCoreBinary(
   const override = configuredPath.trim();
   if (override.length > 0) {
     const path =
-      isAbsolute(override) || workspaceRoot === undefined ? override : join(workspaceRoot, override);
+      isAbsolute(override) || workspaceRoot === undefined
+        ? override
+        : join(workspaceRoot, override);
     await assertExecutable(path, "dbclient.core.path");
     return path;
   }

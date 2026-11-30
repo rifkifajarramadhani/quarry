@@ -15,7 +15,99 @@
     "Data Science",
     "Other"
   ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [],
   "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "dbclient.openSqlite",
+        "title": "Open SQLite Database…",
+        "category": "DB Client"
+      },
+      {
+        "command": "dbclient.runStatement",
+        "title": "Run Statement / Selection",
+        "category": "DB Client"
+      },
+      {
+        "command": "dbclient.cancelQuery",
+        "title": "Cancel Query",
+        "category": "DB Client"
+      },
+      {
+        "command": "dbclient.restartCore",
+        "title": "Restart Core",
+        "category": "DB Client"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "dbclient.runStatement",
+        "key": "ctrl+enter",
+        "mac": "cmd+enter",
+        "when": "editorTextFocus && editorLangId == sql"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "dbclient.runStatement",
+          "when": "editorLangId == sql"
+        }
+      ]
+    },
+    "viewsContainers": {
+      "panel": [
+        {
+          "id": "dbclient-panel",
+          "title": "Quarry",
+          "icon": "media/results.svg"
+        }
+      ]
+    },
+    "views": {
+      "dbclient-panel": [
+        {
+          "type": "webview",
+          "id": "dbclient.results",
+          "name": "Results"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Quarry",
+      "properties": {
+        "dbclient.core.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Path to a `dbcored` binary to use instead of the bundled one, for development builds (for example `target/debug/dbcored`). Run **DB Client: Restart Core** after changing it. Machine-scoped so a workspace cannot point it at another program."
+        },
+        "dbclient.core.logLevel": {
+          "type": "string",
+          "default": "info",
+          "enum": [
+            "error",
+            "warn",
+            "info",
+            "debug",
+            "trace"
+          ],
+          "description": "Log level for the core, passed as RUST_LOG. Logs appear in the DB Client: Core output channel. Takes effect after a core restart."
+        },
+        "dbclient.results.pageSize": {
+          "type": "integer",
+          "default": 200,
+          "minimum": 1,
+          "maximum": 2000,
+          "description": "Rows per page in the results panel."
+        }
+      }
+    }
+  },
   "scripts": {
     "check": "biome check .",
     "typecheck": "tsc --noEmit -p tsconfig.json",

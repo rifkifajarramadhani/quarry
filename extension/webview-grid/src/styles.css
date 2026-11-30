@@ -1,0 +1,155 @@
+/* Only --vscode-* theme variables, so light, dark, and high-contrast themes work. */
+:root {
+  color-scheme: light dark;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  color: var(--vscode-foreground);
+  background: var(--vscode-panel-background, var(--vscode-editor-background));
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
+}
+
+.empty {
+  padding: 12px 16px;
+  color: var(--vscode-descriptionForeground);
+}
+
+kbd {
+  font-family: var(--vscode-editor-font-family);
+  padding: 0 4px;
+  border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+  border-radius: 3px;
+}
+
+.results {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+.header,
+.pager {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  min-height: 24px;
+}
+
+.header {
+  border-bottom: 1px solid var(--vscode-panel-border);
+}
+
+.status-running {
+  color: var(--vscode-progressBar-background);
+}
+
+.status-failed,
+.status-lost {
+  color: var(--vscode-errorForeground);
+}
+
+.statement {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--vscode-descriptionForeground);
+  font-family: var(--vscode-editor-font-family);
+}
+
+.badge {
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+}
+
+button {
+  font: inherit;
+  padding: 2px 8px;
+  border: 1px solid var(--vscode-button-border, transparent);
+  border-radius: 2px;
+  color: var(--vscode-button-secondaryForeground);
+  background: var(--vscode-button-secondaryBackground);
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: var(--vscode-button-secondaryHoverBackground);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+
+.error,
+.notice {
+  margin: 6px 8px;
+  padding: 6px 8px;
+  border-left: 3px solid var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground));
+  background: var(--vscode-inputValidation-errorBackground, transparent);
+  white-space: pre-wrap;
+}
+
+.position {
+  color: var(--vscode-descriptionForeground);
+}
+
+.table-wrap {
+  flex: 1;
+  overflow: auto;
+}
+
+table {
+  border-collapse: collapse;
+  font-family: var(--vscode-editor-font-family);
+  font-size: var(--vscode-editor-font-size);
+}
+
+th,
+td {
+  padding: 2px 8px;
+  border: 1px solid var(--vscode-panel-border);
+  white-space: pre;
+  max-width: 480px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+  vertical-align: top;
+}
+
+th {
+  position: sticky;
+  top: 0;
+  font-weight: 600;
+  background: var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-editor-background));
+}
+
+tbody tr:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.rownum {
+  text-align: right;
+  color: var(--vscode-editorLineNumber-foreground);
+}
+
+.cell-number {
+  text-align: right;
+}
+
+.cell-null,
+.cell-binary {
+  color: var(--vscode-disabledForeground, var(--vscode-descriptionForeground));
+  font-style: italic;
+}

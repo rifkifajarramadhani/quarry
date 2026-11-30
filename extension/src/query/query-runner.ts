@@ -1,0 +1,192 @@
+import * as vscode from "vscode";
+import type { Sessions, SqliteProfile } from "../connections/sessions";
+import type { CoreClient } from "../core/core-client";
+import { toCoreError } from "../core/core-error";
+import { type ExecuteResult, Methods } from "../protocol/generated";
+import type { ResultsPanel } from "../results/results-panel";
+import { buildExecuteParams, statementPreview } from "./execute-params";
+
+export interface OpenSqliteArgs {
+  path: string;
+  createIfMissing?: boolean;
+}
+
+const SQLITE_FILTERS = {
+  "SQLite databases": ["db", "sqlite", "sqlite3", "db3"],
+  "All files": ["*"],
+};
+
+/** Commands that connect editors to SQLite files and run statements. */
+export class QueryRunner {
+  constructor(
+    private readonly core: CoreClient,
+    private readonly sessions: Sessions,
+    private readonly results: ResultsPanel,
+    private readonly output: vscode.LogOutputChannel,
+  ) {}
+
+  /**
+   * `DB Client: Open SQLite Database…`. Accepts `{ path, createIfMissing }`
+   * when called programmatically; otherwise shows a file picker.
+   */
+  async openSqlite(args?: OpenSqliteArgs): Promise<SqliteProfile | undefined> {
+    let path = args?.path;
+    if (path === undefined) {
+      const picked = await vscode.window.showOpenDialog({
+        canSelectMany: false,
+        openLabel: "Open Database",
+        filters: SQLITE_FILTERS,
+      });
+      path = picked?.[0]?.fsPath;
+    }
+    if (path === undefined) {
+      return undefined;
+    }
+    const profile = await this.sessions.saveSqliteProfile(path);
+    try {
+      await this.sessions.session(profile, { createIfMissing: args?.createIfMissing === true });
+    } catch (err) {
+      void vscode.window.showErrorMessage(
+        `Could not open ${profile.label}: ${toCoreError(err).message}`,
+      );
+      return undefined;
+    }
+    const editor = vscode.window.activeTextEditor;
+    if (editor && editor.document.languageId === "sql") {
+      await this.sessions.bind(editor.document.uri, profile.id);
+    }
+    void vscode.window.setStatusBarMessage(`Connected to ${profile.label}`, 4000);
+    return profile;
+  }
+
+  /** `DB Client: Run Statement / Selection` (Ctrl+Enter). */
+  async runStatement(): Promise<void> {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor) {
+      void vscode.window.showInformationMessage("Open a SQL editor to run a statement.");
+      return;
+    }
+    const profile = await this.profileFor(editor.document);
+    if (!profile) {
+      return;
+    }
+
+    const document = editor.document;
+    const selection = editor.selection;
+    const text = document.getText();
+    const editorState = {
+      text,
+      selectionStart: document.offsetAt(selection.start),
+      selectionEnd: document.offsetAt(selection.end),
+      cursor: document.offsetAt(selection.active),
+    };
+
+    let sessionId: string;
+    try {
+      sessionId = await this.sessions.session(profile);
+    } catch (err) {
+      const error = toCoreError(err);
+      this.results.showFailure(profile.label, {
+        code: error.code,
+        message: `Could not connect to ${profile.label}: ${error.message}`,
+        position: null,
+      });
+      await this.results.reveal();
+      return;
+    }
+
+    const params = buildExecuteParams(sessionId, editorState);
+    try {
+      const accepted = await this.core.request<ExecuteResult>(Methods.execute, params);
+      const statement = statementPreview(
+        params.sql.slice(accepted.statementRange.start, accepted.statementRange.end),
+      );
+      this.results.beginQuery(accepted.queryId, statement);
+      this.highlight(editor, params.cursorOffset === undefined, accepted);
+    } catch (err) {
+      const error = toCoreError(err);
+      if (error.code === "SESSION_LOST") {
+        // Never retry automatically: the user decides whether to run again.
+        this.sessions.forget(sessionId);
+        error.message = `${error.message}. Run the statement again to reconnect.`;
+      }
+      this.results.showFailure(statementPreview(params.sql), {
+        code: error.code,
+        message: error.message,
+        position: error.position,
+      });
+    }
+    await this.results.reveal();
+  }
+
+  async cancelQuery(): Promise<void> {
+    const queryId = this.results.runningQueryId;
+    if (queryId === undefined) {
+      void vscode.window.showInformationMessage("No query is running.");
+      return;
+    }
+    await this.results.cancel(queryId);
+  }
+
+  /** Offers to reconnect profiles whose sessions died with the core. */
+  async offerReconnect(lost: SqliteProfile[]): Promise<void> {
+    if (lost.length === 0) {
+      return;
+    }
+    const names = lost.map((p) => p.label).join(", ");
+    const choice = await vscode.window.showWarningMessage(
+      `The Quarry core restarted and closed ${lost.length === 1 ? "a session" : `${lost.length} sessions`} (${names}). Nothing was re-run.`,
+      "Reconnect",
+    );
+    if (choice !== "Reconnect") {
+      return;
+    }
+    for (const profile of lost) {
+      try {
+        await this.sessions.session(profile);
+      } catch (err) {
+        this.output.error(`Reconnecting ${profile.label} failed: ${toCoreError(err).message}`);
+        void vscode.window.showErrorMessage(`Could not reconnect ${profile.label}.`);
+      }
+    }
+  }
+
+  private async profileFor(document: vscode.TextDocument): Promise<SqliteProfile | undefined> {
+    const bound = this.sessions.boundProfile(document.uri);
+    if (bound) {
+      return bound;
+    }
+    const openItem = { label: "$(database) Open SQLite Database…", profile: undefined };
+    const items = [
+      ...this.sessions.profiles().map((p) => ({ label: p.label, description: p.path, profile: p })),
+      openItem,
+    ];
+    const picked = await vscode.window.showQuickPick(items, {
+      placeHolder: "Choose a database for this editor",
+    });
+    if (!picked) {
+      return undefined;
+    }
+    const profile = picked.profile ?? (await this.openSqlite());
+    if (profile) {
+      await this.sessions.bind(document.uri, profile.id);
+    }
+    return profile;
+  }
+
+  /** Briefly selects the statement that ran when the cursor chose it. */
+  private highlight(editor: vscode.TextEditor, verbatim: boolean, accepted: ExecuteResult): void {
+    if (verbatim || editor.document.isClosed) {
+      return;
+    }
+    const range = new vscode.Range(
+      editor.document.positionAt(accepted.statementRange.start),
+      editor.document.positionAt(accepted.statementRange.end),
+    );
+    const decoration = vscode.window.createTextEditorDecorationType({
+      backgroundColor: new vscode.ThemeColor("editor.rangeHighlightBackground"),
+    });
+    editor.setDecorations(decoration, [range]);
+    setTimeout(() => decoration.dispose(), 600);
+  }
+}

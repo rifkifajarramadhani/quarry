@@ -133,7 +133,9 @@ export class CoreClient implements vscode.Disposable {
       });
       this.process = child;
       if (child.stderr) {
-        createInterface({ input: child.stderr }).on("line", (line) => this.output.append(`${line}\n`));
+        createInterface({ input: child.stderr }).on("line", (line) =>
+          this.output.append(`${line}\n`),
+        );
       }
       child.on("exit", (code, signal) => {
         this.output.info(`Core exited (code ${code ?? "none"}, signal ${signal ?? "none"}).`);
@@ -163,7 +165,12 @@ export class CoreClient implements vscode.Disposable {
       },
     };
 
-    const client = new LanguageClient("dbclient.core", "DB Client: Core", serverOptions, clientOptions);
+    const client = new LanguageClient(
+      "dbclient.core",
+      "DB Client: Core",
+      serverOptions,
+      clientOptions,
+    );
     client.onNotification(Methods.queryEvent, (params: QueryEventParams) => {
       this.queryEvents.fire(params);
     });
@@ -173,7 +180,10 @@ export class CoreClient implements vscode.Disposable {
       await client.start();
     } catch (err) {
       await this.disposeClient(client);
-      throw new CoreError(`The Quarry core failed to start: ${toCoreError(err).message}`, "CORE_UNAVAILABLE");
+      throw new CoreError(
+        `The Quarry core failed to start: ${toCoreError(err).message}`,
+        "CORE_UNAVAILABLE",
+      );
     }
 
     const serverVersion = readProtocolVersion(client.initializeResult);

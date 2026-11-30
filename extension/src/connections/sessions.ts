@@ -63,7 +63,10 @@ export class Sessions {
   }
 
   /** Returns the live session for a profile, connecting when needed. */
-  async session(profile: SqliteProfile, options: { createIfMissing?: boolean } = {}): Promise<string> {
+  async session(
+    profile: SqliteProfile,
+    options: { createIfMissing?: boolean } = {},
+  ): Promise<string> {
     const existing = this.live.get(profile.id);
     if (existing !== undefined) {
       return existing;

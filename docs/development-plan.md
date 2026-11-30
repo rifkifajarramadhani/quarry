@@ -96,10 +96,10 @@ Lock the wire contract and generate TypeScript types from Rust before building t
 
 Connect VS Code to `dbcored` with full lifecycle discipline and the thinnest usable UI.
 
-- [ ] Configure `extension/package.json` with `extensionKind: ["workspace"]`, lazy activation events, and starter settings (`dbclient.core.path`, `dbclient.core.logLevel`, `dbclient.results.pageSize`)
-- [ ] Implement `CoreClient` using `vscode-languageclient`: lazy spawn, `protocolVersion` check, stderr piped to `DB Client: Core` output channel, 30 s health ping while sessions exist, crash/exit detection -> invalidate sessions & results -> restart -> prompt reconnect (never auto-replay SQL), plus `Restart Core` command
-- [ ] Implement quick SQLite connect command (file picker), minimal editor-to-session binding (`document.uri -> profileId` in `workspaceState`), and `Run Statement / Selection` command (`Ctrl+Enter`)
-- [ ] Build `ResultsPanel` (`WebviewView`) with nonce CSP, restricted `localResourceRoots`, validated typed `postMessage` bridge (`webview -> extension -> db/fetchRows`), `--vscode-*` theme tokens, and a minimal results table rendering the first 200 rows as plain text (distinct `NULL`, duration, and row count)
+- [x] Configure `extension/package.json` with `extensionKind: ["workspace"]`, lazy activation events, and starter settings (`dbclient.core.path`, `dbclient.core.logLevel`, `dbclient.results.pageSize`)
+- [x] Implement `CoreClient` using `vscode-languageclient`: lazy spawn, `protocolVersion` check, stderr piped to `DB Client: Core` output channel, 30 s health ping while sessions exist, crash/exit detection -> invalidate sessions & results -> restart -> prompt reconnect (never auto-replay SQL), plus `Restart Core` command
+- [x] Implement quick SQLite connect command (file picker), minimal editor-to-session binding (`document.uri -> profileId` in `workspaceState`), and `Run Statement / Selection` command (`Ctrl+Enter`)
+- [x] Build `ResultsPanel` (`WebviewView`) with nonce CSP, restricted `localResourceRoots`, validated typed `postMessage` bridge (`webview -> extension -> db/fetchRows`), `--vscode-*` theme tokens, and a minimal results table rendering the first 200 rows as plain text (distinct `NULL`, duration, and row count)
 
 ### Milestone 0.6: Linux x64 VSIX packaging and smoke test
 
