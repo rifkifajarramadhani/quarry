@@ -1,0 +1,442 @@
+//! Drives the real `dbcored --stdio` binary. Every stdout byte must parse as
+//! a framed JSON-RPC message, logs must stay on stderr, and secrets must
+//! never reach the logs.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+const SECRET: &str = "sentinel-secret-7f3a";
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+enum StdoutItem {
+    Message(Value),
+    /// Bytes that were not a well-formed frame.
+    Corrupt(String),
+    Eof,
+}
+
+struct Core {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: Receiver<StdoutItem>,
+    stderr: Arc<Mutex<String>>,
+    pending: Vec<Value>,
+    next_id: u64,
+}
+
+impl Core {
+    fn spawn() -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_dbcored"))
+            .arg("--stdio")
+            .env("RUST_LOG", "trace")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn dbcored");
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().expect("stdout");
+        let stderr_pipe = child.stderr.take().expect("stderr");
+
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || read_frames(stdout, &tx));
+        let stderr = Arc::new(Mutex::new(String::new()));
+        let sink = stderr.clone();
+        thread::spawn(move || {
+            for line in BufReader::new(stderr_pipe).lines().map_while(Result::ok) {
+                let mut log = sink.lock().expect("stderr lock");
+                log.push_str(&line);
+                log.push('\n');
+            }
+        });
+        Self {
+            child,
+            stdin,
+            stdout: rx,
+            stderr,
+            pending: Vec::new(),
+            next_id: 1,
+        }
+    }
+
+    fn send(&mut self, message: &Value) {
+        let body = serde_json::to_vec(message).expect("encode");
+        let stdin = self.stdin.as_mut().expect("stdin open");
+        write!(stdin, "Content-Length: {}\r\n\r\n", body.len()).expect("write header");
+        stdin.write_all(&body).expect("write body");
+        stdin.flush().expect("flush");
+    }
+
+    fn notify(&mut self, method: &str, params: Value) {
+        self.send(&json!({"jsonrpc": "2.0", "method": method, "params": params}));
+    }
+
+    /// Sends a request and returns the whole response object.
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        self.wait(|m| m.get("id") == Some(&json!(id)) && m.get("method").is_none())
+    }
+
+    fn result(&mut self, method: &str, params: Value) -> Value {
+        let response = self.call(method, params);
+        assert!(
+            response.get("error").is_none(),
+            "{method} failed: {response}"
+        );
+        response["result"].clone()
+    }
+
+    fn error_code(&mut self, method: &str, params: Value) -> String {
+        let response = self.call(method, params);
+        response["error"]["data"]["code"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{method} should fail: {response}"))
+            .to_owned()
+    }
+
+    fn wait(&mut self, pred: impl Fn(&Value) -> bool) -> Value {
+        if let Some(pos) = self.pending.iter().position(&pred) {
+            return self.pending.remove(pos);
+        }
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.stdout.recv_timeout(left) {
+                Ok(StdoutItem::Message(m)) if pred(&m) => return m,
+                Ok(StdoutItem::Message(m)) => self.pending.push(m),
+                Ok(StdoutItem::Corrupt(why)) => panic!("stdout corrupted: {why}"),
+                Ok(StdoutItem::Eof) => panic!("dbcored closed stdout early"),
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
+                    panic!("timed out; stderr:\n{}", self.stderr.lock().expect("lock"))
+                }
+            }
+        }
+    }
+
+    /// Waits for the final `finished` or `failed` event of a query.
+    fn outcome(&mut self, query_id: &str) -> Value {
+        let query_id = query_id.to_owned();
+        self.wait(move |m| {
+            m["method"] == "db/queryEvent"
+                && m["params"]["queryId"] == query_id.as_str()
+                && matches!(m["params"]["kind"].as_str(), Some("finished" | "failed"))
+        })["params"]
+            .clone()
+    }
+
+    fn initialize(&mut self) -> Value {
+        let result = self.result(
+            "initialize",
+            json!({
+                "processId": null,
+                "capabilities": {},
+                "initializationOptions": {"protocolVersion": 1}
+            }),
+        );
+        self.notify("initialized", json!({}));
+        result
+    }
+
+    /// Closes stdin and returns the exit code plus every remaining stdout
+    /// message, failing on any corrupt byte.
+    fn finish(mut self) -> (i32, Vec<Value>) {
+        drop(self.stdin.take());
+        let mut rest = std::mem::take(&mut self.pending);
+        loop {
+            match self.stdout.recv_timeout(TIMEOUT) {
+                Ok(StdoutItem::Message(m)) => rest.push(m),
+                Ok(StdoutItem::Corrupt(why)) => panic!("stdout corrupted: {why}"),
+                Ok(StdoutItem::Eof) => break,
+                Err(_) => panic!("stdout never closed"),
+            }
+        }
+        let status = self.child.wait().expect("wait for exit");
+        (status.code().unwrap_or(-1), rest)
+    }
+
+    fn stderr(&self) -> String {
+        self.stderr.lock().expect("lock").clone()
+    }
+}
+
+/// Strictly parses stdout: only `Content-Length` frames carrying JSON-RPC.
+fn read_frames(stdout: impl Read, tx: &mpsc::Sender<StdoutItem>) {
+    let mut reader = BufReader::new(stdout);
+    loop {
+        let mut header = String::new();
+        match reader.read_line(&mut header) {
+            Ok(0) => {
+                let _ = tx.send(StdoutItem::Eof);
+                return;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                let _ = tx.send(StdoutItem::Corrupt(format!("read error: {e}")));
+                return;
+            }
+        }
+        let Some(length) = header
+            .strip_prefix("Content-Length: ")
+            .and_then(|v| v.strip_suffix("\r\n"))
+            .and_then(|v| v.parse::<usize>().ok())
+        else {
+            let _ = tx.send(StdoutItem::Corrupt(format!("bad header {header:?}")));
+            return;
+        };
+        let mut blank = String::new();
+        if reader.read_line(&mut blank).is_err() || blank != "\r\n" {
+            let _ = tx.send(StdoutItem::Corrupt(format!(
+                "missing blank line, got {blank:?}"
+            )));
+            return;
+        }
+        let mut body = vec![0; length];
+        if reader.read_exact(&mut body).is_err() {
+            let _ = tx.send(StdoutItem::Corrupt("truncated body".into()));
+            return;
+        }
+        match serde_json::from_slice::<Value>(&body) {
+            Ok(value) if value["jsonrpc"] == "2.0" => {
+                let _ = tx.send(StdoutItem::Message(value));
+            }
+            _ => {
+                let _ = tx.send(StdoutItem::Corrupt(
+                    String::from_utf8_lossy(&body).into_owned(),
+                ));
+                return;
+            }
+        }
+    }
+}
+
+#[test]
+fn round_trips_a_query_with_pure_stdout_and_redacted_logs() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("rpc.db");
+    let mut core = Core::spawn();
+
+    let started = Instant::now();
+    let init = core.initialize();
+    let init_latency = started.elapsed();
+    assert_eq!(init["protocolVersion"], 1);
+    assert_eq!(init["drivers"], json!(["sqlite"]));
+    assert_eq!(init["serverInfo"]["name"], "dbcored");
+    assert!(
+        init_latency < Duration::from_millis(500),
+        "initialize took {init_latency:?}"
+    );
+
+    let connect = core.result(
+        "db/connect",
+        json!({
+            "profileId": "test",
+            "config": {"driver": "sqlite", "path": db, "createIfMissing": true},
+            "secret": SECRET
+        }),
+    );
+    let session = connect["sessionId"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
+    assert!(
+        connect["serverVersion"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("SQLite")
+    );
+
+    let create = core.result(
+        "db/execute",
+        json!({"sessionId": session, "sql": "CREATE TABLE t (x INTEGER)"}),
+    );
+    let outcome = core.outcome(create["queryId"].as_str().expect("query id"));
+    assert_eq!(outcome["kind"], "finished", "{outcome}");
+
+    // Cursor execution picks the statement under the cursor. "é" before the
+    // cursor makes UTF-16 and byte offsets differ.
+    let script = "INSERT INTO t VALUES (1), (2), (3);\n-- é\nSELECT x, 'é' AS e FROM t ORDER BY x;";
+    let insert_end = u32::try_from(script.find(';').expect("semicolon")).expect("fits");
+    let insert = core.result(
+        "db/execute",
+        json!({"sessionId": session, "sql": script, "cursorOffset": 3}),
+    );
+    assert_eq!(
+        insert["statementRange"],
+        json!({"start": 0, "end": insert_end})
+    );
+    let outcome = core.outcome(insert["queryId"].as_str().expect("query id"));
+    assert_eq!(outcome["rowsAffected"], 3, "{outcome}");
+
+    let select_cursor = u32::try_from(script.encode_utf16().count() - 3).expect("fits");
+    let select = core.result(
+        "db/execute",
+        json!({"sessionId": session, "sql": script, "cursorOffset": select_cursor}),
+    );
+    let range = &select["statementRange"];
+    let start = usize::try_from(range["start"].as_u64().expect("start")).expect("fits");
+    let end = usize::try_from(range["end"].as_u64().expect("end")).expect("fits");
+    let utf16: Vec<u16> = script.encode_utf16().collect();
+    assert_eq!(
+        String::from_utf16_lossy(&utf16[start..end]),
+        "SELECT x, 'é' AS e FROM t ORDER BY x"
+    );
+    let outcome = core.outcome(select["queryId"].as_str().expect("query id"));
+    assert_eq!(outcome["kind"], "finished", "{outcome}");
+    assert_eq!(outcome["rowCount"], 3);
+    let result_id = outcome["resultId"].as_str().expect("result id").to_owned();
+
+    let page = core.result(
+        "db/fetchRows",
+        json!({"resultId": result_id, "offset": 1, "limit": 2}),
+    );
+    assert_eq!(page["rows"], json!([[2, "é"], [3, "é"]]));
+    assert_eq!(page["totalKnown"], 3);
+    assert_eq!(page["complete"], true);
+
+    // The page limit is enforced at the RPC boundary.
+    assert_eq!(
+        core.error_code(
+            "db/fetchRows",
+            json!({"resultId": result_id, "offset": 0, "limit": 2001})
+        ),
+        "INVALID_PARAMS"
+    );
+    assert_eq!(
+        core.error_code(
+            "db/execute",
+            json!({"sessionId": session, "sql": "SELECT 1; SELECT 2"})
+        ),
+        "INVALID_PARAMS"
+    );
+    assert_eq!(
+        core.error_code(
+            "db/execute",
+            json!({"sessionId": "s-missing", "sql": "SELECT 1"})
+        ),
+        "SESSION_LOST"
+    );
+    assert_eq!(core.error_code("db/nope", json!({})), "METHOD_NOT_FOUND");
+
+    // Cancelling an unknown or finished query is a no-op.
+    core.result("db/cancel", json!({"queryId": "q-unknown"}));
+
+    core.notify("db/disposeResult", json!({"resultId": result_id}));
+    assert_eq!(
+        core.error_code(
+            "db/fetchRows",
+            json!({"resultId": result_id, "offset": 0, "limit": 1})
+        ),
+        "NOT_FOUND"
+    );
+
+    let failing = core.result(
+        "db/execute",
+        json!({"sessionId": session, "sql": "SELEC 1"}),
+    );
+    let outcome = core.outcome(failing["queryId"].as_str().expect("query id"));
+    assert_eq!(outcome["error"]["code"], "SQL_ERROR");
+    assert_eq!(outcome["error"]["position"], 1);
+
+    core.result("db/ping", json!({}));
+    core.result("db/disconnect", json!({"sessionId": session}));
+    core.result("db/disconnect", json!({"sessionId": session}));
+    assert!(core.call("shutdown", Value::Null)["result"].is_null());
+    core.notify("exit", Value::Null);
+
+    let stderr = core.stderr();
+    let (code, _rest) = core.finish();
+    assert_eq!(code, 0, "orderly exit after shutdown");
+
+    assert!(!stderr.contains(SECRET), "a secret reached the logs");
+    assert!(!stderr.contains("ORDER BY"), "SQL text reached the logs");
+    assert!(stderr.contains("initialized"));
+    for line in stderr.lines() {
+        assert!(
+            serde_json::from_str::<Value>(line).is_ok(),
+            "non-JSON log line: {line}"
+        );
+    }
+}
+
+#[test]
+fn guards_initialization_and_protocol_version() {
+    let mut core = Core::spawn();
+    let early = core.call("db/ping", json!({}));
+    assert_eq!(early["error"]["code"], -32002, "{early}");
+
+    let wrong = core.call(
+        "initialize",
+        json!({"capabilities": {}, "initializationOptions": {"protocolVersion": 999}}),
+    );
+    assert_eq!(wrong["error"]["data"]["code"], "UNSUPPORTED_PROTOCOL");
+
+    core.initialize();
+    assert_eq!(
+        core.call("initialize", json!({}))["error"]["code"],
+        -32600,
+        "initialize twice"
+    );
+
+    // Garbage JSON gets a parse error, not a crash.
+    let body = b"{not json";
+    let stdin = core.stdin.as_mut().expect("stdin");
+    write!(stdin, "Content-Length: {}\r\n\r\n", body.len()).expect("header");
+    stdin.write_all(body).expect("body");
+    stdin.flush().expect("flush");
+    let parse_error = core.wait(|m| m["error"]["code"] == -32700);
+    assert!(parse_error["id"].is_null());
+    core.result("db/ping", json!({}));
+
+    // EOF without shutdown exits non-zero, per LSP.
+    let (code, _) = core.finish();
+    assert_eq!(code, 1);
+}
+
+#[test]
+fn cancel_stops_a_running_sqlite_query() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut core = Core::spawn();
+    core.initialize();
+    let connect = core.result(
+        "db/connect",
+        json!({
+            "profileId": "cancel",
+            "config": {"driver": "sqlite", "path": dir.path().join("c.db"), "createIfMissing": true}
+        }),
+    );
+    let session = connect["sessionId"].as_str().expect("session").to_owned();
+
+    let endless = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) \
+                   SELECT x FROM c WHERE x < 0";
+    let exec = core.result("db/execute", json!({"sessionId": session, "sql": endless}));
+    let query = exec["queryId"].as_str().expect("query").to_owned();
+    let q = query.clone();
+    core.wait(move |m| m["params"]["queryId"] == q.as_str() && m["params"]["kind"] == "started");
+    thread::sleep(Duration::from_millis(100));
+
+    let cancelled_at = Instant::now();
+    core.result("db/cancel", json!({"queryId": query}));
+    core.result("db/cancel", json!({"queryId": query}));
+    let outcome = core.outcome(&query);
+    assert_eq!(outcome["error"]["code"], "CANCELLED", "{outcome}");
+    assert!(cancelled_at.elapsed() < Duration::from_secs(2));
+
+    let after = core.result(
+        "db/execute",
+        json!({"sessionId": session, "sql": "SELECT 1"}),
+    );
+    let outcome = core.outcome(after["queryId"].as_str().expect("query"));
+    assert_eq!(outcome["kind"], "finished");
+
+    core.call("shutdown", Value::Null);
+    core.notify("exit", Value::Null);
+    assert_eq!(core.finish().0, 0);
+}

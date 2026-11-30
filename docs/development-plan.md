@@ -56,7 +56,7 @@ Enforce these rules from the first commit so later phases never require a rewrit
 Set up the polyglot repository structure, strict formatting/linting, and automated checks before writing application logic.
 
 - [x] Initialize Cargo workspace (`Cargo.toml`, `rust-toolchain.toml`, `deny.toml`) with crate skeletons: `crates/dbcore-domain`, `crates/dbcore-engine`, `crates/dbcore-sql`, `crates/dbcore-driver-sqlite`, `crates/dbcore-protocol`, and `crates/dbcored`
-- [ ] Configure Cargo release profile (`lto = "thin"`, `codegen-units = 1`, `strip = true`, `opt-level = 3`, `panic = "unwind"`) and driver feature flags (`sqlite` enabled by default for Phase 0)
+- [x] Configure Cargo release profile (`lto = "thin"`, `codegen-units = 1`, `strip = true`, `opt-level = 3`, `panic = "unwind"`) and driver feature flags (`sqlite` enabled by default for Phase 0)
 - [ ] Initialize `extension/` and `extension/webview-grid/` with a pinned package manager + lockfile, strict `tsconfig.json`, and checked-in Biome configuration (`check`, `typecheck`, `test`, `build` scripts)
 - [x] Add `.gitignore` keeping credentials, local DBs, exports, spill files, logs, and build artifacts out of Git
 - [ ] Add GitHub Actions PR workflow running `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, `cargo test --locked --workspace --all-features`, `cargo deny check`, and TS `check` / `typecheck` / `test`
@@ -89,7 +89,7 @@ Lock the wire contract and generate TypeScript types from Rust before building t
 - [x] Define Phase 0 wire DTOs in `dbcore-protocol`: `initialize` (with integer `protocolVersion`), `db/connect`, `db/disconnect`, `db/execute`, `db/queryEvent`, `db/fetchRows`, `db/cancel`, `db/disposeResult`, and JSON-RPC error payload (`data.code`)
 - [x] Encode row pages as JSON arrays (`[[1, "a"], ...]`), preserving `i64` outside `±2^53` and `Decimal` as strings, and enforce `limit <= 2000` at the RPC boundary
 - [ ] Wire Rust-to-TS type generation (`ts-rs` or `specta`) writing tracked types into `extension/src/protocol/` and add a CI drift check + golden JSON serialization fixtures
-- [ ] Build `crates/dbcored` with `--stdio` (LSP `Content-Length` framing over stdin/stdout, JSON `tracing` spans to stderr) and a minimal `dbcored repl` mode for standalone debugging
+- [x] Build `crates/dbcored` with `--stdio` (LSP `Content-Length` framing over stdin/stdout, JSON `tracing` spans to stderr) and a minimal `dbcored repl` mode for standalone debugging
 - [ ] Add a lint/test ensuring zero non-protocol output reaches `stdout` and verify `initialize` responds in `< 50 ms`
 
 ### Milestone 0.5: Thin VS Code extension and minimal results webview
