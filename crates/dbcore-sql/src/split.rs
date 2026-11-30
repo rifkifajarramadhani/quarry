@@ -38,10 +38,7 @@ pub fn split_statements(sql: &str) -> Vec<StatementSpan> {
 #[must_use]
 pub fn statement_at(sql: &str, offset: usize) -> Option<StatementSpan> {
     let spans = split_statements(sql);
-    if let Some(span) = spans
-        .iter()
-        .find(|s| s.range.start <= offset && offset <= s.extent.end)
-    {
+    if let Some(span) = spans.iter().find(|s| s.extent.contains(&offset)) {
         return Some(span.clone());
     }
     spans
@@ -293,6 +290,11 @@ mod tests {
         assert_eq!(at(10), Some("SELECT 1"), "blank line after statement 1");
         assert_eq!(at(11), Some("SELECT 2"));
         assert_eq!(at(sql.len()), Some("SELECT 3"));
+        let adjacent = "DELETE FROM t;SELECT 2";
+        assert_eq!(
+            statement_at(adjacent, "DELETE FROM t;".len()).map(|s| s.text(adjacent)),
+            Some("SELECT 2")
+        );
         assert_eq!(
             statement_at("  \n SELECT 9", 0).map(|s| s.range),
             Some(4..12)
