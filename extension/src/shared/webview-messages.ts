@@ -1,0 +1,120 @@
+// Typed messages between the extension host and the results webview.
+// Shared by both packages; keep it free of `vscode` and DOM imports.
+//
+// Anything arriving through postMessage is untrusted until parsed here.
+
+import type { Cell, Column, ErrorCode } from "../protocol/generated";
+
+export type QueryStatus = "running" | "finished" | "failed" | "lost";
+
+/** Everything the webview needs to render the current query. */
+export interface QueryViewState {
+  queryId: string;
+  status: QueryStatus;
+  /** One-line preview of the statement that ran. */
+  statement: string;
+  resultId: string | null;
+  columns: Column[];
+  rowCount: number;
+  rowsAffected: number | null;
+  elapsedMs: number;
+  truncated: boolean;
+  error: { code: ErrorCode | "CORE_UNAVAILABLE"; message: string; position: number | null } | null;
+  pageSize: number;
+}
+
+export type HostToWebview =
+  | { type: "query"; state: QueryViewState | null }
+  | {
+      type: "rows";
+      requestId: number;
+      resultId: string;
+      offset: number;
+      rows: Cell[][];
+      totalKnown: number;
+      complete: boolean;
+    }
+  | { type: "rowsError"; requestId: number; message: string };
+
+export type WebviewToHost =
+  | { type: "ready" }
+  | { type: "fetchRows"; requestId: number; resultId: string; offset: number; limit: number }
+  | { type: "cancel"; queryId: string }
+  | { type: "rendered"; resultId: string; offset: number; rowCount: number };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 128;
+}
+
+/**
+ * Validates a message from the webview. Returns `undefined` for anything
+ * malformed; the caller drops it.
+ */
+export function parseWebviewToHost(raw: unknown): WebviewToHost | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  switch (raw["type"]) {
+    case "ready":
+      return { type: "ready" };
+    case "fetchRows": {
+      const { requestId, resultId, offset, limit } = raw;
+      if (
+        isNonNegativeInteger(requestId) &&
+        isId(resultId) &&
+        isNonNegativeInteger(offset) &&
+        isNonNegativeInteger(limit)
+      ) {
+        return { type: "fetchRows", requestId, resultId, offset, limit };
+      }
+      return undefined;
+    }
+    case "cancel": {
+      const { queryId } = raw;
+      return isId(queryId) ? { type: "cancel", queryId } : undefined;
+    }
+    case "rendered": {
+      const { resultId, offset, rowCount } = raw;
+      if (isId(resultId) && isNonNegativeInteger(offset) && isNonNegativeInteger(rowCount)) {
+        return { type: "rendered", resultId, offset, rowCount };
+      }
+      return undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Light structural check for host messages inside the webview. The host is
+ * trusted, but a check keeps a protocol mismatch from crashing the UI.
+ */
+export function parseHostToWebview(raw: unknown): HostToWebview | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  switch (raw["type"]) {
+    case "query":
+      return raw["state"] === null || isRecord(raw["state"])
+        ? (raw as unknown as HostToWebview)
+        : undefined;
+    case "rows":
+      return isNonNegativeInteger(raw["requestId"]) && Array.isArray(raw["rows"])
+        ? (raw as unknown as HostToWebview)
+        : undefined;
+    case "rowsError":
+      return isNonNegativeInteger(raw["requestId"]) && typeof raw["message"] === "string"
+        ? (raw as unknown as HostToWebview)
+        : undefined;
+    default:
+      return undefined;
+  }
+}
