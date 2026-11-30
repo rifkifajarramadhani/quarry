@@ -23,12 +23,7 @@ ignore = []
 allow = [
     "MIT",
     "Apache-2.0",
-    "Apache-2.0 WITH LLVM-exception",
-    "BSD-2-Clause",
-    "BSD-3-Clause",
-    "ISC",
     "Unicode-3.0",
-    "Zlib",
 ]
 confidence-threshold = 0.9
 
@@ -37,7 +32,10 @@ confidence-threshold = 0.9
 ignore = true
 
 [bans]
-multiple-versions = "warn"
+multiple-versions = "deny"
+# These two proc-macro dependencies still require syn 2. Other proc macros
+# otherwise uses syn 3, so the exception applies to this exact locked version.
+skip = [{ crate = "syn@2.0.119", reason = "Required by tracing-attributes 0.1.31 and ts-rs-macros 12.0.1" }]
 wildcards = "deny"
 allow-wildcard-paths = true
 highlight = "all"
