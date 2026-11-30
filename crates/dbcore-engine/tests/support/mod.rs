@@ -1,0 +1,247 @@
+//! An in-memory driver whose behaviour is chosen by the statement text.
+//!
+//! | SQL              | Behaviour                                          |
+//! |------------------|----------------------------------------------------|
+//! | `rows N`         | one `n` column with values `0..N`                  |
+//! | `slow N MS`      | `N` rows, sleeping `MS` ms before each             |
+//! | `endless`        | rows until the sink refuses one                    |
+//! | `block`          | waits until cancelled                              |
+//! | `dml`            | no rows, three rows affected                       |
+//! | `fail`           | a `SQL_ERROR`                                      |
+//! | `panic`          | panics inside `execute`                            |
+
+#![allow(dead_code)] // Each test binary uses a different subset.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use dbcore_domain::{
+    CancelHandle, Capabilities, ColumnMeta, ConnectConfig, Credentials, DbConnection, DbError,
+    Driver, DriverKind, ExecSummary, IntrospectQuery, RowSink, SchemaNode, SqliteConfig, Statement,
+    Value,
+};
+use dbcore_engine::{
+    DriverRegistry, EngineConfig, QueryEvent, QueryEventKind, QueryEventSink, QueryId, ResultStore,
+    SessionManager,
+};
+use tokio::sync::mpsc;
+
+#[derive(Debug, Default)]
+pub struct FakeDriver;
+
+#[async_trait]
+impl Driver for FakeDriver {
+    fn kind(&self) -> DriverKind {
+        DriverKind::Sqlite
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            cancel: true,
+            ..Capabilities::default()
+        }
+    }
+
+    async fn connect(
+        &self,
+        _config: &ConnectConfig,
+        _credentials: Credentials,
+    ) -> Result<Box<dyn DbConnection>, DbError> {
+        Ok(Box::new(FakeConnection {
+            interrupted: Arc::new(FakeCancel(AtomicBool::new(false))),
+        }))
+    }
+}
+
+#[derive(Debug)]
+struct FakeConnection {
+    interrupted: Arc<FakeCancel>,
+}
+
+/// Behaves like `sqlite3_interrupt`: the flag only affects a statement that
+/// is running, because each statement clears it when it starts.
+#[derive(Debug)]
+struct FakeCancel(AtomicBool);
+
+#[async_trait]
+impl CancelHandle for FakeCancel {
+    async fn cancel(&self) -> Result<(), DbError> {
+        self.0.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+impl FakeConnection {
+    fn interrupted(&self) -> bool {
+        self.interrupted.0.swap(false, Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl DbConnection for FakeConnection {
+    fn cancel_handle(&self) -> Arc<dyn CancelHandle> {
+        self.interrupted.clone()
+    }
+
+    fn server_version(&self) -> String {
+        "Fake 1.0".into()
+    }
+
+    async fn execute(
+        &mut self,
+        statement: &Statement,
+        sink: &mut dyn RowSink,
+    ) -> Result<ExecSummary, DbError> {
+        self.interrupted.0.store(false, Ordering::SeqCst);
+        let words: Vec<&str> = statement.sql.split_whitespace().collect();
+        let (count, delay) = match words.as_slice() {
+            ["rows", n] => (n.parse().ok(), None),
+            ["slow", n, ms] => (n.parse().ok(), ms.parse().ok().map(Duration::from_millis)),
+            ["endless"] => (None, None),
+            ["block"] => loop {
+                if self.interrupted() {
+                    return Err(DbError::cancelled());
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            },
+            ["dml"] => {
+                return Ok(ExecSummary {
+                    rows_returned: 0,
+                    rows_affected: Some(3),
+                    returns_rows: false,
+                });
+            }
+            ["fail"] => return Err(DbError::sql("near \"fail\": syntax error", None)),
+            ["panic"] => panic!("fake driver panic"),
+            _ => return Err(DbError::sql("unknown fake statement", None)),
+        };
+
+        sink.columns(vec![ColumnMeta::new("n", Some("INTEGER".into()))])
+            .await?;
+        let mut produced: u64 = 0;
+        while count.is_none_or(|n| produced < n) {
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            } else if produced.is_multiple_of(128) {
+                tokio::task::yield_now().await;
+            }
+            if self.interrupted() {
+                return Err(DbError::cancelled());
+            }
+            let value = i64::try_from(produced).expect("row index fits in i64");
+            sink.row(vec![Value::Int(value)]).await?;
+            produced += 1;
+        }
+        Ok(ExecSummary {
+            rows_returned: produced,
+            rows_affected: None,
+            returns_rows: true,
+        })
+    }
+
+    async fn introspect(&mut self, _query: IntrospectQuery) -> Result<Vec<SchemaNode>, DbError> {
+        Ok(Vec::new())
+    }
+
+    async fn ping(&mut self) -> Result<(), DbError> {
+        Ok(())
+    }
+}
+
+/// Collects events in order.
+#[derive(Debug)]
+pub struct ChannelEvents(pub mpsc::UnboundedSender<QueryEvent>);
+
+impl QueryEventSink for ChannelEvents {
+    fn emit(&self, event: QueryEvent) {
+        let _ = self.0.send(event);
+    }
+}
+
+pub struct Harness {
+    pub manager: SessionManager,
+    pub results: Arc<ResultStore>,
+    pub events: mpsc::UnboundedReceiver<QueryEvent>,
+    /// Events read while waiting for a different query.
+    pub seen: Vec<QueryEvent>,
+}
+
+pub fn harness(config: EngineConfig) -> Harness {
+    let mut registry = DriverRegistry::new();
+    registry.register(Arc::new(FakeDriver));
+    let results = Arc::new(ResultStore::new(config.chunk_rows));
+    let (tx, events) = mpsc::unbounded_channel();
+    let manager = SessionManager::new(
+        registry,
+        results.clone(),
+        Arc::new(ChannelEvents(tx)),
+        config,
+    );
+    Harness {
+        manager,
+        results,
+        events,
+        seen: Vec::new(),
+    }
+}
+
+pub fn fake_config() -> ConnectConfig {
+    ConnectConfig::Sqlite(SqliteConfig {
+        path: "fake.db".into(),
+        create_if_missing: false,
+        read_only: false,
+    })
+}
+
+impl Harness {
+    /// Waits for an event for `query` that matches `pred`, keeping the rest.
+    pub async fn wait_for(
+        &mut self,
+        query: &QueryId,
+        pred: impl Fn(&QueryEventKind) -> bool,
+    ) -> QueryEventKind {
+        if let Some(pos) = self
+            .seen
+            .iter()
+            .position(|e| &e.query_id == query && pred(&e.kind))
+        {
+            return self.seen.remove(pos).kind;
+        }
+        let wait = async {
+            loop {
+                let event = self.events.recv().await.expect("event channel open");
+                if &event.query_id == query && pred(&event.kind) {
+                    return event.kind;
+                }
+                self.seen.push(event);
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), wait)
+            .await
+            .expect("timed out waiting for a query event")
+    }
+
+    /// Waits for the final `Finished` or `Failed` event of `query`.
+    pub async fn outcome(&mut self, query: &QueryId) -> QueryEventKind {
+        self.wait_for(query, |k| {
+            matches!(
+                k,
+                QueryEventKind::Finished { .. } | QueryEventKind::Failed { .. }
+            )
+        })
+        .await
+    }
+
+    /// Every event recorded or pending for `query`, in order.
+    pub fn drain_for(&mut self, query: &QueryId) -> Vec<QueryEventKind> {
+        while let Ok(event) = self.events.try_recv() {
+            self.seen.push(event);
+        }
+        let (mine, rest): (Vec<_>, Vec<_>) =
+            self.seen.drain(..).partition(|e| &e.query_id == query);
+        self.seen = rest;
+        mine.into_iter().map(|e| e.kind).collect()
+    }
+}

@@ -75,12 +75,12 @@ Establish the clean domain boundary and validate the driver trait against the si
 
 Prove session ownership, panic containment, and command-plus-pull paging without yet building disk spill.
 
-- [ ] Implement `DriverRegistry` and `SessionManager` in `dbcore-engine` using one Tokio actor task per session (`mpsc` command channel, `Arc<dyn CancelHandle>` stored in `SessionHandle`)
-- [ ] Wrap each session actor task to catch panics (`panic = "unwind"`), marking only that session failed without crashing `dbcored`
-- [ ] Implement basic `QueryExecutor` returning `queryId` immediately and emitting throttled progress events (`<= 100 ms`)
-- [ ] Implement an in-memory `ResultStore` supporting chunked storage, `fetch_rows(result_id, offset, limit)`, and `dispose_result(result_id)` (designed behind internal chunk abstractions so Phase 1 adds disk spill without changing callers)
-- [ ] Add minimal `dbcore-sql` statement splitting for single-statement / cursor / verbatim-selection execution
-- [ ] Verify cancel, paging, and session panic isolation in `dbcore-engine` using an in-memory `FakeDriver`
+- [x] Implement `DriverRegistry` and `SessionManager` in `dbcore-engine` using one Tokio actor task per session (`mpsc` command channel, `Arc<dyn CancelHandle>` stored in `SessionHandle`)
+- [x] Wrap each session actor task to catch panics (`panic = "unwind"`), marking only that session failed without crashing `dbcored`
+- [x] Implement basic `QueryExecutor` returning `queryId` immediately and emitting throttled progress events (`<= 100 ms`)
+- [x] Implement an in-memory `ResultStore` supporting chunked storage, `fetch_rows(result_id, offset, limit)`, and `dispose_result(result_id)` (designed behind internal chunk abstractions so Phase 1 adds disk spill without changing callers)
+- [x] Add minimal `dbcore-sql` statement splitting for single-statement / cursor / verbatim-selection execution
+- [x] Verify cancel, paging, and session panic isolation in `dbcore-engine` using an in-memory `FakeDriver`
 
 ### Milestone 0.4: Protocol DTOs, TypeScript codegen, and `dbcored` transport
 

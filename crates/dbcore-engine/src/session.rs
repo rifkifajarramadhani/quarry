@@ -1,0 +1,644 @@
+//! Sessions: one actor task per open connection.
+//!
+//! Each session is a Tokio task that owns its `Box<dyn DbConnection>` and
+//! takes commands from a channel, which serializes work exactly like a single
+//! database connection does. No mutex wraps a connection. Cancellation goes
+//! through the connection's [`CancelHandle`], acquired at connect time.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use dbcore_domain::{
+    CancelHandle, Capabilities, ColumnMeta, ConnectConfig, Credentials, DbConnection, DbError,
+    DriverKind, ErrorCode, Row, RowSink, SinkError, Statement,
+};
+use futures::FutureExt as _;
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
+
+use crate::error::EngineError;
+use crate::events::{PROGRESS_INTERVAL, QueryEvent, QueryEventKind, QueryEventSink};
+use crate::ids::{QueryId, ResultId, SessionId};
+use crate::registry::DriverRegistry;
+use crate::result_store::ResultStore;
+
+/// Commands queued per session before `execute` reports the session busy.
+const COMMAND_QUEUE: usize = 64;
+/// How long `disconnect` waits for the actor to release the connection.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone)]
+pub struct EngineConfig {
+    /// Hard cap on stored rows per result; the read stops and the result is
+    /// marked truncated.
+    pub max_rows: u64,
+    /// Rows buffered before they become visible to `fetch_rows`.
+    pub chunk_rows: usize,
+    pub connect_timeout: Duration,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            max_rows: 1_000_000,
+            chunk_rows: crate::result_store::DEFAULT_CHUNK_ROWS,
+            connect_timeout: Duration::from_secs(15),
+        }
+    }
+}
+
+/// What to run from the submitted text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecTarget {
+    /// Run the text exactly as given (an editor selection). It must hold
+    /// exactly one statement.
+    Verbatim,
+    /// Run the statement under the cursor at this byte offset.
+    Cursor { byte_offset: usize },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecuteAccepted {
+    pub query_id: QueryId,
+    /// Byte range of the statement that runs, within the submitted text.
+    pub statement: Range<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionInfo {
+    pub session_id: SessionId,
+    pub driver: DriverKind,
+    pub server_version: String,
+    pub capabilities: Capabilities,
+}
+
+/// Owns every session, the queries in flight, and their results.
+pub struct SessionManager {
+    registry: DriverRegistry,
+    config: EngineConfig,
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    results: Arc<ResultStore>,
+    events: Arc<dyn QueryEventSink>,
+    sessions: Mutex<HashMap<SessionId, SessionHandle>>,
+    queries: Mutex<HashMap<QueryId, Arc<QueryControl>>>,
+    max_rows: u64,
+    chunk_rows: usize,
+}
+
+#[derive(Clone)]
+struct SessionHandle {
+    commands: mpsc::Sender<Command>,
+    control: Arc<SessionControl>,
+}
+
+struct SessionControl {
+    cancel: Arc<dyn CancelHandle>,
+    /// The query the actor is running. Cancel checks it under this lock so it
+    /// never interrupts a different query that started in the meantime.
+    running: tokio::sync::Mutex<Option<QueryId>>,
+    closing: AtomicBool,
+}
+
+struct QueryControl {
+    session: SessionId,
+    cancelled: AtomicBool,
+}
+
+enum Command {
+    Execute(Job),
+    Close(oneshot::Sender<()>),
+}
+
+struct Job {
+    query_id: QueryId,
+    statement: Statement,
+    control: Arc<QueryControl>,
+}
+
+impl SessionManager {
+    #[must_use]
+    pub fn new(
+        registry: DriverRegistry,
+        results: Arc<ResultStore>,
+        events: Arc<dyn QueryEventSink>,
+        config: EngineConfig,
+    ) -> Self {
+        let shared = Arc::new(Shared {
+            results,
+            events,
+            sessions: Mutex::new(HashMap::new()),
+            queries: Mutex::new(HashMap::new()),
+            max_rows: config.max_rows,
+            chunk_rows: config.chunk_rows.max(1),
+        });
+        Self {
+            registry,
+            config,
+            shared,
+        }
+    }
+
+    #[must_use]
+    pub fn drivers(&self) -> Vec<DriverKind> {
+        self.registry.kinds()
+    }
+
+    #[must_use]
+    pub fn session_count(&self) -> usize {
+        lock(&self.shared.sessions).len()
+    }
+
+    /// Opens a connection and starts its session actor.
+    pub async fn connect(
+        &self,
+        config: ConnectConfig,
+        credentials: Credentials,
+    ) -> Result<SessionInfo, EngineError> {
+        let kind = config.driver();
+        let driver = self
+            .registry
+            .get(kind)
+            .ok_or(EngineError::DriverUnavailable(kind.as_str()))?;
+        let conn = tokio::time::timeout(
+            self.config.connect_timeout,
+            driver.connect(&config, credentials),
+        )
+        .await
+        .map_err(|_| {
+            DbError::new(
+                ErrorCode::Timeout,
+                format!(
+                    "connecting timed out after {} s",
+                    self.config.connect_timeout.as_secs()
+                ),
+            )
+        })??;
+
+        let session_id = SessionId::generate();
+        let info = SessionInfo {
+            session_id: session_id.clone(),
+            driver: kind,
+            server_version: conn.server_version(),
+            capabilities: driver.capabilities(),
+        };
+        let control = Arc::new(SessionControl {
+            cancel: conn.cancel_handle(),
+            running: tokio::sync::Mutex::new(None),
+            closing: AtomicBool::new(false),
+        });
+        let (commands, rx) = mpsc::channel(COMMAND_QUEUE);
+        lock(&self.shared.sessions).insert(
+            session_id.clone(),
+            SessionHandle {
+                commands,
+                control: control.clone(),
+            },
+        );
+        tokio::spawn(run_session(
+            session_id.clone(),
+            conn,
+            rx,
+            control,
+            self.shared.clone(),
+        ));
+        tracing::info!(session_id = %session_id, driver = kind.as_str(), "session opened");
+        Ok(info)
+    }
+
+    /// Cancels the running query, skips queued ones, and closes the session.
+    /// Closing an unknown session succeeds, so retries are safe.
+    pub async fn disconnect(&self, session_id: &SessionId) -> Result<(), EngineError> {
+        let Some(handle) = lock(&self.shared.sessions).remove(session_id) else {
+            return Ok(());
+        };
+        handle.control.closing.store(true, Ordering::SeqCst);
+        {
+            let running = handle.control.running.lock().await;
+            if running.is_some() {
+                handle.control.cancel.cancel().await?;
+            }
+        }
+        let (done, closed) = oneshot::channel();
+        if handle.commands.send(Command::Close(done)).await.is_ok() {
+            // The actor may be finishing a statement that ignores interrupts.
+            let _ = tokio::time::timeout(CLOSE_TIMEOUT, closed).await;
+        }
+        self.shared.results.dispose_session(session_id);
+        tracing::info!(session_id = %session_id, "session closed");
+        Ok(())
+    }
+
+    /// Closes every session, for shutdown.
+    pub async fn disconnect_all(&self) {
+        let ids: Vec<_> = lock(&self.shared.sessions).keys().cloned().collect();
+        for id in ids {
+            if let Err(err) = self.disconnect(&id).await {
+                tracing::warn!(session_id = %id, error = %err, "disconnect failed during shutdown");
+            }
+        }
+    }
+
+    /// Queues a statement and returns its query ID at once. Progress and the
+    /// outcome arrive as [`QueryEvent`]s.
+    pub fn execute(
+        &self,
+        session_id: &SessionId,
+        sql: &str,
+        target: ExecTarget,
+    ) -> Result<ExecuteAccepted, EngineError> {
+        let range = resolve_statement(sql, target)?;
+        let statement = Statement::new(&sql[range.clone()]);
+        let handle = lock(&self.shared.sessions)
+            .get(session_id)
+            .cloned()
+            .ok_or_else(|| EngineError::SessionNotFound(session_id.to_string()))?;
+
+        let query_id = QueryId::generate();
+        let control = Arc::new(QueryControl {
+            session: session_id.clone(),
+            cancelled: AtomicBool::new(false),
+        });
+        lock(&self.shared.queries).insert(query_id.clone(), control.clone());
+        let job = Job {
+            query_id: query_id.clone(),
+            statement,
+            control,
+        };
+        if let Err(err) = handle.commands.try_send(Command::Execute(job)) {
+            lock(&self.shared.queries).remove(&query_id);
+            return Err(match err {
+                mpsc::error::TrySendError::Full(_) => EngineError::InvalidRequest(
+                    "the session has too many queued queries; wait or cancel one".into(),
+                ),
+                mpsc::error::TrySendError::Closed(_) => {
+                    lock(&self.shared.sessions).remove(session_id);
+                    EngineError::SessionNotFound(session_id.to_string())
+                }
+            });
+        }
+        Ok(ExecuteAccepted {
+            query_id,
+            statement: range,
+        })
+    }
+
+    /// Cancels a query. Safe to repeat, and a no-op for finished or unknown
+    /// queries.
+    pub async fn cancel(&self, query_id: &QueryId) -> Result<(), EngineError> {
+        let Some(query) = lock(&self.shared.queries).get(query_id).cloned() else {
+            return Ok(());
+        };
+        query.cancelled.store(true, Ordering::SeqCst);
+        let Some(handle) = lock(&self.shared.sessions).get(&query.session).cloned() else {
+            return Ok(());
+        };
+        let running = handle.control.running.lock().await;
+        if running.as_ref() == Some(query_id) {
+            handle.control.cancel.cancel().await?;
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for SessionManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionManager")
+            .field("registry", &self.registry)
+            .field("config", &self.config)
+            .field("sessions", &self.session_count())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Picks the statement to run from the submitted text.
+fn resolve_statement(sql: &str, target: ExecTarget) -> Result<Range<usize>, EngineError> {
+    match target {
+        ExecTarget::Verbatim => match dbcore_sql::split_statements(sql).len() {
+            0 => Err(EngineError::InvalidRequest(
+                "the selection contains no statement".into(),
+            )),
+            1 => Ok(0..sql.len()),
+            n => Err(EngineError::InvalidRequest(format!(
+                "the selection contains {n} statements; select one statement to run it"
+            ))),
+        },
+        ExecTarget::Cursor { byte_offset } => {
+            if !sql.is_char_boundary(byte_offset) {
+                return Err(EngineError::InvalidRequest(
+                    "the cursor offset is outside the text".into(),
+                ));
+            }
+            dbcore_sql::statement_at(sql, byte_offset)
+                .map(|span| span.range)
+                .ok_or_else(|| EngineError::InvalidRequest("there is no statement to run".into()))
+        }
+    }
+}
+
+async fn run_session(
+    session_id: SessionId,
+    mut conn: Box<dyn DbConnection>,
+    mut commands: mpsc::Receiver<Command>,
+    control: Arc<SessionControl>,
+    shared: Arc<Shared>,
+) {
+    let mut failed = false;
+    while let Some(command) = commands.recv().await {
+        match command {
+            Command::Execute(job) => {
+                let query_id = job.query_id.clone();
+                let started = Instant::now();
+                let outcome =
+                    AssertUnwindSafe(run_job(conn.as_mut(), &job, &session_id, &control, &shared))
+                        .catch_unwind()
+                        .await;
+                lock(&shared.queries).remove(&query_id);
+                if outcome.is_err() {
+                    // The panic already went to stderr through the panic hook.
+                    *control.running.lock().await = None;
+                    tracing::error!(session_id = %session_id, query_id = %query_id, "session task panicked; closing the session");
+                    shared.emit(
+                        &query_id,
+                        QueryEventKind::Failed {
+                            error: DbError::internal(
+                                "the session failed unexpectedly and was closed; reconnect to continue",
+                            ),
+                            elapsed: started.elapsed(),
+                        },
+                    );
+                    failed = true;
+                    break;
+                }
+            }
+            Command::Close(done) => {
+                let _ = done.send(());
+                break;
+            }
+        }
+    }
+
+    // Fail whatever is still queued so every query gets a final event.
+    commands.close();
+    while let Ok(command) = commands.try_recv() {
+        match command {
+            Command::Execute(job) => {
+                lock(&shared.queries).remove(&job.query_id);
+                shared.emit(
+                    &job.query_id,
+                    QueryEventKind::Failed {
+                        error: DbError::session_lost("the session was closed"),
+                        elapsed: Duration::ZERO,
+                    },
+                );
+            }
+            Command::Close(done) => {
+                let _ = done.send(());
+            }
+        }
+    }
+    if failed {
+        lock(&shared.sessions).remove(&session_id);
+        shared.results.dispose_session(&session_id);
+    }
+    drop(conn);
+}
+
+async fn run_job(
+    conn: &mut dyn DbConnection,
+    job: &Job,
+    session_id: &SessionId,
+    control: &SessionControl,
+    shared: &Shared,
+) {
+    let started = Instant::now();
+    let cancelled = || job.control.cancelled.load(Ordering::SeqCst);
+    if control.closing.load(Ordering::SeqCst) {
+        shared.emit(
+            &job.query_id,
+            QueryEventKind::Failed {
+                error: DbError::session_lost("the session was closed"),
+                elapsed: Duration::ZERO,
+            },
+        );
+        return;
+    }
+    if cancelled() {
+        shared.emit(&job.query_id, failed_cancelled(started));
+        return;
+    }
+    *control.running.lock().await = Some(job.query_id.clone());
+    // Re-check after publishing `running`: a cancel that ran before this
+    // point saw no running query, so it is honoured here instead.
+    if cancelled() {
+        *control.running.lock().await = None;
+        shared.emit(&job.query_id, failed_cancelled(started));
+        return;
+    }
+    shared.emit(&job.query_id, QueryEventKind::Started);
+
+    let mut sink = StoreSink::new(job, session_id, shared, started);
+    let outcome = conn.execute(&job.statement, &mut sink).await;
+    *control.running.lock().await = None;
+    sink.flush();
+
+    let elapsed = started.elapsed();
+    let rows = sink.rows;
+    let result_id = sink.result_id.take();
+    let kind = match (outcome, sink.stop) {
+        (_, Some(SinkError::CapReached)) => {
+            if let Some(id) = &result_id {
+                shared.results.finish(id, true);
+            }
+            QueryEventKind::Finished {
+                result_id,
+                rows,
+                rows_affected: None,
+                elapsed,
+                truncated: true,
+            }
+        }
+        (Ok(summary), _) => {
+            if let Some(id) = &result_id {
+                shared.results.finish(id, false);
+            }
+            QueryEventKind::Finished {
+                result_id,
+                rows,
+                rows_affected: summary.rows_affected,
+                elapsed,
+                truncated: false,
+            }
+        }
+        (Err(error), stop) => {
+            if let Some(id) = &result_id {
+                shared.results.dispose(id);
+            }
+            let error = if stop == Some(SinkError::Cancelled) || cancelled() {
+                DbError::cancelled()
+            } else {
+                error
+            };
+            QueryEventKind::Failed { error, elapsed }
+        }
+    };
+    shared.emit(&job.query_id, kind);
+}
+
+fn failed_cancelled(started: Instant) -> QueryEventKind {
+    QueryEventKind::Failed {
+        error: DbError::cancelled(),
+        elapsed: started.elapsed(),
+    }
+}
+
+impl Shared {
+    fn emit(&self, query_id: &QueryId, kind: QueryEventKind) {
+        self.events.emit(QueryEvent {
+            query_id: query_id.clone(),
+            kind,
+        });
+    }
+}
+
+/// Feeds driver rows into the [`ResultStore`], enforcing the row cap and
+/// cancellation, and throttling progress events.
+struct StoreSink<'a> {
+    job: &'a Job,
+    session_id: &'a SessionId,
+    shared: &'a Shared,
+    result_id: Option<ResultId>,
+    pending: Vec<Row>,
+    rows: u64,
+    started: Instant,
+    last_progress: Instant,
+    stop: Option<SinkError>,
+}
+
+impl<'a> StoreSink<'a> {
+    fn new(job: &'a Job, session_id: &'a SessionId, shared: &'a Shared, started: Instant) -> Self {
+        Self {
+            job,
+            session_id,
+            shared,
+            result_id: None,
+            pending: Vec::new(),
+            rows: 0,
+            started,
+            last_progress: started,
+            stop: None,
+        }
+    }
+
+    fn halt(&mut self, reason: SinkError) -> Result<(), SinkError> {
+        self.stop = Some(reason);
+        Err(reason)
+    }
+
+    /// Makes buffered rows visible to `fetch_rows`.
+    fn flush(&mut self) {
+        if let Some(id) = &self.result_id
+            && !self.pending.is_empty()
+        {
+            self.shared
+                .results
+                .append(id, std::mem::take(&mut self.pending));
+        }
+    }
+}
+
+#[async_trait]
+impl RowSink for StoreSink<'_> {
+    async fn columns(&mut self, columns: Vec<ColumnMeta>) -> Result<(), SinkError> {
+        if self.job.control.cancelled.load(Ordering::SeqCst) {
+            return self.halt(SinkError::Cancelled);
+        }
+        let result_id = ResultId::generate();
+        self.shared
+            .results
+            .create(result_id.clone(), self.session_id.clone(), columns.clone());
+        self.shared.emit(
+            &self.job.query_id,
+            QueryEventKind::Columns {
+                result_id: result_id.clone(),
+                columns,
+            },
+        );
+        self.result_id = Some(result_id);
+        Ok(())
+    }
+
+    async fn row(&mut self, row: Row) -> Result<(), SinkError> {
+        if self.job.control.cancelled.load(Ordering::SeqCst) {
+            return self.halt(SinkError::Cancelled);
+        }
+        if self.rows >= self.shared.max_rows {
+            return self.halt(SinkError::CapReached);
+        }
+        let Some(result_id) = self.result_id.clone() else {
+            // A driver that sends rows without columns breaks the port
+            // contract; refuse the rows rather than store them unlabeled.
+            return self.halt(SinkError::Closed);
+        };
+        self.pending.push(row);
+        self.rows += 1;
+        if self.pending.len() >= self.shared.chunk_rows {
+            self.flush();
+        }
+        let now = Instant::now();
+        if now.duration_since(self.last_progress) >= PROGRESS_INTERVAL {
+            self.flush();
+            self.last_progress = now;
+            self.shared.emit(
+                &self.job.query_id,
+                QueryEventKind::Progress {
+                    result_id,
+                    rows: self.rows,
+                    elapsed: now.duration_since(self.started),
+                },
+            );
+        }
+        Ok(())
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // Critical sections are single map operations, so a poisoned lock never
+    // guards half-updated state.
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verbatim_selection_must_hold_one_statement() {
+        assert_eq!(
+            resolve_statement(" SELECT 1; ", ExecTarget::Verbatim).unwrap(),
+            0..11
+        );
+        assert!(matches!(
+            resolve_statement("SELECT 1; SELECT 2", ExecTarget::Verbatim),
+            Err(EngineError::InvalidRequest(m)) if m.contains("2 statements")
+        ));
+        assert!(resolve_statement("-- only a comment", ExecTarget::Verbatim).is_err());
+    }
+
+    #[test]
+    fn cursor_selects_the_surrounding_statement() {
+        let sql = "SELECT 1;\nSELECT 2";
+        assert_eq!(
+            resolve_statement(sql, ExecTarget::Cursor { byte_offset: 12 }).unwrap(),
+            10..18
+        );
+        assert!(resolve_statement(sql, ExecTarget::Cursor { byte_offset: 99 }).is_err());
+    }
+}
