@@ -26,7 +26,7 @@ pub trait Driver: Send + Sync + 'static {
 
 /// One open connection, owned by exactly one session actor.
 #[async_trait]
-pub trait DbConnection: Send {
+pub trait DbConnection: Send + std::fmt::Debug {
     /// Returns a handle that can cancel the running statement from another
     /// task. Acquire it before executing: the connection is busy afterwards.
     fn cancel_handle(&self) -> Arc<dyn CancelHandle>;

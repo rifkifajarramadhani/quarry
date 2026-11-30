@@ -1,0 +1,289 @@
+//! A SQLite connection whose every call runs on Tokio's blocking pool.
+
+use std::mem;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use dbcore_domain::{
+    CancelHandle, ColumnMeta, DbConnection, DbError, ExecSummary, IntrospectQuery, Row, RowSink,
+    SchemaNode, SchemaNodeKind, SinkError, Statement, Value,
+};
+use rusqlite::Connection;
+use rusqlite::types::ValueRef;
+use tokio::sync::mpsc;
+
+use crate::error::map_error;
+
+/// Rows per batch sent from the blocking thread to the async sink.
+const BATCH_ROWS: usize = 256;
+/// A partial batch is flushed after this long so slow queries still show
+/// their first rows quickly.
+const BATCH_MAX_AGE: Duration = Duration::from_millis(20);
+/// Batches buffered between the threads. The bound gives backpressure.
+const CHANNEL_BATCHES: usize = 4;
+
+enum Chunk {
+    Columns(Vec<ColumnMeta>),
+    Rows(Vec<Row>),
+}
+
+pub(crate) struct SqliteConnection {
+    /// Moved into each blocking call and back. `None` only if a blocking call
+    /// panicked, which leaves the connection lost.
+    conn: Option<Connection>,
+    cancel: Arc<SqliteCancelHandle>,
+    version: String,
+}
+
+impl SqliteConnection {
+    pub(crate) fn new(conn: Connection) -> Self {
+        let cancel = Arc::new(SqliteCancelHandle(conn.get_interrupt_handle()));
+        Self {
+            conn: Some(conn),
+            cancel,
+            version: format!("SQLite {}", rusqlite::version()),
+        }
+    }
+
+    fn take_conn(&mut self) -> Result<Connection, DbError> {
+        self.conn.take().ok_or_else(|| {
+            DbError::session_lost("the SQLite connection was lost after an earlier failure")
+        })
+    }
+
+    /// Runs `f` on the blocking pool with exclusive access to the connection.
+    async fn blocking<T, F>(&mut self, f: F) -> Result<T, DbError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<T, DbError> + Send + 'static,
+    {
+        let mut conn = self.take_conn()?;
+        let (conn, out) = tokio::task::spawn_blocking(move || {
+            let out = f(&mut conn);
+            (conn, out)
+        })
+        .await
+        .map_err(join_error)?;
+        self.conn = Some(conn);
+        out
+    }
+}
+
+impl std::fmt::Debug for SqliteConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqliteConnection")
+            .field("version", &self.version)
+            .field("open", &self.conn.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl DbConnection for SqliteConnection {
+    fn cancel_handle(&self) -> Arc<dyn CancelHandle> {
+        self.cancel.clone()
+    }
+
+    fn server_version(&self) -> String {
+        self.version.clone()
+    }
+
+    async fn execute(
+        &mut self,
+        statement: &Statement,
+        sink: &mut dyn RowSink,
+    ) -> Result<ExecSummary, DbError> {
+        let conn = self.take_conn()?;
+        let sql = statement.sql.clone();
+        let (tx, mut rx) = mpsc::channel(CHANNEL_BATCHES);
+        let task = tokio::task::spawn_blocking(move || {
+            let out = run_statement(&conn, &sql, &tx);
+            (conn, out)
+        });
+
+        let mut stopped = None;
+        'recv: while let Some(chunk) = rx.recv().await {
+            match chunk {
+                Chunk::Columns(columns) => {
+                    if let Err(err) = sink.columns(columns).await {
+                        stopped = Some(err);
+                        break 'recv;
+                    }
+                }
+                Chunk::Rows(rows) => {
+                    for row in rows {
+                        if let Err(err) = sink.row(row).await {
+                            stopped = Some(err);
+                            break 'recv;
+                        }
+                    }
+                }
+            }
+        }
+        // Closing the channel makes the blocking side's next send fail, so it
+        // stops stepping and finalizes the statement.
+        drop(rx);
+
+        let (conn, out) = task.await.map_err(join_error)?;
+        self.conn = Some(conn);
+        match stopped {
+            Some(err) => Err(err.into()),
+            None => out,
+        }
+    }
+
+    async fn introspect(&mut self, query: IntrospectQuery) -> Result<Vec<SchemaNode>, DbError> {
+        self.blocking(move |conn| introspect(conn, &query.path))
+            .await
+    }
+
+    async fn ping(&mut self) -> Result<(), DbError> {
+        self.blocking(|conn| {
+            conn.query_row("SELECT 1", [], |_| Ok(()))
+                .map_err(map_error)
+        })
+        .await
+    }
+}
+
+/// Runs on the blocking pool: prepares, steps, and batches rows to `tx`.
+fn run_statement(
+    conn: &Connection,
+    sql: &str,
+    tx: &mpsc::Sender<Chunk>,
+) -> Result<ExecSummary, DbError> {
+    let changes_before = conn.total_changes();
+    let mut stmt = conn.prepare(sql).map_err(map_error)?;
+    let column_count = stmt.column_count();
+    let returns_rows = column_count > 0;
+    if returns_rows {
+        let columns = stmt
+            .columns()
+            .map(|c| ColumnMeta::new(c.name(), c.decl_type().map(str::to_owned)))
+            .collect();
+        send(tx, Chunk::Columns(columns))?;
+    }
+
+    let mut rows = stmt.raw_query();
+    let mut batch = Vec::with_capacity(BATCH_ROWS);
+    let mut batch_started = Instant::now();
+    let mut returned: u64 = 0;
+    while let Some(row) = rows.next().map_err(map_error)? {
+        let values = (0..column_count)
+            .map(|i| row.get_ref(i).map(map_value).map_err(map_error))
+            .collect::<Result<Row, DbError>>()?;
+        batch.push(values);
+        returned += 1;
+        if batch.len() >= BATCH_ROWS || batch_started.elapsed() >= BATCH_MAX_AGE {
+            send(tx, Chunk::Rows(mem::take(&mut batch)))?;
+            batch_started = Instant::now();
+        }
+    }
+    if !batch.is_empty() {
+        send(tx, Chunk::Rows(batch))?;
+    }
+    drop(rows);
+
+    let rows_affected = (!returns_rows).then(|| conn.total_changes() - changes_before);
+    Ok(ExecSummary {
+        rows_returned: returned,
+        rows_affected,
+        returns_rows,
+    })
+}
+
+fn send(tx: &mpsc::Sender<Chunk>, chunk: Chunk) -> Result<(), DbError> {
+    tx.blocking_send(chunk)
+        .map_err(|_| DbError::from(SinkError::Closed))
+}
+
+/// SQLite has five storage classes; declared types such as `DECIMAL` or
+/// `DATETIME` are stored as one of them, so the mapping follows the storage
+/// class. Invalid UTF-8 in `TEXT` is shown with replacement characters.
+fn map_value(value: ValueRef<'_>) -> Value {
+    match value {
+        ValueRef::Null => Value::Null,
+        ValueRef::Integer(i) => Value::Int(i),
+        ValueRef::Real(f) => Value::Float(f),
+        ValueRef::Text(t) => Value::Text(String::from_utf8_lossy(t).into_owned()),
+        ValueRef::Blob(b) => Value::Bytes(b.to_vec()),
+    }
+}
+
+fn introspect(conn: &Connection, path: &[String]) -> Result<Vec<SchemaNode>, DbError> {
+    match path {
+        [] => {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT name, type FROM sqlite_schema \
+                     WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
+                     ORDER BY name",
+                )
+                .map_err(map_error)?;
+            let nodes = stmt
+                .query_map([], |row| {
+                    let kind: String = row.get(1)?;
+                    Ok(SchemaNode {
+                        kind: if kind == "view" {
+                            SchemaNodeKind::View
+                        } else {
+                            SchemaNodeKind::Table
+                        },
+                        name: row.get(0)?,
+                        detail: None,
+                        has_children: true,
+                    })
+                })
+                .map_err(map_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(map_error)?;
+            Ok(nodes)
+        }
+        [table] => {
+            let mut stmt = conn
+                .prepare("SELECT name, type, \"notnull\" FROM pragma_table_info(?1) ORDER BY cid")
+                .map_err(map_error)?;
+            let nodes = stmt
+                .query_map([table], |row| {
+                    let type_name: String = row.get(1)?;
+                    let not_null: bool = row.get(2)?;
+                    let mut detail = type_name;
+                    if not_null {
+                        detail.push_str(" NOT NULL");
+                    }
+                    Ok(SchemaNode {
+                        kind: SchemaNodeKind::Column,
+                        name: row.get(0)?,
+                        detail: Some(detail.trim().to_owned()).filter(|d| !d.is_empty()),
+                        has_children: false,
+                    })
+                })
+                .map_err(map_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(map_error)?;
+            Ok(nodes)
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
+fn join_error(err: tokio::task::JoinError) -> DbError {
+    if err.is_panic() {
+        DbError::session_lost("the SQLite worker panicked; the connection was closed")
+    } else {
+        DbError::session_lost("the SQLite worker was cancelled")
+    }
+}
+
+/// Interrupts the running statement. `sqlite3_interrupt` is a no-op when
+/// nothing runs, so repeated calls are safe.
+struct SqliteCancelHandle(rusqlite::InterruptHandle);
+
+#[async_trait]
+impl CancelHandle for SqliteCancelHandle {
+    async fn cancel(&self) -> Result<(), DbError> {
+        self.0.interrupt();
+        Ok(())
+    }
+}
