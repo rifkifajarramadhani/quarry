@@ -17,9 +17,6 @@ describe("parseWebviewToHost", () => {
       type: "cancel",
       queryId: "q-1",
     });
-    expect(
-      parseWebviewToHost({ type: "rendered", resultId: "r-1", offset: 0, rowCount: 5 }),
-    ).toEqual({ type: "rendered", resultId: "r-1", offset: 0, rowCount: 5 });
   });
 
   it("drops unknown or malformed messages", () => {
@@ -34,7 +31,6 @@ describe("parseWebviewToHost", () => {
       { type: "fetchRows", requestId: "1", resultId: "r", offset: 0, limit: 10 },
       { type: "cancel", queryId: 7 },
       { type: "cancel", queryId: "q".repeat(500) },
-      { type: "rendered", resultId: "r", offset: 0 },
     ]) {
       expect(parseWebviewToHost(raw)).toBeUndefined();
     }

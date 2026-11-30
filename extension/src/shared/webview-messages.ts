@@ -39,8 +39,7 @@ export type HostToWebview =
 export type WebviewToHost =
   | { type: "ready" }
   | { type: "fetchRows"; requestId: number; resultId: string; offset: number; limit: number }
-  | { type: "cancel"; queryId: string }
-  | { type: "rendered"; resultId: string; offset: number; rowCount: number };
+  | { type: "cancel"; queryId: string };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -80,13 +79,6 @@ export function parseWebviewToHost(raw: unknown): WebviewToHost | undefined {
     case "cancel": {
       const { queryId } = raw;
       return isId(queryId) ? { type: "cancel", queryId } : undefined;
-    }
-    case "rendered": {
-      const { resultId, offset, rowCount } = raw;
-      if (isId(resultId) && isNonNegativeInteger(offset) && isNonNegativeInteger(rowCount)) {
-        return { type: "rendered", resultId, offset, rowCount };
-      }
-      return undefined;
     }
     default:
       return undefined;

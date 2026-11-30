@@ -1,66 +1,25 @@
 import { useCallback, useEffect, useReducer, useRef } from "react";
-import type { Cell } from "../../src/protocol/generated";
 import { parseHostToWebview, type QueryViewState } from "../../src/shared/webview-messages";
 import { formatCell, formatCount, formatDuration } from "./format";
+import {
+  initialViewState,
+  isCurrentPage,
+  type Page,
+  type PageTarget,
+  reduceView,
+} from "./results-state";
 import { postToHost } from "./vscode-api";
 
-interface Page {
-  resultId: string;
-  offset: number;
-  rows: Cell[][];
-  totalKnown: number;
-  complete: boolean;
-}
-
-interface ViewState {
-  query: QueryViewState | null;
-  page: Page | null;
-  pageError: string | null;
-  /** Offset the user is looking at; survives refetches. */
-  offset: number;
-}
-
-type Action =
-  | { type: "query"; query: QueryViewState | null }
-  | { type: "page"; page: Page }
-  | { type: "pageError"; message: string }
-  | { type: "goto"; offset: number };
-
-function reducer(state: ViewState, action: Action): ViewState {
-  switch (action.type) {
-    case "query": {
-      const sameResult = action.query?.resultId === state.page?.resultId;
-      return {
-        query: action.query,
-        page: sameResult ? state.page : null,
-        pageError: null,
-        offset: sameResult ? state.offset : 0,
-      };
-    }
-    case "page":
-      return { ...state, page: action.page, pageError: null };
-    case "pageError":
-      return { ...state, pageError: action.message };
-    case "goto":
-      return { ...state, offset: action.offset };
-  }
-}
-
 export function App() {
-  const [state, dispatch] = useReducer(reducer, {
-    query: null,
-    page: null,
-    pageError: null,
-    offset: 0,
-  });
+  const [state, dispatch] = useReducer(reduceView, initialViewState);
   const latestRequest = useRef(0);
-  /** `resultId:offset` of the request awaiting a response, if any. */
-  const inFlight = useRef<string | null>(null);
+  const inFlight = useRef<(PageTarget & { requestId: number }) | null>(null);
 
   const fetchPage = useCallback((resultId: string, offset: number, limit: number) => {
     latestRequest.current += 1;
-    inFlight.current = `${resultId}:${offset}`;
-    postToHost({ type: "fetchRows", requestId: latestRequest.current, resultId, offset, limit });
+    const request = { requestId: latestRequest.current, resultId, offset };
+    inFlight.current = request;
+    postToHost({ type: "fetchRows", ...request, limit });
   }, []);
 
   useEffect(() => {
@@ -74,18 +33,19 @@ export function App() {
           dispatch({ type: "query", query: message.state });
           return;
         case "rows":
-          // Ignore responses to requests that were superseded.
-          if (message.requestId === latestRequest.current) {
-            inFlight.current = null;
+        case "rowsError": {
+          const request = inFlight.current;
+          if (!request || request.requestId !== message.requestId) {
+            return;
+          }
+          inFlight.current = null;
+          if (message.type === "rows") {
             dispatch({ type: "page", page: message });
+          } else {
+            dispatch({ type: "pageError", target: request, message: message.message });
           }
           return;
-        case "rowsError":
-          if (message.requestId === latestRequest.current) {
-            inFlight.current = null;
-            dispatch({ type: "pageError", message: message.message });
-          }
-          return;
+        }
       }
     };
     window.addEventListener("message", onMessage);
@@ -96,33 +56,21 @@ export function App() {
   // Fetch rows as they arrive (until a page is full) and once more when the
   // query finishes, then whenever the user changes page.
   const { query, page, offset } = state;
+  const visiblePage = page && isCurrentPage(page, query?.resultId, offset) ? page : null;
   useEffect(() => {
     if (!query?.resultId) {
       return;
     }
-    const pageFull = page !== null && page.offset === offset && page.rows.length >= query.pageSize;
+    const pageFull = visiblePage !== null && visiblePage.rows.length >= query.pageSize;
     const stale =
-      page === null ||
-      page.offset !== offset ||
-      (query.status === "finished" && !page.complete) ||
-      (query.status === "running" && !pageFull && query.rowCount > page.totalKnown);
-    // A newer target (another result or page) supersedes the pending one.
-    if (stale && inFlight.current !== `${query.resultId}:${offset}`) {
+      visiblePage === null ||
+      (query.status === "finished" && !visiblePage.complete) ||
+      (query.status === "running" && !pageFull && query.rowCount > visiblePage.totalKnown);
+    const pending = inFlight.current;
+    if (stale && (!pending || !isCurrentPage(pending, query.resultId, offset))) {
       fetchPage(query.resultId, offset, query.pageSize);
     }
-  }, [query, page, offset, fetchPage]);
-
-  // Tell the host what reached the screen (used by end-to-end tests).
-  useEffect(() => {
-    if (page) {
-      postToHost({
-        type: "rendered",
-        resultId: page.resultId,
-        offset: page.offset,
-        rowCount: page.rows.length,
-      });
-    }
-  }, [page]);
+  }, [query, visiblePage, offset, fetchPage]);
 
   if (!query) {
     return (
@@ -148,7 +96,7 @@ export function App() {
             total={page?.totalKnown ?? query.rowCount}
             onGoto={(next) => dispatch({ type: "goto", offset: next })}
           />
-          <Table query={query} page={page} />
+          <Table query={query} page={visiblePage} />
         </>
       )}
     </div>
@@ -239,7 +187,7 @@ function Pager(props: {
 }
 
 function Table({ query, page }: { query: QueryViewState; page: Page | null }) {
-  const rows = page?.resultId === query.resultId ? page.rows : [];
+  const rows = page?.rows ?? [];
   const firstRow = page?.offset ?? 0;
   return (
     <div className="table-wrap">

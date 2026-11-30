@@ -20,13 +20,6 @@ import { buildWebviewHtml, createNonce } from "./webview-html";
 
 export const RESULTS_VIEW_ID = "dbclient.results";
 
-/** What the webview last confirmed it rendered. Used by tests. */
-export interface RenderedPage {
-  resultId: string;
-  offset: number;
-  rowCount: number;
-}
-
 /**
  * Hosts the results webview and relays row pages between it and the core.
  * The webview never talks to the core directly.
@@ -37,7 +30,7 @@ export interface RenderedPage {
 export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposable {
   private view: vscode.WebviewView | undefined;
   private state: QueryViewState | null = null;
-  private lastRendered: RenderedPage | undefined;
+  private viewListeners: vscode.Disposable | undefined;
   private readonly disposables: vscode.Disposable[] = [];
 
   constructor(
@@ -51,15 +44,12 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
     );
   }
 
-  get snapshot(): { state: QueryViewState | null; rendered: RenderedPage | undefined } {
-    return { state: this.state, rendered: this.lastRendered };
-  }
-
   get runningQueryId(): string | undefined {
     return this.state?.status === "running" ? this.state.queryId : undefined;
   }
 
   resolveWebviewView(view: vscode.WebviewView): void {
+    this.viewListeners?.dispose();
     this.view = view;
     const assets = vscode.Uri.joinPath(this.extensionUri, "dist", "webview");
     view.webview.options = { enableScripts: true, localResourceRoots: [assets] };
@@ -69,15 +59,17 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
       scriptUri: view.webview.asWebviewUri(vscode.Uri.joinPath(assets, "grid.js")).toString(),
       styleUri: view.webview.asWebviewUri(vscode.Uri.joinPath(assets, "grid.css")).toString(),
     });
-    this.disposables.push(
+    this.viewListeners = vscode.Disposable.from(
       view.webview.onDidReceiveMessage((raw: unknown) => {
         const message = parseWebviewToHost(raw);
         if (message) {
-          void this.onWebviewMessage(message);
+          void this.onWebviewMessage(view, message);
         }
       }),
       view.onDidDispose(() => {
         this.view = undefined;
+        this.viewListeners?.dispose();
+        this.viewListeners = undefined;
       }),
     );
   }
@@ -95,7 +87,6 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
   /** Starts tracking a new query and frees the previous result. */
   beginQuery(queryId: string, statement: string): void {
     this.disposeCurrentResult();
-    this.lastRendered = undefined;
     this.state = {
       queryId,
       status: "running",
@@ -133,6 +124,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
 
   dispose(): void {
     this.disposeCurrentResult();
+    this.viewListeners?.dispose();
     for (const d of this.disposables) {
       d.dispose();
     }
@@ -197,17 +189,13 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
     }
   }
 
-  private async onWebviewMessage(message: WebviewToHost): Promise<void> {
+  private async onWebviewMessage(view: vscode.WebviewView, message: WebviewToHost): Promise<void> {
+    if (this.view !== view) {
+      return;
+    }
     switch (message.type) {
       case "ready":
         this.pushState();
-        return;
-      case "rendered":
-        this.lastRendered = {
-          resultId: message.resultId,
-          offset: message.offset,
-          rowCount: message.rowCount,
-        };
         return;
       case "cancel":
         if (this.runningQueryId === message.queryId) {
@@ -215,7 +203,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
         }
         return;
       case "fetchRows":
-        await this.fetchRows(message);
+        await this.fetchRows(view, message);
         return;
     }
   }
@@ -229,7 +217,10 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
     }
   }
 
-  private async fetchRows(message: Extract<WebviewToHost, { type: "fetchRows" }>): Promise<void> {
+  private async fetchRows(
+    view: vscode.WebviewView,
+    message: Extract<WebviewToHost, { type: "fetchRows" }>,
+  ): Promise<void> {
     // Only serve the result on screen, within the page limit.
     if (message.resultId !== this.state?.resultId) {
       this.post({
@@ -246,6 +237,9 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
     };
     try {
       const page = await this.core.request<FetchRowsResult>(Methods.fetchRows, params);
+      if (this.view !== view || message.resultId !== this.state?.resultId) {
+        return;
+      }
       this.post({
         type: "rows",
         requestId: message.requestId,
@@ -256,11 +250,13 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
         complete: page.complete,
       });
     } catch (err) {
-      this.post({
-        type: "rowsError",
-        requestId: message.requestId,
-        message: toCoreError(err).message,
-      });
+      if (this.view === view && message.resultId === this.state?.resultId) {
+        this.post({
+          type: "rowsError",
+          requestId: message.requestId,
+          message: toCoreError(err).message,
+        });
+      }
     }
   }
 

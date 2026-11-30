@@ -3,13 +3,11 @@ import { Sessions } from "./connections/sessions";
 import { CoreClient } from "./core/core-client";
 import { MAX_PAGE_LIMIT } from "./protocol/generated";
 import { type OpenSqliteArgs, QueryRunner } from "./query/query-runner";
-import { RESULTS_VIEW_ID, type RenderedPage, ResultsPanel } from "./results/results-panel";
-import type { QueryViewState } from "./shared/webview-messages";
+import { RESULTS_VIEW_ID, ResultsPanel } from "./results/results-panel";
 
 /** Hooks exposed only when VS Code runs the extension under test. */
 export interface TestApi {
   corePid(): number | undefined;
-  results(): { state: QueryViewState | null; rendered: RenderedPage | undefined };
 }
 
 const LOG_LEVELS = new Set(["error", "warn", "info", "debug", "trace"]);
@@ -72,7 +70,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   );
 
   if (context.extensionMode === vscode.ExtensionMode.Test) {
-    return { corePid: () => core.pid, results: () => results.snapshot };
+    return { corePid: () => core.pid };
   }
   return undefined;
 }
