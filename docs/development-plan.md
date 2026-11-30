@@ -65,9 +65,9 @@ Set up the polyglot repository structure, strict formatting/linting, and automat
 
 Establish the clean domain boundary and validate the driver trait against the simplest local engine.
 
-- [ ] Define core entities and value model in `dbcore-domain`: `Value` (including `Decimal(String)`, `Bytes`, temporal types, `Array`, and `Other { type_name, text }`), `ColumnMeta`, `Row`, `Statement`, `ExecSummary`, `SchemaNode`, `Capabilities`, `ConnectConfig`, and `secrecy::SecretString` wrapper with debug-redaction unit test
-- [ ] Define typed `DbError` with stable error code enum (`AUTH_FAILED`, `NETWORK`, `TLS`, `TIMEOUT`, `SQL_ERROR`, `CANCELLED`, `SESSION_LOST`, `INTERNAL`) and optional `sqlstate` / `position`
-- [ ] Define async port traits in `dbcore-domain`: `Driver`, `DbConnection`, `CancelHandle`, `RowSink` (`columns`, `row` returning `Result<(), SinkError>`)
+- [x] Define core entities and value model in `dbcore-domain`: `Value` (including `Decimal(String)`, `Bytes`, temporal types via the `time` crate (`chrono` is flagged unmaintained by RUSTSEC-2026-0543), `Array`, and `Other { type_name, text }`), `ColumnMeta`, `Row`, `Statement`, `ExecSummary`, `SchemaNode`, `Capabilities`, `ConnectConfig`, and `secrecy::SecretString` wrapper with debug-redaction unit test
+- [x] Define typed `DbError` with stable error code enum (`AUTH_FAILED`, `NETWORK`, `TLS`, `TIMEOUT`, `SQL_ERROR`, `CANCELLED`, `SESSION_LOST`, `INTERNAL`) and optional `sqlstate` / `position`
+- [x] Define async port traits in `dbcore-domain`: `Driver`, `DbConnection`, `CancelHandle`, `RowSink` (`columns`, `row` returning `Result<(), SinkError>`)
 - [ ] Implement `dbcore-driver-sqlite` using `rusqlite` on `tokio::task::spawn_blocking` (never blocking Tokio worker threads), wiring `InterruptHandle` into `CancelHandle`, implementing `execute`, `ping`, and basic `sqlite_master` introspection
 - [ ] Add unit and integration tests for SQLite type mapping, error code mapping, and `CancelHandle` interruption on a long-running query (e.g., recursive CTE)
 

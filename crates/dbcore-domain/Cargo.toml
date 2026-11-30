@@ -9,3 +9,10 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+async-trait.workspace = true
+time.workspace = true
+secrecy.workspace = true
+thiserror.workspace = true
+uuid.workspace = true

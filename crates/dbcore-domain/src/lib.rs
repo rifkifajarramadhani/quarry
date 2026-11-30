@@ -1,1 +1,24 @@
-//! Quarry domain: entities, value model, errors, and driver ports. No I/O.
+//! Quarry domain: entities, value model, errors, and driver ports.
+//!
+//! This crate performs no I/O and depends on no runtime, driver, or transport.
+//! Drivers implement its ports; the engine consumes them.
+
+mod config;
+mod error;
+mod model;
+mod ports;
+mod value;
+
+pub use config::{ConnectConfig, Credentials, DriverKind, SqliteConfig};
+pub use error::{DbError, ErrorCode, SinkError};
+pub use model::{
+    Capabilities, ColumnMeta, ExecSummary, IntrospectQuery, SchemaNode, SchemaNodeKind, Statement,
+};
+pub use ports::{CancelHandle, DbConnection, Driver, RowSink};
+pub use secrecy::SecretString;
+pub use value::{Row, Value};
+
+/// Re-exported so drivers and the protocol map temporal and UUID values with
+/// the same versions as the domain.
+pub use time;
+pub use uuid;

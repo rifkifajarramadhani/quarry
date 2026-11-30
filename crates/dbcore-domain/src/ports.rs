@@ -1,0 +1,70 @@
+//! Ports that drivers implement and the engine consumes.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+
+use crate::{
+    Capabilities, ColumnMeta, ConnectConfig, Credentials, DbError, DriverKind, ExecSummary,
+    IntrospectQuery, Row, SchemaNode, SinkError, Statement,
+};
+
+/// A database engine adapter. Registered once per process.
+#[async_trait]
+pub trait Driver: Send + Sync + 'static {
+    fn kind(&self) -> DriverKind;
+
+    fn capabilities(&self) -> Capabilities;
+
+    /// Opens a connection. `credentials` must never be logged.
+    async fn connect(
+        &self,
+        config: &ConnectConfig,
+        credentials: Credentials,
+    ) -> Result<Box<dyn DbConnection>, DbError>;
+}
+
+/// One open connection, owned by exactly one session actor.
+#[async_trait]
+pub trait DbConnection: Send {
+    /// Returns a handle that can cancel the running statement from another
+    /// task. Acquire it before executing: the connection is busy afterwards.
+    fn cancel_handle(&self) -> Arc<dyn CancelHandle>;
+
+    /// The server version string, for display.
+    fn server_version(&self) -> String;
+
+    /// Runs one statement and streams rows into `sink`.
+    ///
+    /// The driver must call [`RowSink::columns`] before any row when the
+    /// statement returns rows. When the sink returns an error, the driver
+    /// stops reading promptly, releases the statement, and returns an error
+    /// built from the [`SinkError`]. The sink's owner decides the outcome.
+    async fn execute(
+        &mut self,
+        statement: &Statement,
+        sink: &mut dyn RowSink,
+    ) -> Result<ExecSummary, DbError>;
+
+    async fn introspect(&mut self, query: IntrospectQuery) -> Result<Vec<SchemaNode>, DbError>;
+
+    async fn ping(&mut self) -> Result<(), DbError>;
+}
+
+/// Stops server-side work for the statement running on a connection.
+///
+/// Implementations must be safe to call repeatedly and when nothing runs.
+#[async_trait]
+pub trait CancelHandle: Send + Sync {
+    async fn cancel(&self) -> Result<(), DbError>;
+}
+
+/// Receives a statement's columns and rows. Being `async`, it applies
+/// backpressure: a slow consumer slows the database read.
+#[async_trait]
+pub trait RowSink: Send {
+    async fn columns(&mut self, columns: Vec<ColumnMeta>) -> Result<(), SinkError>;
+
+    /// Returns an error to tell the driver to stop reading.
+    async fn row(&mut self, row: Row) -> Result<(), SinkError>;
+}

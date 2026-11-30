@@ -1,0 +1,83 @@
+//! Statements, column metadata, execution summaries, and schema nodes.
+
+/// One statement to execute, exactly as the user wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Statement {
+    pub sql: String,
+}
+
+impl Statement {
+    #[must_use]
+    pub fn new(sql: impl Into<String>) -> Self {
+        Self { sql: sql.into() }
+    }
+}
+
+/// Metadata for one result column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnMeta {
+    pub name: String,
+    /// The engine's type name (for SQLite, the declared column type).
+    pub type_name: Option<String>,
+    pub nullable: Option<bool>,
+}
+
+impl ColumnMeta {
+    #[must_use]
+    pub fn new(name: impl Into<String>, type_name: Option<String>) -> Self {
+        Self {
+            name: name.into(),
+            type_name,
+            nullable: None,
+        }
+    }
+}
+
+/// What a driver reports after a statement completes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExecSummary {
+    /// Rows the driver handed to the sink.
+    pub rows_returned: u64,
+    /// Rows changed by DML, when the engine reports it.
+    pub rows_affected: Option<u64>,
+    /// `true` when the statement produced a result set (even an empty one).
+    pub returns_rows: bool,
+}
+
+/// What an engine supports, so the UI can hide unsupported actions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // Independent feature flags, not a state machine.
+pub struct Capabilities {
+    pub cancel: bool,
+    pub transactions: bool,
+    pub schemas: bool,
+    pub introspection: bool,
+}
+
+/// Kinds of node in the schema tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaNodeKind {
+    Database,
+    Schema,
+    Table,
+    View,
+    Column,
+    Index,
+    Trigger,
+}
+
+/// One node in the schema tree, loaded one level at a time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchemaNode {
+    pub kind: SchemaNodeKind,
+    pub name: String,
+    /// Extra display detail, such as a column type.
+    pub detail: Option<String>,
+    pub has_children: bool,
+}
+
+/// Which level of the schema tree to load. An empty path is the root.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IntrospectQuery {
+    pub path: Vec<String>,
+}
