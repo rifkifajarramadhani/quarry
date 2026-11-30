@@ -213,22 +213,41 @@ async fn cancel_interrupts_a_long_running_query() {
         cancel.cancel().await.unwrap();
         // A second cancel must be harmless.
         cancel.cancel().await.unwrap();
+        cancel
     });
 
     let err = conn
         .execute(&Statement::new(endless), &mut VecSink::default())
         .await
         .unwrap_err();
-    canceller.await.unwrap();
+    let cancel = canceller.await.unwrap();
     assert_eq!(err.code, ErrorCode::Cancelled);
     assert!(started.elapsed() < Duration::from_secs(5));
 
-    // Cancelling with nothing running is a no-op and the connection works.
-    conn.cancel_handle().cancel().await.unwrap();
+    // Reusing the old handle must leave the connection and later work alone.
+    cancel.cancel().await.unwrap();
     assert_eq!(
         run(&mut conn, "SELECT 1").await.rows,
         vec![vec![Value::Int(1)]]
     );
+}
+
+#[tokio::test]
+async fn cancelling_before_sqlite_starts_prevents_a_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = open(&dir).await;
+    run(&mut conn, "CREATE TABLE t (n INTEGER)").await;
+    let cancel = conn.cancel_handle();
+    cancel.cancel().await.unwrap();
+    let error = conn
+        .execute(
+            &Statement::new("INSERT INTO t VALUES (1)"),
+            &mut VecSink::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Cancelled);
+    assert!(run(&mut conn, "SELECT n FROM t").await.rows.is_empty());
 }
 
 #[tokio::test]

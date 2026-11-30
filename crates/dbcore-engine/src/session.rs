@@ -130,11 +130,15 @@ struct SessionHandle {
 }
 
 struct SessionControl {
-    cancel: Arc<dyn CancelHandle>,
     /// The query the actor is running. Cancel checks it under this lock so it
     /// never interrupts a different query that started in the meantime.
-    running: tokio::sync::Mutex<Option<QueryId>>,
+    running: tokio::sync::Mutex<Option<RunningQuery>>,
     closing: AtomicBool,
+}
+
+struct RunningQuery {
+    id: QueryId,
+    cancel: Arc<dyn CancelHandle>,
 }
 
 struct QueryControl {
@@ -220,7 +224,6 @@ impl SessionManager {
             capabilities: driver.capabilities(),
         };
         let control = Arc::new(SessionControl {
-            cancel: conn.cancel_handle(),
             running: tokio::sync::Mutex::new(None),
             closing: AtomicBool::new(false),
         });
@@ -250,19 +253,22 @@ impl SessionManager {
             return Ok(());
         };
         handle.control.closing.store(true, Ordering::SeqCst);
-        {
-            let running = handle.control.running.lock().await;
-            if running.is_some() {
-                handle.control.cancel.cancel().await?;
+        tokio::time::timeout(CLOSE_TIMEOUT, async {
+            let cancellation = {
+                let running = handle.control.running.lock().await;
+                match running.as_ref() {
+                    Some(query) => query.cancel.cancel().await,
+                    None => Ok(()),
+                }
+            };
+            let (done, closed) = oneshot::channel();
+            if handle.commands.send(Command::Close(done)).await.is_ok() {
+                let _ = closed.await;
             }
-        }
-        let (done, closed) = oneshot::channel();
-        if handle.commands.send(Command::Close(done)).await.is_ok() {
-            // The actor may be finishing a statement that ignores interrupts.
-            let _ = tokio::time::timeout(CLOSE_TIMEOUT, closed).await;
-        }
-        self.shared.results.dispose_session(session_id);
-        tracing::info!(session_id = %session_id, "session closed");
+            cancellation
+        })
+        .await
+        .map_err(|_| DbError::new(ErrorCode::Timeout, "closing the session timed out"))??;
         Ok(())
     }
 
@@ -345,8 +351,8 @@ impl SessionManager {
             return Ok(());
         };
         let running = handle.control.running.lock().await;
-        if running.as_ref() == Some(query_id) {
-            handle.control.cancel.cancel().await?;
+        if let Some(query) = running.as_ref().filter(|query| &query.id == query_id) {
+            query.cancel.cancel().await?;
         }
         Ok(())
     }
@@ -394,8 +400,10 @@ async fn run_session(
     control: Arc<SessionControl>,
     shared: Arc<Shared>,
 ) {
-    let mut failed = false;
-    while let Some(command) = commands.recv().await {
+    let closed = loop {
+        let Some(command) = commands.recv().await else {
+            break None;
+        };
         match command {
             Command::Execute(job) => {
                 let query_id = job.query_id.clone();
@@ -418,16 +426,12 @@ async fn run_session(
                             elapsed: started.elapsed(),
                         },
                     );
-                    failed = true;
-                    break;
+                    break None;
                 }
             }
-            Command::Close(done) => {
-                let _ = done.send(());
-                break;
-            }
+            Command::Close(done) => break Some(done),
         }
-    }
+    };
 
     // Fail whatever is still queued so every query gets a final event.
     commands.close();
@@ -448,11 +452,13 @@ async fn run_session(
             }
         }
     }
-    if failed {
-        lock(&shared.sessions).remove(&session_id);
-        shared.results.dispose_session(&session_id);
-    }
+    lock(&shared.sessions).remove(&session_id);
+    shared.results.dispose_session(&session_id);
     drop(conn);
+    tracing::info!(session_id = %session_id, "session closed");
+    if let Some(done) = closed {
+        let _ = done.send(());
+    }
 }
 
 async fn run_job(
@@ -464,26 +470,25 @@ async fn run_job(
 ) {
     let started = Instant::now();
     let cancelled = || job.control.cancelled.load(Ordering::SeqCst);
-    if control.closing.load(Ordering::SeqCst) {
-        shared.emit(
-            &job.query_id,
-            QueryEventKind::Failed {
+    let rejected = {
+        let mut running = control.running.lock().await;
+        if control.closing.load(Ordering::SeqCst) {
+            Some(QueryEventKind::Failed {
                 error: DbError::session_lost("the session was closed"),
                 elapsed: Duration::ZERO,
-            },
-        );
-        return;
-    }
-    if cancelled() {
-        shared.emit(&job.query_id, failed_cancelled(started));
-        return;
-    }
-    *control.running.lock().await = Some(job.query_id.clone());
-    // Re-check after publishing `running`: a cancel that ran before this
-    // point saw no running query, so it is honoured here instead.
-    if cancelled() {
-        *control.running.lock().await = None;
-        shared.emit(&job.query_id, failed_cancelled(started));
+            })
+        } else if cancelled() {
+            Some(failed_cancelled(started))
+        } else {
+            *running = Some(RunningQuery {
+                id: job.query_id.clone(),
+                cancel: conn.cancel_handle(),
+            });
+            None
+        }
+    };
+    if let Some(event) = rejected {
+        shared.emit(&job.query_id, event);
         return;
     }
     shared.emit(&job.query_id, QueryEventKind::Started);

@@ -126,7 +126,7 @@ pub trait Driver: Send + Sync + 'static {
 #[async_trait]
 pub trait DbConnection: Send {
     /// Grab BEFORE executing: cancel needs a side channel while the conn is busy.
-    fn cancel_handle(&self) -> Arc<dyn CancelHandle>;
+    fn cancel_handle(&mut self) -> Arc<dyn CancelHandle>;
 
     /// Streams rows into the sink; the sink applies backpressure.
     async fn execute(&mut self, stmt: &Statement, sink: &mut dyn RowSink)

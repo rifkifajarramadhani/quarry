@@ -27,9 +27,9 @@ pub trait Driver: Send + Sync + 'static {
 /// One open connection, owned by exactly one session actor.
 #[async_trait]
 pub trait DbConnection: Send + std::fmt::Debug {
-    /// Returns a handle that can cancel the running statement from another
-    /// task. Acquire it before executing: the connection is busy afterwards.
-    fn cancel_handle(&self) -> Arc<dyn CancelHandle>;
+    /// Prepares cancellation for the next statement. Acquire one handle per
+    /// execution so a cancel remains scoped to that statement.
+    fn cancel_handle(&mut self) -> Arc<dyn CancelHandle>;
 
     /// The server version string, for display.
     fn server_version(&self) -> String;
@@ -51,7 +51,7 @@ pub trait DbConnection: Send + std::fmt::Debug {
     async fn ping(&mut self) -> Result<(), DbError>;
 }
 
-/// Stops server-side work for the statement running on a connection.
+/// Stops server-side work for the prepared or running statement.
 ///
 /// Implementations must be safe to call repeatedly and when nothing runs.
 #[async_trait]

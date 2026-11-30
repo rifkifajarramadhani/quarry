@@ -1,7 +1,8 @@
 //! A SQLite connection whose every call runs on Tokio's blocking pool.
 
 use std::mem;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -22,6 +23,7 @@ const BATCH_ROWS: usize = 256;
 const BATCH_MAX_AGE: Duration = Duration::from_millis(20);
 /// Batches buffered between the threads. The bound gives backpressure.
 const CHANNEL_BATCHES: usize = 4;
+const CANCEL_CHECK_OPS: i32 = 1_000;
 
 enum Chunk {
     Columns(Vec<ColumnMeta>),
@@ -32,18 +34,27 @@ pub(crate) struct SqliteConnection {
     /// Moved into each blocking call and back. `None` only if a blocking call
     /// panicked, which leaves the connection lost.
     conn: Option<Connection>,
-    cancel: Arc<SqliteCancelHandle>,
+    interrupt: Arc<rusqlite::InterruptHandle>,
+    prepared_cancel: Option<Arc<SqliteCancelHandle>>,
     version: String,
 }
 
 impl SqliteConnection {
     pub(crate) fn new(conn: Connection) -> Self {
-        let cancel = Arc::new(SqliteCancelHandle(conn.get_interrupt_handle()));
+        let interrupt = Arc::new(conn.get_interrupt_handle());
         Self {
             conn: Some(conn),
-            cancel,
+            interrupt,
+            prepared_cancel: None,
             version: format!("SQLite {}", rusqlite::version()),
         }
+    }
+
+    fn new_cancel_handle(&self) -> Arc<SqliteCancelHandle> {
+        Arc::new(SqliteCancelHandle {
+            cancelled: AtomicBool::new(false),
+            interrupt: Mutex::new(Some(self.interrupt.clone())),
+        })
     }
 
     fn take_conn(&mut self) -> Result<Connection, DbError> {
@@ -81,8 +92,12 @@ impl std::fmt::Debug for SqliteConnection {
 
 #[async_trait]
 impl DbConnection for SqliteConnection {
-    fn cancel_handle(&self) -> Arc<dyn CancelHandle> {
-        self.cancel.clone()
+    fn cancel_handle(&mut self) -> Arc<dyn CancelHandle> {
+        let handle = self.new_cancel_handle();
+        if let Some(previous) = self.prepared_cancel.replace(handle.clone()) {
+            previous.disarm();
+        }
+        handle
     }
 
     fn server_version(&self) -> String {
@@ -94,11 +109,16 @@ impl DbConnection for SqliteConnection {
         statement: &Statement,
         sink: &mut dyn RowSink,
     ) -> Result<ExecSummary, DbError> {
-        let conn = self.take_conn()?;
+        let mut conn = self.take_conn()?;
+        let cancel = self
+            .prepared_cancel
+            .take()
+            .unwrap_or_else(|| self.new_cancel_handle());
+        let worker_cancel = cancel.clone();
         let sql = statement.sql.clone();
         let (tx, mut rx) = mpsc::channel(CHANNEL_BATCHES);
         let task = tokio::task::spawn_blocking(move || {
-            let out = run_statement(&conn, &sql, &tx);
+            let out = run_cancellable(&mut conn, &sql, &tx, worker_cancel);
             (conn, out)
         });
 
@@ -124,8 +144,13 @@ impl DbConnection for SqliteConnection {
         // Closing the channel makes the blocking side's next send fail, so it
         // stops stepping and finalizes the statement.
         drop(rx);
+        if stopped.is_some() {
+            cancel.cancel().await?;
+        }
 
-        let (conn, out) = task.await.map_err(join_error)?;
+        let outcome = task.await;
+        cancel.disarm();
+        let (conn, out) = outcome.map_err(join_error)?;
         self.conn = Some(conn);
         match stopped {
             Some(err) => Err(err.into()),
@@ -147,11 +172,30 @@ impl DbConnection for SqliteConnection {
     }
 }
 
+fn run_cancellable(
+    conn: &mut Connection,
+    sql: &str,
+    tx: &mpsc::Sender<Chunk>,
+    cancel: Arc<SqliteCancelHandle>,
+) -> Result<ExecSummary, DbError> {
+    if cancel.is_cancelled() {
+        return Err(DbError::cancelled());
+    }
+    let check_cancel = cancel.clone();
+    conn.progress_handler(CANCEL_CHECK_OPS, Some(move || check_cancel.is_cancelled()))
+        .map_err(map_error)?;
+    let outcome = run_statement(conn, sql, tx, &cancel);
+    conn.progress_handler(0, None::<fn() -> bool>)
+        .map_err(map_error)?;
+    outcome
+}
+
 /// Runs on the blocking pool: prepares, steps, and batches rows to `tx`.
 fn run_statement(
     conn: &Connection,
     sql: &str,
     tx: &mpsc::Sender<Chunk>,
+    cancel: &SqliteCancelHandle,
 ) -> Result<ExecSummary, DbError> {
     let changes_before = conn.total_changes();
     let mut stmt = conn.prepare(sql).map_err(map_error)?;
@@ -165,6 +209,9 @@ fn run_statement(
         send(tx, Chunk::Columns(columns))?;
     }
 
+    if cancel.is_cancelled() {
+        return Err(DbError::cancelled());
+    }
     let mut rows = stmt.raw_query();
     let mut batch = Vec::with_capacity(BATCH_ROWS);
     let mut batch_started = Instant::now();
@@ -276,14 +323,37 @@ fn join_error(err: tokio::task::JoinError) -> DbError {
     }
 }
 
-/// Interrupts the running statement. `sqlite3_interrupt` is a no-op when
-/// nothing runs, so repeated calls are safe.
-struct SqliteCancelHandle(rusqlite::InterruptHandle);
+struct SqliteCancelHandle {
+    cancelled: AtomicBool,
+    /// Clearing the handle and interrupting are serialized so a retained
+    /// cancellation handle cannot interrupt a later statement.
+    interrupt: Mutex<Option<Arc<rusqlite::InterruptHandle>>>,
+}
+
+impl SqliteCancelHandle {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    fn disarm(&self) {
+        self.interrupt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+    }
+}
 
 #[async_trait]
 impl CancelHandle for SqliteCancelHandle {
     async fn cancel(&self) -> Result<(), DbError> {
-        self.0.interrupt();
+        self.cancelled.store(true, Ordering::Relaxed);
+        let interrupt = self
+            .interrupt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(handle) = interrupt.as_ref() {
+            handle.interrupt();
+        }
         Ok(())
     }
 }

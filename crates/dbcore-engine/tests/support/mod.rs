@@ -81,7 +81,8 @@ impl FakeConnection {
 
 #[async_trait]
 impl DbConnection for FakeConnection {
-    fn cancel_handle(&self) -> Arc<dyn CancelHandle> {
+    fn cancel_handle(&mut self) -> Arc<dyn CancelHandle> {
+        self.interrupted = Arc::new(FakeCancel(AtomicBool::new(false)));
         self.interrupted.clone()
     }
 
@@ -94,7 +95,6 @@ impl DbConnection for FakeConnection {
         statement: &Statement,
         sink: &mut dyn RowSink,
     ) -> Result<ExecSummary, DbError> {
-        self.interrupted.0.store(false, Ordering::SeqCst);
         let words: Vec<&str> = statement.sql.split_whitespace().collect();
         let (count, delay) = match words.as_slice() {
             ["rows", n] => (n.parse().ok(), None),
