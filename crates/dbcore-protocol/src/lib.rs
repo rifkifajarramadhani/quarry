@@ -9,7 +9,10 @@ mod error;
 mod messages;
 pub mod typegen;
 
-pub use cell::{BINARY_PREVIEW_BYTES, BinaryPreview, Cell, MAX_SAFE_INTEGER};
+pub use cell::{
+    BINARY_PREVIEW_BYTES, BinaryPreview, Cell, FullCell, MAX_CELL_BYTES, MAX_INSPECT_BINARY_BYTES,
+    MAX_INSPECT_TEXT_BYTES, MAX_SAFE_INTEGER, TruncatedText,
+};
 pub use error::{ErrorCode, ErrorData, QueryError};
 pub use messages::*;
 
@@ -33,6 +36,7 @@ pub mod methods {
     pub const EXECUTE: &str = "db/execute";
     pub const QUERY_EVENT: &str = "db/queryEvent";
     pub const FETCH_ROWS: &str = "db/fetchRows";
+    pub const FETCH_CELL: &str = "db/fetchCell";
     pub const CANCEL: &str = "db/cancel";
     pub const DISPOSE_RESULT: &str = "db/disposeResult";
     pub const PING: &str = "db/ping";

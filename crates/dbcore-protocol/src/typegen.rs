@@ -9,9 +9,9 @@ use ts_rs::{Config, TS};
 
 use crate::{
     CancelParams, ConnectParams, ConnectResult, DisconnectParams, DisposeResultParams, EmptyResult,
-    ErrorData, ExecuteParams, ExecuteResult, FetchRowsParams, FetchRowsResult,
-    InitializationOptions, InitializeResult, MAX_PAGE_LIMIT, PROTOCOL_VERSION, QueryError,
-    QueryEvent, QueryEventParams, methods,
+    ErrorData, ExecuteParams, ExecuteResult, FetchCellParams, FetchCellResult, FetchRowsParams,
+    FetchRowsResult, InitializationOptions, InitializeResult, MAX_CELL_BYTES, MAX_PAGE_LIMIT,
+    PROTOCOL_VERSION, QueryError, QueryEvent, QueryEventParams, methods,
 };
 
 const HEADER: &str =
@@ -85,6 +85,8 @@ fn export_all(cfg: &Config) -> Result<(), ts_rs::ExportError> {
     QueryEvent::export_all(cfg)?;
     FetchRowsParams::export_all(cfg)?;
     FetchRowsResult::export_all(cfg)?;
+    FetchCellParams::export_all(cfg)?;
+    FetchCellResult::export_all(cfg)?;
     DisposeResultParams::export_all(cfg)?;
     ErrorData::export_all(cfg)?;
     QueryError::export_all(cfg)?;
@@ -96,6 +98,7 @@ fn constants_ts() -> String {
     let _ = writeln!(out);
     let _ = writeln!(out, "export const PROTOCOL_VERSION = {PROTOCOL_VERSION};");
     let _ = writeln!(out, "export const MAX_PAGE_LIMIT = {MAX_PAGE_LIMIT};");
+    let _ = writeln!(out, "export const MAX_CELL_BYTES = {MAX_CELL_BYTES};");
     let _ = writeln!(out);
     let _ = writeln!(out, "export const Methods = {{");
     for (name, value) in [
@@ -104,6 +107,7 @@ fn constants_ts() -> String {
         ("execute", methods::EXECUTE),
         ("queryEvent", methods::QUERY_EVENT),
         ("fetchRows", methods::FETCH_ROWS),
+        ("fetchCell", methods::FETCH_CELL),
         ("cancel", methods::CANCEL),
         ("disposeResult", methods::DISPOSE_RESULT),
         ("ping", methods::PING),

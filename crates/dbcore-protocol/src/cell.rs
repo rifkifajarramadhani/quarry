@@ -14,6 +14,17 @@ pub const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
 /// Bytes of a binary value included as a hex preview.
 pub const BINARY_PREVIEW_BYTES: usize = 64;
 
+/// Text cells longer than this many UTF-8 bytes are cut in row pages; the
+/// full value is available through `db/fetchCell`. One huge cell must not
+/// freeze the grid.
+pub const MAX_CELL_BYTES: usize = 64 * 1024;
+
+/// `db/fetchCell` returns at most this much text.
+pub const MAX_INSPECT_TEXT_BYTES: usize = 16 * 1024 * 1024;
+
+/// `db/fetchCell` renders at most this many bytes of a binary value as hex.
+pub const MAX_INSPECT_BINARY_BYTES: usize = 1024 * 1024;
+
 /// One cell in a row page.
 ///
 /// Integers outside JavaScript's safe range, decimals, temporal values, and
@@ -27,6 +38,20 @@ pub enum Cell {
     Float(f64),
     Text(String),
     Binary(BinaryPreview),
+    /// A text value longer than [`MAX_CELL_BYTES`], cut for the page.
+    Truncated(TruncatedText),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TruncatedText {
+    /// Full length in UTF-8 bytes.
+    #[ts(type = "number")]
+    pub len: u64,
+    /// The first [`MAX_CELL_BYTES`] bytes, cut at a character boundary.
+    pub preview: String,
+    /// Always `true`; marks the shape for clients.
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -56,16 +81,103 @@ impl From<&Value> for Cell {
             Value::Int(i) => Self::Text(i.to_string()),
             Value::Float(f) if f.is_finite() => Self::Float(*f),
             Value::Float(f) => Self::Text(non_finite(*f).to_owned()),
-            Value::Decimal(s) | Value::Text(s) | Value::Json(s) => Self::Text(s.clone()),
+            Value::Decimal(s) | Value::Text(s) | Value::Json(s) => text_cell(s),
             Value::Bytes(bytes) => Self::Binary(binary_preview(bytes)),
             Value::Uuid(u) => Self::Text(u.hyphenated().to_string()),
             Value::Date(d) => Self::Text(format_date(*d)),
             Value::Time(t) => Self::Text(format_time(*t)),
             Value::Timestamp(ts) => Self::Text(format_timestamp(*ts)),
             Value::TimestampTz(ts) => Self::Text(format_timestamp_tz(*ts)),
-            Value::Array(items) => Self::Text(array_text(items)),
-            Value::Other { text, .. } => Self::Text(text.clone()),
+            Value::Array(items) => text_cell(&array_text(items)),
+            Value::Other { text, .. } => text_cell(text),
         }
+    }
+}
+
+/// A text cell, cut when longer than [`MAX_CELL_BYTES`].
+fn text_cell(text: &str) -> Cell {
+    if text.len() <= MAX_CELL_BYTES {
+        return Cell::Text(text.to_owned());
+    }
+    Cell::Truncated(TruncatedText {
+        len: text.len() as u64,
+        preview: cut(text, MAX_CELL_BYTES).to_owned(),
+        truncated: true,
+    })
+}
+
+/// The longest prefix of `text` within `max` bytes that ends on a character
+/// boundary.
+fn cut(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// A whole cell for `db/fetchCell`, within the inspection limits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FullCell {
+    /// The value as text, or `None` for SQL `NULL`. Binary values are
+    /// lower-case hex.
+    pub text: Option<String>,
+    pub binary: bool,
+    /// Full length in bytes (UTF-8 for text).
+    #[ts(type = "number")]
+    pub len: u64,
+    /// `text` stops short of the full value.
+    pub truncated: bool,
+}
+
+impl From<&Value> for FullCell {
+    fn from(value: &Value) -> Self {
+        match value {
+            Value::Null => Self {
+                text: None,
+                binary: false,
+                len: 0,
+                truncated: false,
+            },
+            Value::Bytes(bytes) => {
+                use std::fmt::Write as _;
+                let shown = &bytes[..bytes.len().min(MAX_INSPECT_BINARY_BYTES)];
+                let mut hex = String::with_capacity(shown.len() * 2);
+                for b in shown {
+                    let _ = write!(hex, "{b:02x}");
+                }
+                Self {
+                    text: Some(hex),
+                    binary: true,
+                    len: bytes.len() as u64,
+                    truncated: shown.len() < bytes.len(),
+                }
+            }
+            Value::Decimal(s) | Value::Text(s) | Value::Json(s) | Value::Other { text: s, .. } => {
+                full_text(s)
+            }
+            other => match Cell::from(other) {
+                Cell::Text(text) => full_text(&text),
+                Cell::Bool(b) => full_text(if b { "true" } else { "false" }),
+                Cell::Int(i) => full_text(&i.to_string()),
+                Cell::Float(f) => full_text(&f.to_string()),
+                Cell::Null | Cell::Binary(_) | Cell::Truncated(_) => full_text(""),
+            },
+        }
+    }
+}
+
+fn full_text(text: &str) -> FullCell {
+    let shown = cut(text, MAX_INSPECT_TEXT_BYTES);
+    FullCell {
+        text: Some(shown.to_owned()),
+        binary: false,
+        len: text.len() as u64,
+        truncated: shown.len() < text.len(),
     }
 }
 
@@ -196,6 +308,50 @@ mod tests {
     }
 
     #[test]
+    fn cuts_long_text_at_a_character_boundary() {
+        let short = "é".repeat(MAX_CELL_BYTES / 2);
+        assert_eq!(Cell::from(&Value::Text(short.clone())), Cell::Text(short));
+
+        // One byte over the limit, with a two-byte character straddling it.
+        let long = format!("a{}", "é".repeat(MAX_CELL_BYTES / 2));
+        let Cell::Truncated(cut) = Cell::from(&Value::Json(long.clone())) else {
+            panic!("expected a truncated cell");
+        };
+        assert_eq!(cut.len, long.len() as u64);
+        assert!(cut.truncated);
+        assert_eq!(cut.preview.len(), MAX_CELL_BYTES - 1);
+        assert!(long.starts_with(&cut.preview));
+        let wire = serde_json::to_value(Cell::Truncated(cut)).unwrap();
+        assert_eq!(wire["truncated"], true);
+        assert!(wire.get("previewHex").is_none());
+    }
+
+    #[test]
+    fn full_cells_carry_whole_values_within_limits() {
+        let big = "x".repeat(MAX_CELL_BYTES * 3);
+        let full = FullCell::from(&Value::Text(big.clone()));
+        assert_eq!(full.text.as_deref(), Some(big.as_str()));
+        assert!(!full.truncated && !full.binary);
+
+        let blob = FullCell::from(&Value::Bytes(vec![0xab; MAX_INSPECT_BINARY_BYTES + 1]));
+        assert!(blob.binary && blob.truncated);
+        assert_eq!(blob.len, MAX_INSPECT_BINARY_BYTES as u64 + 1);
+        assert_eq!(blob.text.unwrap().len(), MAX_INSPECT_BINARY_BYTES * 2);
+
+        assert_eq!(FullCell::from(&Value::Null).text, None);
+        assert_eq!(
+            FullCell::from(&Value::Int(MAX_SAFE_INTEGER + 2))
+                .text
+                .as_deref(),
+            Some("9007199254740993")
+        );
+        assert_eq!(
+            FullCell::from(&Value::Bool(true)).text.as_deref(),
+            Some("true")
+        );
+    }
+
+    #[test]
     fn cells_round_trip_through_json() {
         let cells = vec![
             Cell::Null,
@@ -206,6 +362,11 @@ mod tests {
             Cell::Binary(BinaryPreview {
                 len: 2,
                 preview_hex: "00ff".into(),
+            }),
+            Cell::Truncated(TruncatedText {
+                len: 70_000,
+                preview: "abc".into(),
+                truncated: true,
             }),
         ];
         let text = serde_json::to_string(&cells).unwrap();

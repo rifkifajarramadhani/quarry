@@ -7,9 +7,10 @@ use std::path::PathBuf;
 
 use dbcore_protocol::{
     BinaryPreview, CancelParams, Capabilities, Cell, Column, ConnectParams, ConnectResult,
-    DriverName, ErrorCode, ErrorData, ExecuteParams, ExecuteResult, FetchRowsParams,
-    FetchRowsResult, InitializeParams, InitializeResult, LspServerCapabilities, QueryError,
-    QueryEvent, QueryEventParams, ServerInfo, TextRange,
+    DriverName, ErrorCode, ErrorData, ExecuteParams, ExecuteResult, FetchCellParams,
+    FetchCellResult, FetchRowsParams, FetchRowsResult, FullCell, InitializeParams,
+    InitializeResult, LspServerCapabilities, QueryError, QueryEvent, QueryEventParams, ServerInfo,
+    TextRange, TruncatedText,
 };
 use secrecy::ExposeSecret;
 use serde::Serialize;
@@ -219,10 +220,43 @@ fn fetch_rows() {
                     }),
                     Cell::Text(String::new()),
                 ],
+                vec![
+                    Cell::Truncated(TruncatedText {
+                        len: 70_000,
+                        preview: "lorem".into(),
+                        truncated: true,
+                    }),
+                    Cell::Null,
+                    Cell::Null,
+                    Cell::Null,
+                ],
             ],
-            total_known: 2,
+            total_known: 3,
             complete: true,
             truncated: false,
+        },
+    );
+}
+
+#[test]
+fn fetch_cell() {
+    assert_golden(
+        "fetch_cell_params",
+        &FetchCellParams {
+            result_id: "r-1".into(),
+            row: 2,
+            column: 0,
+        },
+    );
+    assert_golden(
+        "fetch_cell_result",
+        &FetchCellResult {
+            cell: FullCell {
+                text: Some("lorem ipsum".into()),
+                binary: false,
+                len: 11,
+                truncated: false,
+            },
         },
     );
 }

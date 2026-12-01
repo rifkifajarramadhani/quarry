@@ -176,5 +176,6 @@ fn render(cell: &Cell) -> String {
         Cell::Float(f) => f.to_string(),
         Cell::Text(t) => t.clone(),
         Cell::Binary(b) => format!("<binary {} bytes>", b.len),
+        Cell::Truncated(t) => format!("{}… <{} bytes>", t.preview, t.len),
     }
 }

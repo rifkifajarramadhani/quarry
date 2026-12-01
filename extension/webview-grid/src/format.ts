@@ -6,6 +6,8 @@ export interface FormattedCell {
   /** Plain text. Rendered as a text node, never as HTML. */
   text: string;
   kind: CellKind;
+  /** The page carries only part of the value; the inspector fetches all. */
+  partial?: boolean;
 }
 
 /** Characters shown per cell before the text is cut. */
@@ -41,7 +43,14 @@ export function formatCell(cell: Cell): FormattedCell {
       return { text, kind: NUMERIC_TEXT.test(cell) ? "number" : "text" };
     }
     default:
-      return { text: `<binary ${formatBytes(cell.len)}>`, kind: "binary" };
+      if ("truncated" in cell) {
+        return {
+          text: `${cell.preview.slice(0, MAX_CELL_CHARS)}… <${formatBytes(cell.len)}>`,
+          kind: "text",
+          partial: true,
+        };
+      }
+      return { text: `<binary ${formatBytes(cell.len)}>`, kind: "binary", partial: true };
   }
 }
 

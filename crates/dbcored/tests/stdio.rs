@@ -133,12 +133,16 @@ impl Core {
     }
 
     fn initialize(&mut self) -> Value {
+        self.initialize_with(json!({"protocolVersion": 1}))
+    }
+
+    fn initialize_with(&mut self, options: Value) -> Value {
         let result = self.result(
             "initialize",
             json!({
                 "processId": null,
                 "capabilities": {},
-                "initializationOptions": {"protocolVersion": 1}
+                "initializationOptions": options
             }),
         );
         self.notify("initialized", json!({}));
@@ -446,4 +450,72 @@ fn cancel_stops_a_running_sqlite_query() {
     core.call("shutdown", Value::Null);
     core.notify("exit", Value::Null);
     assert_eq!(core.finish().0, 0);
+}
+
+#[test]
+fn cuts_large_cells_in_pages_and_serves_them_whole() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut core = Core::spawn();
+    core.initialize_with(json!({
+        "protocolVersion": 1,
+        "globalStoragePath": dir.path(),
+        "maxMemoryMb": 1
+    }));
+    let connect = core.result(
+        "db/connect",
+        json!({
+            "profileId": "cells",
+            "config": {"driver": "sqlite", "path": dir.path().join("cells.db"), "createIfMissing": true}
+        }),
+    );
+    let session = connect["sessionId"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
+    let query = core.result(
+        "db/execute",
+        json!({
+            "sessionId": session,
+            "sql": "SELECT 1 AS id, printf('%.*c', 100000, 'x') AS big, x'00ff' AS blob"
+        }),
+    );
+    let outcome = core.outcome(query["queryId"].as_str().expect("query id"));
+    let result_id = outcome["resultId"].as_str().expect("result id").to_owned();
+
+    let page = core.result(
+        "db/fetchRows",
+        json!({"resultId": result_id, "offset": 0, "limit": 10}),
+    );
+    let big = &page["rows"][0][1];
+    assert_eq!(big["truncated"], true);
+    assert_eq!(big["len"], 100_000);
+    assert_eq!(big["preview"].as_str().map(str::len), Some(64 * 1024));
+    assert_eq!(page["rows"][0][2], json!({"len": 2, "previewHex": "00ff"}));
+
+    let cell = core.result(
+        "db/fetchCell",
+        json!({"resultId": result_id, "row": 0, "column": 1}),
+    );
+    assert_eq!(cell["cell"]["text"].as_str().map(str::len), Some(100_000));
+    assert_eq!(cell["cell"]["truncated"], false);
+    let blob = core.result(
+        "db/fetchCell",
+        json!({"resultId": result_id, "row": 0, "column": 2}),
+    );
+    assert_eq!(
+        blob["cell"],
+        json!({"text": "00ff", "binary": true, "len": 2, "truncated": false})
+    );
+    assert_eq!(
+        core.error_code(
+            "db/fetchCell",
+            json!({"resultId": result_id, "row": 5, "column": 0})
+        ),
+        "INVALID_PARAMS"
+    );
+
+    assert!(core.call("shutdown", Value::Null)["result"].is_null());
+    core.notify("exit", Value::Null);
+    let (code, _rest) = core.finish();
+    assert_eq!(code, 0);
 }

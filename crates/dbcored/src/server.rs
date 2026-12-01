@@ -365,6 +365,7 @@ impl Server {
                 to_value(&wire::EmptyResult {})
             }
             methods::FETCH_ROWS => self.fetch_rows(params).await,
+            methods::FETCH_CELL => self.fetch_cell(params).await,
             methods::CANCEL => {
                 let p: wire::CancelParams = parse(params)?;
                 self.core()?
@@ -465,6 +466,21 @@ impl Server {
             total_known: page.total_known,
             complete: page.complete,
             truncated: page.truncated,
+        })
+    }
+}
+
+impl Server {
+    async fn fetch_cell(&self, params: Option<Value>) -> Result<Value, RpcError> {
+        let p: wire::FetchCellParams = parse(params)?;
+        let results = self.core()?.results.clone();
+        let id = ResultId::from(p.result_id);
+        let column = usize::try_from(p.column).unwrap_or(usize::MAX);
+        let value = tokio::task::spawn_blocking(move || results.fetch_cell(&id, p.row, column))
+            .await
+            .map_err(|_| RpcError::internal("reading the cell failed"))??;
+        to_value(&wire::FetchCellResult {
+            cell: wire::FullCell::from(&value),
         })
     }
 }

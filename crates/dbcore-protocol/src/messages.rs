@@ -4,7 +4,7 @@ use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::cell::Cell;
+use crate::cell::{Cell, FullCell};
 use crate::error::QueryError;
 
 // ---------------------------------------------------------------------------
@@ -249,6 +249,21 @@ pub struct FetchRowsResult {
     /// No more rows will arrive.
     pub complete: bool,
     pub truncated: bool,
+}
+
+/// `db/fetchCell` params: one cell of a stored result, by position.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchCellParams {
+    pub result_id: String,
+    pub row: u64,
+    pub column: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchCellResult {
+    pub cell: FullCell,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

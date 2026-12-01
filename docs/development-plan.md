@@ -139,8 +139,8 @@ Harden data storage before connecting high-throughput network databases.
 - [x] Enforce `dbclient.results.maxRows` (default 1,000,000): sink returns `Err(CapReached)`, driver stops reading and triggers `CancelHandle`, result is marked `truncated: true`
 - [x] Preserve async backpressure in `RowSink::row` so slow disk spill slows DB reads instead of growing unbounded buffers
 - [x] Implement global result LRU eviction (default 20 results), automatic cleanup of temp spill files on `disposeResult`, session disconnect, sidecar startup (stale temp cleanup), and graceful shutdown
-- [ ] Implement large-cell truncation (`> 64 KB`) and binary preview (`{ len, preview_hex }` for first 64 bytes) in page payloads, plus an on-demand `db/fetchCell` RPC for full cell inspection
-- [ ] Prove spill, cap, truncation, backpressure, and LRU eviction deterministically with `FakeDriver` unit tests
+- [x] Implement large-cell truncation (`> 64 KB`) and binary preview (`{ len, preview_hex }` for first 64 bytes) in page payloads, plus an on-demand `db/fetchCell` RPC for full cell inspection
+- [x] Prove spill, cap, truncation, backpressure, and LRU eviction deterministically with `FakeDriver` unit tests
 
 ### Milestone 1.2: Dialect-aware SQL splitter (`dbcore-sql`) and multi-statement scripts
 

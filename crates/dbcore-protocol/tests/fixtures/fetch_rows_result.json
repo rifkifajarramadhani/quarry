@@ -15,8 +15,18 @@
         "previewHex": "00ff10"
       },
       ""
+    ],
+    [
+      {
+        "len": 70000,
+        "preview": "lorem",
+        "truncated": true
+      },
+      null,
+      null,
+      null
     ]
   ],
-  "totalKnown": 2,
+  "totalKnown": 3,
   "truncated": false
 }

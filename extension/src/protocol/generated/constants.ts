@@ -2,6 +2,7 @@
 
 export const PROTOCOL_VERSION = 1;
 export const MAX_PAGE_LIMIT = 2000;
+export const MAX_CELL_BYTES = 65536;
 
 export const Methods = {
   connect: "db/connect",
@@ -9,6 +10,7 @@ export const Methods = {
   execute: "db/execute",
   queryEvent: "db/queryEvent",
   fetchRows: "db/fetchRows",
+  fetchCell: "db/fetchCell",
   cancel: "db/cancel",
   disposeResult: "db/disposeResult",
   ping: "db/ping",

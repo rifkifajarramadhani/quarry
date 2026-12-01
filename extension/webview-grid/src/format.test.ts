@@ -26,9 +26,18 @@ describe("formatCell", () => {
     expect(formatCell({ len: 12_700, previewHex: "00ff" })).toEqual({
       text: "<binary 12.4 KB>",
       kind: "binary",
+      partial: true,
     });
     expect(formatCell({ len: 3, previewHex: "000102" }).text).toBe("<binary 3 B>");
     expect(formatCell(true)).toEqual({ text: "true", kind: "bool" });
+  });
+
+  it("marks text the core cut as partial", () => {
+    expect(formatCell({ len: 70_000, preview: "abc", truncated: true })).toEqual({
+      text: "abc… <68.4 KB>",
+      kind: "text",
+      partial: true,
+    });
   });
 
   it("cuts very long text", () => {
