@@ -1,6 +1,7 @@
 {
   "capabilities": {
     "cancel": true,
+    "editable": false,
     "introspection": true,
     "schemas": false,
     "transactions": true

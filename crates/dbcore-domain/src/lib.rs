@@ -9,10 +9,13 @@ mod model;
 mod ports;
 mod value;
 
-pub use config::{ConnectConfig, Credentials, DriverKind, SqliteConfig};
+pub use config::{
+    ConnectConfig, Credentials, DriverKind, NetworkConfig, SqliteConfig, TlsConfig, TlsMode,
+};
 pub use error::{DbError, ErrorCode, SinkError};
 pub use model::{
-    Capabilities, ColumnMeta, ExecSummary, IntrospectQuery, SchemaNode, SchemaNodeKind, Statement,
+    Capabilities, ColumnMeta, ExecSummary, IntrospectQuery, Notice, NoticeSeverity, SchemaNode,
+    SchemaNodeKind, Statement,
 };
 pub use ports::{CancelHandle, DbConnection, Driver, RowSink};
 pub use secrecy::SecretString;

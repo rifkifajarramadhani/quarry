@@ -42,6 +42,7 @@ impl Driver for SqliteDriver {
             transactions: true,
             schemas: false,
             introspection: true,
+            editable: false,
         }
     }
 
@@ -50,7 +51,12 @@ impl Driver for SqliteDriver {
         config: &ConnectConfig,
         _credentials: Credentials,
     ) -> Result<Box<dyn DbConnection>, DbError> {
-        let ConnectConfig::Sqlite(cfg) = config;
+        let ConnectConfig::Sqlite(cfg) = config else {
+            return Err(DbError::internal(format!(
+                "the SQLite driver cannot open a {} profile",
+                config.driver().as_str()
+            )));
+        };
         let path = cfg.path.clone();
         let mut flags = OpenFlags::SQLITE_OPEN_NO_MUTEX;
         if cfg.read_only {

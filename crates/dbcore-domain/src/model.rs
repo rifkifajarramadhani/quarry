@@ -20,6 +20,9 @@ pub struct ColumnMeta {
     /// The engine's type name (for SQLite, the declared column type).
     pub type_name: Option<String>,
     pub nullable: Option<bool>,
+    /// Whether the column belongs to the source table's primary key.
+    /// Reserved for grid editing; drivers leave it `None` until then.
+    pub is_primary_key: Option<bool>,
 }
 
 impl ColumnMeta {
@@ -29,6 +32,7 @@ impl ColumnMeta {
             name: name.into(),
             type_name,
             nullable: None,
+            is_primary_key: None,
         }
     }
 }
@@ -52,6 +56,8 @@ pub struct Capabilities {
     pub transactions: bool,
     pub schemas: bool,
     pub introspection: bool,
+    /// Grid data editing. Reserved for a later phase; always `false` today.
+    pub editable: bool,
 }
 
 /// Kinds of node in the schema tree.
@@ -63,6 +69,7 @@ pub enum SchemaNodeKind {
     View,
     Column,
     Index,
+    ForeignKey,
     Trigger,
 }
 
@@ -80,4 +87,31 @@ pub struct SchemaNode {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IntrospectQuery {
     pub path: Vec<String>,
+}
+
+/// How serious a server notice is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeSeverity {
+    Info,
+    Warning,
+}
+
+/// A message the server sent alongside a statement, such as a PostgreSQL
+/// `NOTICE` or a MySQL warning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub severity: NoticeSeverity,
+    pub message: String,
+    pub sqlstate: Option<String>,
+}
+
+impl Notice {
+    #[must_use]
+    pub fn new(severity: NoticeSeverity, message: impl Into<String>) -> Self {
+        Self {
+            severity,
+            message: message.into(),
+            sqlstate: None,
+        }
+    }
 }

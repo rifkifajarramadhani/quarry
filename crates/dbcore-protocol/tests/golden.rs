@@ -94,9 +94,20 @@ fn connect() {
                 transactions: true,
                 schemas: false,
                 introspection: true,
+                editable: false,
             },
         },
     );
+}
+
+#[test]
+fn capabilities_from_older_cores_parse() {
+    // Phase 0 cores did not send `editable`.
+    let caps: Capabilities = serde_json::from_str(
+        r#"{"cancel":true,"transactions":true,"schemas":false,"introspection":true}"#,
+    )
+    .unwrap();
+    assert!(!caps.editable);
 }
 
 #[test]

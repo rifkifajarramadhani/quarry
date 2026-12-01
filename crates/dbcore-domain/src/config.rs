@@ -9,6 +9,8 @@ use secrecy::{ExposeSecret, SecretString};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DriverKind {
     Sqlite,
+    Postgres,
+    Mysql,
 }
 
 impl DriverKind {
@@ -16,6 +18,8 @@ impl DriverKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Sqlite => "sqlite",
+            Self::Postgres => "postgres",
+            Self::Mysql => "mysql",
         }
     }
 }
@@ -25,6 +29,9 @@ impl DriverKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectConfig {
     Sqlite(SqliteConfig),
+    Postgres(NetworkConfig),
+    /// MySQL and MariaDB.
+    Mysql(NetworkConfig),
 }
 
 impl ConnectConfig {
@@ -32,6 +39,8 @@ impl ConnectConfig {
     pub const fn driver(&self) -> DriverKind {
         match self {
             Self::Sqlite(_) => DriverKind::Sqlite,
+            Self::Postgres(_) => DriverKind::Postgres,
+            Self::Mysql(_) => DriverKind::Mysql,
         }
     }
 }
@@ -43,6 +52,69 @@ pub struct SqliteConfig {
     /// path fails instead of silently creating an empty database.
     pub create_if_missing: bool,
     pub read_only: bool,
+}
+
+/// Settings for a server reached over TCP.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkConfig {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    /// The database to open. `None` uses the server's default for the user.
+    pub database: Option<String>,
+    pub tls: TlsConfig,
+}
+
+/// How a driver secures the connection.
+///
+/// The modes follow libpq's `sslmode`: only `VerifyCa` and `VerifyFull`
+/// authenticate the server. `Prefer` and `Require` encrypt but accept any
+/// certificate, so the UI must present them as unauthenticated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TlsMode {
+    /// Plaintext only.
+    Disable,
+    /// TLS when the server offers it, plaintext otherwise. No verification.
+    Prefer,
+    /// TLS or fail. No certificate verification.
+    Require,
+    /// TLS with a certificate chain that verifies against the trust store
+    /// (or `ca_file`), without checking the host name.
+    VerifyCa,
+    /// TLS with full chain and host name verification.
+    #[default]
+    VerifyFull,
+}
+
+impl TlsMode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Disable => "disable",
+            Self::Prefer => "prefer",
+            Self::Require => "require",
+            Self::VerifyCa => "verify-ca",
+            Self::VerifyFull => "verify-full",
+        }
+    }
+
+    /// Whether the server's certificate chain is checked.
+    #[must_use]
+    pub const fn verifies_certificate(self) -> bool {
+        matches!(self, Self::VerifyCa | Self::VerifyFull)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TlsConfig {
+    pub mode: TlsMode,
+    /// PEM bundle of trusted roots. When set it replaces the platform trust
+    /// store for this connection.
+    pub ca_file: Option<PathBuf>,
+    /// PEM client certificate chain, for mutual TLS.
+    pub client_cert_file: Option<PathBuf>,
+    /// PEM private key (unencrypted) matching `client_cert_file`.
+    pub client_key_file: Option<PathBuf>,
 }
 
 /// Secrets supplied per connect. `Debug` never prints the secret.
@@ -101,5 +173,24 @@ mod tests {
         });
         assert_eq!(cfg.driver(), DriverKind::Sqlite);
         assert!(format!("{cfg:?}").contains("x.db"));
+
+        let pg = ConnectConfig::Postgres(NetworkConfig {
+            host: "db.example".into(),
+            port: 5432,
+            user: "app".into(),
+            database: Some("app".into()),
+            tls: TlsConfig::default(),
+        });
+        assert_eq!(pg.driver(), DriverKind::Postgres);
+        assert_eq!(pg.driver().as_str(), "postgres");
+    }
+
+    #[test]
+    fn tls_defaults_to_full_verification() {
+        let tls = TlsConfig::default();
+        assert_eq!(tls.mode, TlsMode::VerifyFull);
+        assert!(tls.mode.verifies_certificate());
+        assert!(!TlsMode::Require.verifies_certificate());
+        assert_eq!(TlsMode::VerifyCa.as_str(), "verify-ca");
     }
 }

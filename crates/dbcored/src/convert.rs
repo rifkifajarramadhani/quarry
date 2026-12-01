@@ -19,6 +19,8 @@ pub fn connect_config(config: wire::ConnectConfig) -> ConnectConfig {
 pub const fn driver_name(kind: DriverKind) -> wire::DriverName {
     match kind {
         DriverKind::Sqlite => wire::DriverName::Sqlite,
+        DriverKind::Postgres => wire::DriverName::Postgres,
+        DriverKind::Mysql => wire::DriverName::Mysql,
     }
 }
 
@@ -28,6 +30,7 @@ pub const fn capabilities(caps: Capabilities) -> wire::Capabilities {
         transactions: caps.transactions,
         schemas: caps.schemas,
         introspection: caps.introspection,
+        editable: caps.editable,
     }
 }
 

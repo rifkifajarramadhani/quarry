@@ -55,6 +55,8 @@ pub struct ServerInfo {
 #[serde(rename_all = "lowercase")]
 pub enum DriverName {
     Sqlite,
+    Postgres,
+    Mysql,
 }
 
 // ---------------------------------------------------------------------------
@@ -107,6 +109,10 @@ pub struct Capabilities {
     pub transactions: bool,
     pub schemas: bool,
     pub introspection: bool,
+    /// Reserved for grid data editing. Absent from older cores; always
+    /// `false` today.
+    #[serde(default)]
+    pub editable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
