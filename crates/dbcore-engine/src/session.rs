@@ -549,6 +549,7 @@ async fn run_session(
     control: Arc<SessionControl>,
     shared: Arc<Shared>,
 ) {
+    let mut panicked = None;
     let closed = loop {
         let Some(command) = commands.recv().await else {
             break None;
@@ -566,16 +567,7 @@ async fn run_session(
                     // The panic already went to stderr through the panic hook.
                     *control.running.lock().await = None;
                     tracing::error!(session_id = %session_id, query_id = %query_id, "session task panicked; closing the session");
-                    shared.emit(
-                        &query_id,
-                        QueryEventKind::Failed {
-                            error: DbError::internal(
-                                "the session failed unexpectedly and was closed; reconnect to continue",
-                            ),
-                            elapsed: started.elapsed(),
-                            statement: None,
-                        },
-                    );
+                    panicked = Some((query_id, started.elapsed()));
                     break None;
                 }
             }
@@ -596,30 +588,50 @@ async fn run_session(
         *closed_flag = true;
         commands.close();
     }
+    let mut drained_jobs = Vec::new();
+    let mut extra_close = Vec::new();
     while let Ok(command) = commands.try_recv() {
         match command {
             Command::Execute(job) => {
                 lock(&shared.queries).remove(&job.query_id);
-                shared.emit(
-                    &job.query_id,
-                    QueryEventKind::Failed {
-                        error: DbError::session_lost("the session was closed"),
-                        elapsed: Duration::ZERO,
-                        statement: None,
-                    },
-                );
+                drained_jobs.push(job.query_id);
             }
-            Command::Close(done) => {
-                let _ = done.send(());
-            }
+            Command::Close(done) => extra_close.push(done),
         }
     }
+    // Dispose session results and drop the connection before emitting terminal
+    // failure events so callers reacting to them never see stale handles.
     let store = shared.results.clone();
     let dispose_id = session_id.clone();
     let _ = tokio::task::spawn_blocking(move || store.dispose_session(&dispose_id)).await;
     drop(conn);
+    if let Some((query_id, elapsed)) = panicked {
+        shared.emit(
+            &query_id,
+            QueryEventKind::Failed {
+                error: DbError::internal(
+                    "the session failed unexpectedly and was closed; reconnect to continue",
+                ),
+                elapsed,
+                statement: None,
+            },
+        );
+    }
+    for query_id in drained_jobs {
+        shared.emit(
+            &query_id,
+            QueryEventKind::Failed {
+                error: DbError::session_lost("the session was closed"),
+                elapsed: Duration::ZERO,
+                statement: None,
+            },
+        );
+    }
     tracing::info!(session_id = %session_id, "session closed");
     if let Some(done) = closed {
+        let _ = done.send(());
+    }
+    for done in extra_close {
         let _ = done.send(());
     }
 }
