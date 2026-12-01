@@ -69,6 +69,30 @@ impl Driver for MysqlDriver {
                 .with_root_certs(vec![path.clone().into()])
                 .with_disable_built_in_roots(true);
         }
+        if tls.ca_file.is_none() && matches!(tls.mode, TlsMode::VerifyCa | TlsMode::VerifyFull) {
+            let roots = tokio::task::spawn_blocking(|| {
+                let mut usable = rustls::RootCertStore::empty();
+                rustls_native_certs::load_native_certs()
+                    .certs
+                    .into_iter()
+                    .filter_map(|cert| usable.add(cert.clone()).ok().map(|()| cert.to_vec().into()))
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .map_err(|_| {
+                DbError::new(
+                    ErrorCode::Tls,
+                    "Could not load the operating system trust store",
+                )
+            })?;
+            if roots.is_empty() {
+                return Err(DbError::new(
+                    ErrorCode::Tls,
+                    "The operating system trust store is empty",
+                ));
+            }
+            ssl = ssl.with_root_certs(roots).with_disable_built_in_roots(true);
+        }
         match (&tls.client_cert_file, &tls.client_key_file) {
             (Some(cert), Some(key)) => {
                 ssl = ssl.with_client_identity(Some(ClientIdentity::new(
@@ -156,7 +180,8 @@ impl CancelHandle for MysqlCancel {
 impl MysqlCancel {
     async fn interrupt(&self, wait_until_running: bool) -> Result<(), DbError> {
         tokio::time::timeout(DEADLINE, async {
-            let mut control = Conn::new(self.opts.clone()).await?;
+            let opts = OptsBuilder::from_opts(self.opts.clone()).db_name(None::<String>);
+            let mut control = Conn::new(opts).await?;
             if wait_until_running {
                 // A successful KILL on an idle session does nothing. Wait for
                 // the server to start executing, or for execution to finish.

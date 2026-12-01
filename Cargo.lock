@@ -275,6 +275,7 @@ dependencies = [
  "dbcore-domain",
  "mysql_async",
  "rustls",
+ "rustls-native-certs",
  "time",
  "tokio",
 ]
