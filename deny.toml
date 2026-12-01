@@ -24,6 +24,10 @@ allow = [
     "MIT",
     "Apache-2.0",
     "Unicode-3.0",
+    # ring, untrusted, and rustls-webpki (TLS for the network drivers).
+    "ISC",
+    # subtle (constant-time comparisons in rustls).
+    "BSD-3-Clause",
 ]
 confidence-threshold = 0.9
 
@@ -35,7 +39,12 @@ ignore = true
 multiple-versions = "deny"
 # These two proc-macro dependencies still require syn 2. Other proc macros
 # otherwise uses syn 3, so the exception applies to this exact locked version.
-skip = [{ crate = "syn@2.0.119", reason = "Required by tracing-attributes 0.1.31 and ts-rs-macros 12.0.1" }]
+skip = [
+    { crate = "syn@2.0.119", reason = "Required by tracing-attributes 0.1.31 and ts-rs-macros 12.0.1" },
+    { crate = "getrandom@0.2.17", reason = "ring 0.17 still uses getrandom 0.2; tokio-postgres's rand uses 0.4" },
+    { crate = "windows-sys@0.52.0", reason = "ring 0.17 pins windows-sys 0.52; everything else uses 0.61" },
+    { crate = "fallible-iterator@0.2.0", reason = "postgres-protocol 0.6 uses 0.2; rusqlite uses 0.3" },
+]
 wildcards = "deny"
 allow-wildcard-paths = true
 highlight = "all"

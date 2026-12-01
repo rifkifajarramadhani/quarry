@@ -90,6 +90,54 @@ pub struct ConnectParams {
 #[serde(tag = "driver", rename_all = "lowercase")]
 pub enum ConnectConfig {
     Sqlite(SqliteConnectConfig),
+    Postgres(NetworkConnectConfig),
+    /// MySQL and MariaDB.
+    Mysql(NetworkConnectConfig),
+}
+
+/// A server reached over TCP (or, for PostgreSQL, a Unix socket directory
+/// given as an absolute `host` path).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkConnectConfig {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub database: Option<String>,
+    /// Defaults to `verify-full` when absent.
+    #[serde(default)]
+    #[ts(optional)]
+    pub tls: Option<TlsSettings>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TlsSettings {
+    pub mode: TlsMode,
+    /// PEM file of trusted CAs; replaces the operating system's trust store.
+    #[serde(default)]
+    #[ts(optional)]
+    pub ca_file: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub client_cert_file: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub client_key_file: Option<String>,
+}
+
+/// libpq-style TLS modes. Only `verify-ca` and `verify-full` authenticate
+/// the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+pub enum TlsMode {
+    Disable,
+    Prefer,
+    Require,
+    VerifyCa,
+    VerifyFull,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

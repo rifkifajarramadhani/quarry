@@ -1,0 +1,581 @@
+//! One PostgreSQL session.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use async_trait::async_trait;
+use dbcore_domain::{
+    CancelHandle, ColumnMeta, DbConnection, DbError, ExecSummary, IntrospectQuery, Notice,
+    NoticeSeverity, Row, RowSink, SchemaNode, SchemaNodeKind, SinkError, Statement,
+};
+use futures::{StreamExt as _, pin_mut};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio_postgres::types::{FromSql, ToSql, Type};
+use tokio_postgres::{AsyncMessage, CancelToken, Client, SimpleQueryMessage};
+
+use crate::decode::{binary_supported, binary_value, text_value};
+use crate::error::map_error;
+use crate::tls::RustlsConnect;
+
+/// Notices buffered between statements; a flood beyond this is counted and
+/// dropped instead of growing memory.
+const NOTICE_BUFFER: usize = 1000;
+
+pub(crate) struct PgConnection {
+    client: Client,
+    cancel_token: CancelToken,
+    tls: RustlsConnect,
+    notices: mpsc::Receiver<Notice>,
+    dropped_notices: Arc<AtomicUsize>,
+    driver_task: JoinHandle<()>,
+    version: String,
+    prepared_cancel: Option<Arc<PgCancelHandle>>,
+}
+
+impl PgConnection {
+    /// Wraps a connected client and starts the task that drives the
+    /// connection and forwards server notices.
+    pub(crate) async fn start<S, T>(
+        client: Client,
+        mut connection: tokio_postgres::Connection<S, T>,
+        tls: RustlsConnect,
+    ) -> Result<Self, DbError>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+        T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        let (tx, notices) = mpsc::channel(NOTICE_BUFFER);
+        let dropped_notices = Arc::new(AtomicUsize::new(0));
+        let dropped = dropped_notices.clone();
+        let driver_task = tokio::spawn(async move {
+            let messages = futures::stream::poll_fn(move |cx| connection.poll_message(cx));
+            pin_mut!(messages);
+            while let Some(message) = messages.next().await {
+                match message {
+                    Ok(AsyncMessage::Notice(notice)) => {
+                        let notice = Notice {
+                            severity: if notice.severity() == "WARNING" {
+                                NoticeSeverity::Warning
+                            } else {
+                                NoticeSeverity::Info
+                            },
+                            message: notice.message().to_owned(),
+                            sqlstate: Some(notice.code().code().to_owned()),
+                        };
+                        if tx.try_send(notice).is_err() {
+                            dropped.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::debug!(error = %err, "postgres connection ended");
+                        break;
+                    }
+                }
+            }
+        });
+
+        let version = client
+            .simple_query("SHOW server_version")
+            .await
+            .map_err(|err| map_error(&err))?
+            .into_iter()
+            .find_map(|message| match message {
+                SimpleQueryMessage::Row(row) => row.get(0).map(str::to_owned),
+                _ => None,
+            })
+            .unwrap_or_default();
+        Ok(Self {
+            cancel_token: client.cancel_token(),
+            client,
+            tls,
+            notices,
+            dropped_notices,
+            driver_task,
+            version: format!("PostgreSQL {version}"),
+            prepared_cancel: None,
+        })
+    }
+
+    fn new_cancel_handle(&self) -> Arc<PgCancelHandle> {
+        Arc::new(PgCancelHandle {
+            token: self.cancel_token.clone(),
+            tls: self.tls.clone(),
+            armed: AtomicBool::new(true),
+            sent: AtomicBool::new(false),
+        })
+    }
+
+    /// Hands buffered notices to the sink.
+    fn drain_notices(&mut self, sink: &mut dyn RowSink) {
+        while let Ok(notice) = self.notices.try_recv() {
+            sink.notice(notice);
+        }
+        let dropped = self.dropped_notices.swap(0, Ordering::Relaxed);
+        if dropped > 0 {
+            sink.notice(Notice::new(
+                NoticeSeverity::Warning,
+                format!("{dropped} more notices were not shown"),
+            ));
+        }
+    }
+
+    async fn run(
+        &self,
+        sql: &str,
+        sink: &mut dyn RowSink,
+        cancel: &PgCancelHandle,
+    ) -> Result<ExecSummary, DbError> {
+        if cancel.sent.load(Ordering::SeqCst) {
+            return Err(DbError::cancelled());
+        }
+        // Preparing never executes the statement, so choosing a protocol
+        // afterwards cannot run anything twice.
+        match self.client.prepare(sql).await {
+            Ok(prepared)
+                if prepared
+                    .columns()
+                    .iter()
+                    .all(|c| binary_supported(c.type_())) =>
+            {
+                self.run_extended(&prepared, sink, cancel).await
+            }
+            Ok(prepared) => {
+                let types: Vec<Type> = prepared
+                    .columns()
+                    .iter()
+                    .map(|c| c.type_().clone())
+                    .collect();
+                self.run_simple(sql, Some(&types), sink, cancel).await
+            }
+            // Some statements cannot be prepared; the simple protocol runs
+            // them (or reports the same error once).
+            Err(err) if err.as_db_error().is_some() => {
+                self.run_simple(sql, None, sink, cancel).await
+            }
+            Err(err) => Err(map_error(&err)),
+        }
+    }
+
+    /// Typed results over the extended protocol, decoded from binary.
+    async fn run_extended(
+        &self,
+        prepared: &tokio_postgres::Statement,
+        sink: &mut dyn RowSink,
+        cancel: &PgCancelHandle,
+    ) -> Result<ExecSummary, DbError> {
+        let types: Vec<Type> = prepared
+            .columns()
+            .iter()
+            .map(|c| c.type_().clone())
+            .collect();
+        let returns_rows = !types.is_empty();
+        if returns_rows {
+            let columns = prepared
+                .columns()
+                .iter()
+                .map(|c| ColumnMeta::new(c.name(), Some(c.type_().name().to_owned())))
+                .collect();
+            sink.columns(columns).await?;
+        }
+        let no_params: [&(dyn ToSql + Sync); 0] = [];
+        let stream = self
+            .client
+            .query_raw(prepared, no_params)
+            .await
+            .map_err(|err| map_error(&err))?;
+        pin_mut!(stream);
+
+        let mut stopped = None;
+        let mut returned: u64 = 0;
+        while let Some(row) = stream.next().await {
+            let row = match row {
+                Ok(row) => row,
+                // After an early stop the server reports the cancel; the
+                // sink's reason is the real outcome.
+                Err(_) if stopped.is_some() => break,
+                Err(err) => return Err(map_error(&err)),
+            };
+            if stopped.is_some() {
+                continue; // Draining until the server ends the statement.
+            }
+            let values: Row = (0..types.len())
+                .map(|i| match row.try_get::<_, Option<Raw<'_>>>(i) {
+                    Ok(raw) => binary_value(&types[i], raw.map(|r| r.0)),
+                    Err(_) => dbcore_domain::Value::Null,
+                })
+                .collect();
+            if let Err(err) = sink.row(values).await {
+                stop(cancel, &mut stopped, err).await;
+            } else {
+                returned += 1;
+            }
+        }
+        if let Some(err) = stopped {
+            return Err(err.into());
+        }
+        Ok(ExecSummary {
+            rows_returned: returned,
+            rows_affected: (!returns_rows).then(|| stream.rows_affected()).flatten(),
+            returns_rows,
+        })
+    }
+
+    /// Text results over the simple protocol. `types` come from preparing
+    /// the statement, when that worked.
+    async fn run_simple(
+        &self,
+        sql: &str,
+        types: Option<&[Type]>,
+        sink: &mut dyn RowSink,
+        cancel: &PgCancelHandle,
+    ) -> Result<ExecSummary, DbError> {
+        let stream = self
+            .client
+            .simple_query_raw(sql)
+            .await
+            .map_err(|err| map_error(&err))?;
+        pin_mut!(stream);
+
+        let mut stopped = None;
+        let mut described = false;
+        let mut extra_results = false;
+        let mut returned: u64 = 0;
+        let mut affected = None;
+        while let Some(message) = stream.next().await {
+            let message = match message {
+                Ok(message) => message,
+                Err(_) if stopped.is_some() => break,
+                Err(err) => return Err(map_error(&err)),
+            };
+            if stopped.is_some() {
+                continue;
+            }
+            match message {
+                SimpleQueryMessage::RowDescription(columns) => {
+                    if described {
+                        // The splitter hands one statement at a time, so a
+                        // second result set means the text held more than
+                        // one; keep the first.
+                        extra_results = true;
+                        continue;
+                    }
+                    described = true;
+                    let meta = columns
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| {
+                            let ty = types.and_then(|t| t.get(i));
+                            ColumnMeta::new(c.name(), ty.map(|t| t.name().to_owned()))
+                        })
+                        .collect();
+                    if let Err(err) = sink.columns(meta).await {
+                        stop(cancel, &mut stopped, err).await;
+                    }
+                }
+                SimpleQueryMessage::Row(row) if !extra_results => {
+                    let values: Row = (0..row.len())
+                        .map(|i| text_value(types.and_then(|t| t.get(i)), row.get(i)))
+                        .collect();
+                    if let Err(err) = sink.row(values).await {
+                        stop(cancel, &mut stopped, err).await;
+                    } else {
+                        returned += 1;
+                    }
+                }
+                SimpleQueryMessage::CommandComplete(n) if !described => affected = Some(n),
+                _ => {}
+            }
+        }
+        if let Some(err) = stopped {
+            return Err(err.into());
+        }
+        if extra_results {
+            sink.notice(Notice::new(
+                NoticeSeverity::Warning,
+                "the statement returned more than one result set; only the first is shown",
+            ));
+        }
+        Ok(ExecSummary {
+            rows_returned: returned,
+            rows_affected: affected,
+            returns_rows: described,
+        })
+    }
+
+    async fn rows<T>(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<T>, DbError>
+    where
+        T: for<'a> TryFrom<&'a tokio_postgres::Row, Error = tokio_postgres::Error>,
+    {
+        self.client
+            .query(sql, params)
+            .await
+            .and_then(|rows| rows.iter().map(T::try_from).collect())
+            .map_err(|err| map_error(&err))
+    }
+}
+
+/// Records why the sink stopped and cancels the statement on the server.
+async fn stop(cancel: &PgCancelHandle, stopped: &mut Option<SinkError>, err: SinkError) {
+    *stopped = Some(err);
+    if let Err(cancel_err) = cancel.cancel().await {
+        tracing::warn!(error = %cancel_err, "cancelling after the sink stopped failed");
+    }
+}
+
+impl Drop for PgConnection {
+    fn drop(&mut self) {
+        self.driver_task.abort();
+    }
+}
+
+impl std::fmt::Debug for PgConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgConnection")
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl DbConnection for PgConnection {
+    fn cancel_handle(&mut self) -> Arc<dyn CancelHandle> {
+        let handle = self.new_cancel_handle();
+        if let Some(previous) = self.prepared_cancel.replace(handle.clone()) {
+            previous.disarm();
+        }
+        handle
+    }
+
+    fn server_version(&self) -> String {
+        self.version.clone()
+    }
+
+    async fn execute(
+        &mut self,
+        statement: &Statement,
+        sink: &mut dyn RowSink,
+    ) -> Result<ExecSummary, DbError> {
+        let cancel = self
+            .prepared_cancel
+            .take()
+            .unwrap_or_else(|| self.new_cancel_handle());
+        let outcome = self.run(&statement.sql, sink, &cancel).await;
+        cancel.disarm();
+        self.drain_notices(sink);
+        outcome
+    }
+
+    async fn introspect(&mut self, query: IntrospectQuery) -> Result<Vec<SchemaNode>, DbError> {
+        match query.path.as_slice() {
+            [] => {
+                let rows: Vec<Named> = self
+                    .rows(
+                        "SELECT nspname::text FROM pg_catalog.pg_namespace \
+                         WHERE nspname !~ '^pg_' AND nspname <> 'information_schema' \
+                         ORDER BY 1",
+                        &[],
+                    )
+                    .await?;
+                Ok(rows
+                    .into_iter()
+                    .map(|r| node(SchemaNodeKind::Schema, r.0, None, true))
+                    .collect())
+            }
+            [schema] => {
+                let rows: Vec<Relation> = self
+                    .rows(
+                        "SELECT c.relname::text, c.relkind::text FROM pg_catalog.pg_class c \
+                         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                         WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v', 'm', 'f') \
+                         ORDER BY 1",
+                        &[schema],
+                    )
+                    .await?;
+                Ok(rows
+                    .into_iter()
+                    .map(|Relation(name, kind)| {
+                        let (node_kind, detail) = match kind.as_str() {
+                            "v" => (SchemaNodeKind::View, None),
+                            "m" => (SchemaNodeKind::View, Some("materialized view")),
+                            "p" => (SchemaNodeKind::Table, Some("partitioned")),
+                            "f" => (SchemaNodeKind::Table, Some("foreign table")),
+                            _ => (SchemaNodeKind::Table, None),
+                        };
+                        node(node_kind, name, detail.map(str::to_owned), true)
+                    })
+                    .collect())
+            }
+            [schema, table] => {
+                let columns: Vec<ColumnRow> = self
+                    .rows(
+                        "SELECT a.attname::text, pg_catalog.format_type(a.atttypid, a.atttypmod), \
+                                a.attnotnull, \
+                                COALESCE(a.attnum = ANY(pk.conkey), false) \
+                         FROM pg_catalog.pg_attribute a \
+                         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+                         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                         LEFT JOIN pg_catalog.pg_constraint pk \
+                           ON pk.conrelid = c.oid AND pk.contype = 'p' \
+                         WHERE n.nspname = $1 AND c.relname = $2 \
+                           AND a.attnum > 0 AND NOT a.attisdropped \
+                         ORDER BY a.attnum",
+                        &[schema, table],
+                    )
+                    .await?;
+                let indexes: Vec<Relation> = self
+                    .rows(
+                        "SELECT i.relname::text, pg_catalog.pg_get_indexdef(i.oid) \
+                         FROM pg_catalog.pg_index x \
+                         JOIN pg_catalog.pg_class i ON i.oid = x.indexrelid \
+                         JOIN pg_catalog.pg_class c ON c.oid = x.indrelid \
+                         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                         WHERE n.nspname = $1 AND c.relname = $2 ORDER BY 1",
+                        &[schema, table],
+                    )
+                    .await?;
+                let foreign_keys: Vec<Relation> = self
+                    .rows(
+                        "SELECT con.conname::text, pg_catalog.pg_get_constraintdef(con.oid) \
+                         FROM pg_catalog.pg_constraint con \
+                         JOIN pg_catalog.pg_class c ON c.oid = con.conrelid \
+                         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                         WHERE con.contype = 'f' AND n.nspname = $1 AND c.relname = $2 \
+                         ORDER BY 1",
+                        &[schema, table],
+                    )
+                    .await?;
+                let mut nodes: Vec<SchemaNode> = columns
+                    .into_iter()
+                    .map(|c| {
+                        let mut detail = c.type_name;
+                        if c.not_null {
+                            detail.push_str(" NOT NULL");
+                        }
+                        if c.primary_key {
+                            detail.push_str(" PRIMARY KEY");
+                        }
+                        node(SchemaNodeKind::Column, c.name, Some(detail), false)
+                    })
+                    .collect();
+                nodes.extend(indexes.into_iter().map(|Relation(name, definition)| {
+                    node(SchemaNodeKind::Index, name, Some(definition), false)
+                }));
+                nodes.extend(foreign_keys.into_iter().map(|Relation(name, definition)| {
+                    node(SchemaNodeKind::ForeignKey, name, Some(definition), false)
+                }));
+                Ok(nodes)
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    async fn ping(&mut self) -> Result<(), DbError> {
+        self.client
+            .simple_query("SELECT 1")
+            .await
+            .map(drop)
+            .map_err(|err| map_error(&err))
+    }
+}
+
+fn node(
+    kind: SchemaNodeKind,
+    name: String,
+    detail: Option<String>,
+    has_children: bool,
+) -> SchemaNode {
+    SchemaNode {
+        kind,
+        name,
+        detail,
+        has_children,
+    }
+}
+
+struct Named(String);
+
+impl TryFrom<&tokio_postgres::Row> for Named {
+    type Error = tokio_postgres::Error;
+
+    fn try_from(row: &tokio_postgres::Row) -> Result<Self, Self::Error> {
+        Ok(Self(row.try_get(0)?))
+    }
+}
+
+struct Relation(String, String);
+
+impl TryFrom<&tokio_postgres::Row> for Relation {
+    type Error = tokio_postgres::Error;
+
+    fn try_from(row: &tokio_postgres::Row) -> Result<Self, Self::Error> {
+        Ok(Self(row.try_get(0)?, row.try_get(1)?))
+    }
+}
+
+struct ColumnRow {
+    name: String,
+    type_name: String,
+    not_null: bool,
+    primary_key: bool,
+}
+
+impl TryFrom<&tokio_postgres::Row> for ColumnRow {
+    type Error = tokio_postgres::Error;
+
+    fn try_from(row: &tokio_postgres::Row) -> Result<Self, Self::Error> {
+        Ok(Self {
+            name: row.try_get(0)?,
+            type_name: row.try_get(1)?,
+            not_null: row.try_get(2)?,
+            primary_key: row.try_get(3)?,
+        })
+    }
+}
+
+/// The raw binary bytes of any value; [`binary_value`] decodes them.
+struct Raw<'a>(&'a [u8]);
+
+impl<'a> FromSql<'a> for Raw<'a> {
+    fn from_sql(
+        _ty: &Type,
+        raw: &'a [u8],
+    ) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(Self(raw))
+    }
+
+    fn accepts(_ty: &Type) -> bool {
+        true
+    }
+}
+
+/// Cancels the statement running on the session's backend.
+///
+/// PostgreSQL cancels whatever the backend runs when the request arrives, so
+/// the handle sends at most once and only while its statement is armed.
+struct PgCancelHandle {
+    token: CancelToken,
+    tls: RustlsConnect,
+    armed: AtomicBool,
+    sent: AtomicBool,
+}
+
+impl PgCancelHandle {
+    fn disarm(&self) {
+        self.armed.store(false, Ordering::SeqCst);
+    }
+}
+
+#[async_trait]
+impl CancelHandle for PgCancelHandle {
+    async fn cancel(&self) -> Result<(), DbError> {
+        if !self.armed.load(Ordering::SeqCst) || self.sent.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.token
+            .cancel_query(self.tls.clone())
+            .await
+            .map_err(|err| map_error(&err))
+    }
+}

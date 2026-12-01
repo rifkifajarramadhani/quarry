@@ -7,11 +7,12 @@
 use std::path::PathBuf;
 
 use dbcore_protocol::{
-    BinaryPreview, CancelParams, Capabilities, Cell, Column, ConnectParams, ConnectResult,
-    DriverName, ErrorCode, ErrorData, ExecuteParams, ExecuteResult, FetchCellParams,
+    BinaryPreview, CancelParams, Capabilities, Cell, Column, ConnectConfig, ConnectParams,
+    ConnectResult, DriverName, ErrorCode, ErrorData, ExecuteParams, ExecuteResult, FetchCellParams,
     FetchCellResult, FetchRowsParams, FetchRowsResult, FullCell, InitializeParams,
-    InitializeResult, LspServerCapabilities, Notice, NoticeSeverity, QueryError, QueryEvent,
-    QueryEventParams, ServerInfo, StatementKind, TextRange, TruncatedText,
+    InitializeResult, LspServerCapabilities, NetworkConnectConfig, Notice, NoticeSeverity,
+    QueryError, QueryEvent, QueryEventParams, ServerInfo, StatementKind, TextRange, TlsMode,
+    TlsSettings, TruncatedText,
 };
 use secrecy::ExposeSecret;
 use serde::Serialize;
@@ -100,6 +101,35 @@ fn connect() {
             },
         },
     );
+}
+
+#[test]
+fn connect_to_network_databases() {
+    let params: ConnectParams =
+        serde_json::from_value(read_fixture("connect_params_postgres")).unwrap();
+    assert_eq!(
+        params.config,
+        ConnectConfig::Postgres(NetworkConnectConfig {
+            host: "db.example.com".into(),
+            port: 5432,
+            user: "app".into(),
+            database: Some("app".into()),
+            tls: Some(TlsSettings {
+                mode: TlsMode::VerifyFull,
+                ca_file: Some("/etc/ssl/corp-ca.pem".into()),
+                client_cert_file: None,
+                client_key_file: None,
+            }),
+        })
+    );
+    assert!(!format!("{params:?}").contains("sentinel-password"));
+    // TLS settings are optional; MySQL shares the network shape.
+    let minimal: ConnectConfig =
+        serde_json::from_str(r#"{"driver":"mysql","host":"h","port":3306,"user":"u"}"#).unwrap();
+    assert!(matches!(
+        minimal,
+        ConnectConfig::Mysql(NetworkConnectConfig { tls: None, .. })
+    ));
 }
 
 #[test]

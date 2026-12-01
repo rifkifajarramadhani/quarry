@@ -11,12 +11,14 @@ publish.workspace = true
 workspace = true
 
 [features]
-default = ["sqlite"]
+default = ["sqlite", "postgres"]
 sqlite = ["dep:dbcore-driver-sqlite"]
+postgres = ["dep:dbcore-driver-postgres"]
 
 [dependencies]
 dbcore-domain.workspace = true
 dbcore-driver-sqlite = { workspace = true, optional = true }
+dbcore-driver-postgres = { workspace = true, optional = true }
 dbcore-engine.workspace = true
 dbcore-protocol.workspace = true
 dbcore-sql.workspace = true

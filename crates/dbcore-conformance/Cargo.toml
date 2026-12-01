@@ -1,0 +1,23 @@
+[package]
+name = "dbcore-conformance"
+description = "Quarry driver conformance suite: shared checks every driver must pass"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+dbcore-domain.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync"] }
+
+[dev-dependencies]
+dbcore-engine.workspace = true
+tempfile.workspace = true
+dbcore-driver-postgres.workspace = true
+dbcore-driver-sqlite.workspace = true
+time.workspace = true

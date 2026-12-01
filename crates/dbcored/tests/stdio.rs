@@ -231,7 +231,15 @@ fn round_trips_a_query_with_pure_stdout_and_redacted_logs() {
     let init = core.initialize();
     let init_latency = started.elapsed();
     assert_eq!(init["protocolVersion"], 1);
-    assert_eq!(init["drivers"], json!(["sqlite"]));
+    // The driver list follows the Cargo features this build enabled.
+    let mut drivers = Vec::new();
+    if cfg!(feature = "postgres") {
+        drivers.push("postgres");
+    }
+    if cfg!(feature = "sqlite") {
+        drivers.push("sqlite");
+    }
+    assert_eq!(init["drivers"], json!(drivers));
     assert_eq!(init["serverInfo"]["name"], "dbcored");
     assert!(
         init_latency < Duration::from_millis(500),

@@ -1,0 +1,15 @@
+{
+  "config": {
+    "database": "app",
+    "driver": "postgres",
+    "host": "db.example.com",
+    "port": 5432,
+    "tls": {
+      "caFile": "/etc/ssl/corp-ca.pem",
+      "mode": "verify-full"
+    },
+    "user": "app"
+  },
+  "profileId": "p2",
+  "secret": "sentinel-password"
+}

@@ -157,11 +157,11 @@ Make running whole files and complex scripts trustworthy across Postgres, MySQL,
 Build a shared contract test suite first so every driver proves identical reliability guarantees.
 
 - [ ] Create a shared driver conformance test suite using Rust `testcontainers` covering: all `Value` type families (exact `DECIMAL`, `BIGINT > 2^53`, `TIMESTAMPTZ`, `UUID`, `JSON`/`JSONB`, `BYTEA`/`BLOB`, arrays, custom/unknown `Other` types), error code mapping (`AUTH_FAILED`, `NETWORK`, `TLS`, `SQL_ERROR` with `sqlstate` + `position`), TLS modes, metadata introspection, server-side cancel, and 1M-row cap under RSS budget
-- [ ] Implement `crates/dbcore-driver-postgres` behind Cargo feature `postgres` using `tokio-postgres`, `rustls`, and `rustls-platform-verifier`:
-  - [ ] Extended protocol (`query_raw`) for typed columns + streaming, with simple-protocol text fallback for statements that cannot be prepared
-  - [ ] Side-channel cancellation via `tokio_postgres::CancelToken` on a separate socket
-  - [ ] TLS modes (`disable`, `prefer`, `require`, `verify-ca`, `verify-full`) plus custom CA, client cert, and client key files
-  - [ ] Server notices forwarding and catalog introspection (`pg_catalog` / `information_schema`)
+- [x] Implement `crates/dbcore-driver-postgres` behind Cargo feature `postgres` using `tokio-postgres`, `rustls`, and `rustls-platform-verifier`:
+  - [x] Extended protocol (`query_raw`) for typed columns + streaming, with simple-protocol text fallback for statements that cannot be prepared
+  - [x] Side-channel cancellation via `tokio_postgres::CancelToken` on a separate socket
+  - [x] TLS modes (`disable`, `prefer`, `require`, `verify-ca`, `verify-full`) plus custom CA, client cert, and client key files
+  - [x] Server notices forwarding and catalog introspection (`pg_catalog` / `information_schema`)
 - [ ] Implement `crates/dbcore-driver-mysql` behind Cargo feature `mysql` using `mysql_async` and `rustls`:
   - [ ] Track connection ID and implement `CancelHandle` via `KILL QUERY <id>` on a second connection
   - [ ] TLS modes + custom CA / client certs

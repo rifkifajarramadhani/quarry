@@ -36,15 +36,22 @@ dbcore-engine = { path = "crates/dbcore-engine" }
 dbcore-sql = { path = "crates/dbcore-sql" }
 dbcore-protocol = { path = "crates/dbcore-protocol" }
 dbcore-driver-sqlite = { path = "crates/dbcore-driver-sqlite" }
+dbcore-driver-postgres = { path = "crates/dbcore-driver-postgres" }
 
 async-trait = "0.1.92"
 time = { version = "0.3.55", default-features = false, features = ["std", "formatting", "macros"] }
 futures = { version = "0.3.34", default-features = false, features = ["std", "async-await"] }
+# rustls with the ring provider only: aws-lc-rs needs cmake and a C toolchain
+# on every target, which the seven-platform matrix cannot assume.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-platform-verifier = "0.7.1"
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "column_decltype", "hooks"] }
 secrecy = "0.10.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tempfile = "3.27.0"
+tokio-postgres = { version = "0.7.18", default-features = false, features = ["runtime"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", default-features = false }
 tracing = "0.1.44"

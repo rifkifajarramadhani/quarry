@@ -1,8 +1,12 @@
 //! Maps between wire DTOs and engine/domain types.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
-use dbcore_domain::{Capabilities, ConnectConfig, DriverKind, NoticeSeverity, SqliteConfig};
+use dbcore_domain::{
+    Capabilities, ConnectConfig, DriverKind, NetworkConfig, NoticeSeverity, SqliteConfig,
+    TlsConfig, TlsMode,
+};
 use dbcore_engine::{QueryEvent, QueryEventKind, StatementKind};
 use dbcore_protocol as wire;
 
@@ -13,6 +17,30 @@ pub fn connect_config(config: wire::ConnectConfig) -> ConnectConfig {
             create_if_missing: cfg.create_if_missing.unwrap_or(false),
             read_only: cfg.read_only.unwrap_or(false),
         }),
+        wire::ConnectConfig::Postgres(cfg) => ConnectConfig::Postgres(network_config(cfg)),
+        wire::ConnectConfig::Mysql(cfg) => ConnectConfig::Mysql(network_config(cfg)),
+    }
+}
+
+fn network_config(cfg: wire::NetworkConnectConfig) -> NetworkConfig {
+    let tls = cfg.tls.map_or_else(TlsConfig::default, |tls| TlsConfig {
+        mode: match tls.mode {
+            wire::TlsMode::Disable => TlsMode::Disable,
+            wire::TlsMode::Prefer => TlsMode::Prefer,
+            wire::TlsMode::Require => TlsMode::Require,
+            wire::TlsMode::VerifyCa => TlsMode::VerifyCa,
+            wire::TlsMode::VerifyFull => TlsMode::VerifyFull,
+        },
+        ca_file: tls.ca_file.map(PathBuf::from),
+        client_cert_file: tls.client_cert_file.map(PathBuf::from),
+        client_key_file: tls.client_key_file.map(PathBuf::from),
+    });
+    NetworkConfig {
+        host: cfg.host,
+        port: cfg.port,
+        user: cfg.user,
+        database: cfg.database.filter(|d| !d.is_empty()),
+        tls,
     }
 }
 
