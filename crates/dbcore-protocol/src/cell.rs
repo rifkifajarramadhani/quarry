@@ -91,7 +91,7 @@ impl From<&CellValue> for Cell {
             CellValue::Timestamp(ts) => Self::Text(format_timestamp(*ts)),
             CellValue::TimestampTz(ts) => Self::Text(format_timestamp_tz(*ts)),
             CellValue::Array(items) => text_cell(&array_text(items)),
-            CellValue::Other { text, .. } => text_cell(text),
+            CellValue::Other(other) => text_cell(&other.text),
         }
     }
 }
@@ -159,10 +159,8 @@ impl From<&CellValue> for FullCell {
                     truncated: shown.len() < bytes.len(),
                 }
             }
-            CellValue::Decimal(s)
-            | CellValue::Text(s)
-            | CellValue::Json(s)
-            | CellValue::Other { text: s, .. } => full_text(s),
+            CellValue::Decimal(s) | CellValue::Text(s) | CellValue::Json(s) => full_text(s),
+            CellValue::Other(other) => full_text(&other.text),
             other => match Cell::from(other) {
                 Cell::Text(text) => full_text(&text),
                 Cell::Bool(b) => full_text(if b { "true" } else { "false" }),
@@ -307,10 +305,7 @@ mod tests {
             "\"[1,null]\""
         );
         assert_eq!(
-            json(&CellValue::Other {
-                type_name: "geometry".into(),
-                text: "POINT(1 2)".into()
-            }),
+            json(&CellValue::other("geometry", "POINT(1 2)")),
             "\"POINT(1 2)\""
         );
     }

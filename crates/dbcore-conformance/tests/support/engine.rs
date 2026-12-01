@@ -26,14 +26,14 @@ pub struct CapReport {
     pub rss_growth: Option<u64>,
 }
 
-/// Runs `sql` through a real engine with a 1M row cap and a 32 MiB memory
+/// Runs `sql` through a real engine with a 1M row cap and a 16 MiB memory
 /// budget, spilling to a temporary directory.
 pub async fn capped_scan(target: &Target, sql: &str) -> CapReport {
     let spill = tempfile::tempdir().expect("spill dir");
     let mut registry = DriverRegistry::new();
     registry.register(target.driver.clone());
     let store = Arc::new(ResultStore::new(StoreConfig {
-        max_memory_bytes: 32 * 1024 * 1024,
+        max_memory_bytes: 16 * 1024 * 1024,
         spill_root: spill.path().to_owned(),
         ..StoreConfig::default()
     }));

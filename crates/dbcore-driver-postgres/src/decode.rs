@@ -61,10 +61,7 @@ pub(crate) fn binary_value(ty: &Type, raw: Option<&[u8]>) -> CellValue {
     let Some(raw) = raw else {
         return CellValue::Null;
     };
-    decode(ty, raw).unwrap_or_else(|| CellValue::Other {
-        type_name: ty.name().to_owned(),
-        text: hex(raw),
-    })
+    decode(ty, raw).unwrap_or_else(|| CellValue::other(ty.name(), hex(raw)))
 }
 
 fn decode(ty: &Type, raw: &[u8]) -> Option<CellValue> {
@@ -153,10 +150,7 @@ pub(crate) fn text_value(ty: Option<&Type>, text: Option<&str>) -> CellValue {
 }
 
 fn other(ty: &Type, text: String) -> CellValue {
-    CellValue::Other {
-        type_name: ty.name().to_owned(),
-        text,
-    }
+    CellValue::other(ty.name(), text)
 }
 
 fn lossy(raw: &[u8]) -> String {
@@ -492,7 +486,7 @@ mod tests {
         );
         assert!(matches!(
             binary_value(&Type::TIMESTAMPTZ, Some(&i64::MAX.to_be_bytes())),
-            CellValue::Other { ref text, .. } if text == "infinity"
+            CellValue::Other(ref other) if other.text == "infinity"
         ));
         let one_day = 86_400_000_000_i64;
         let CellValue::Timestamp(ts) = binary_value(&Type::TIMESTAMP, Some(&one_day.to_be_bytes()))
@@ -504,10 +498,7 @@ mod tests {
         timetz.extend_from_slice(&(-25_200_i32).to_be_bytes());
         assert_eq!(
             binary_value(&Type::TIMETZ, Some(&timetz)),
-            CellValue::Other {
-                type_name: "timetz".into(),
-                text: "01:00:00+07".into()
-            }
+            CellValue::other("timetz", "01:00:00+07")
         );
     }
 
@@ -544,10 +535,7 @@ mod tests {
     fn malformed_values_fall_back_to_hex() {
         assert_eq!(
             binary_value(&Type::INT4, Some(&[1, 2])),
-            CellValue::Other {
-                type_name: "int4".into(),
-                text: "\\x0102".into()
-            }
+            CellValue::other("int4", "\\x0102")
         );
         assert_eq!(binary_value(&Type::INT4, None), CellValue::Null);
     }
@@ -564,10 +552,7 @@ mod tests {
         );
         assert_eq!(
             text_value(Some(&Type::MONEY), Some("$1.00")),
-            CellValue::Other {
-                type_name: "money".into(),
-                text: "$1.00".into()
-            }
+            CellValue::other("money", "$1.00")
         );
         assert_eq!(text_value(None, Some("x")), CellValue::Text("x".into()));
         assert_eq!(text_value(Some(&Type::TEXT), None), CellValue::Null);

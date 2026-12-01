@@ -94,21 +94,12 @@ pg_test!(binary_types_keep_full_fidelity, |t| async move {
             CellValue::Json("{\"b\": 2}".into()),
             CellValue::Bytes(vec![0x00, 0xff]),
             CellValue::Array(vec![CellValue::Int(1), CellValue::Int(2), CellValue::Null]),
-            CellValue::Other {
-                type_name: "interval".into(),
-                text: "1 day 02:00:00".into(),
-            },
-            CellValue::Other {
-                type_name: "inet".into(),
-                text: "192.168.0.1/24".into(),
-            },
+            CellValue::other("interval", "1 day 02:00:00"),
+            CellValue::other("inet", "192.168.0.1/24"),
             CellValue::Null,
             CellValue::Text("happy".into()),
             CellValue::Decimal("NaN".into()),
-            CellValue::Other {
-                type_name: "timestamp".into(),
-                text: "infinity".into(),
-            },
+            CellValue::other("timestamp", "infinity"),
         ],
     )
     .await;
@@ -122,16 +113,10 @@ pg_test!(unknown_types_fall_back_to_server_text, |t| async move {
         conn.as_mut(),
         "SELECT '(1,2)'::point, 12.50::numeric, 42::int4, int4range(1, 5), NULL::point",
         &[
-            CellValue::Other {
-                type_name: "point".into(),
-                text: "(1,2)".into(),
-            },
+            CellValue::other("point", "(1,2)"),
             CellValue::Decimal("12.50".into()),
             CellValue::Int(42),
-            CellValue::Other {
-                type_name: "int4range".into(),
-                text: "[1,5)".into(),
-            },
+            CellValue::other("int4range", "[1,5)"),
             CellValue::Null,
         ],
     )

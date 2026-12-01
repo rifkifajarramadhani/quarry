@@ -33,6 +33,15 @@ use crate::result_store::ResultStore;
 const COMMAND_QUEUE: usize = 64;
 /// How long `disconnect` waits for the actor to release the connection.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long `cancel_query` waits for a driver's side-channel cancel request.
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(15);
+/// Flush `StoreSink::pending` early when wide rows reach this byte threshold,
+/// so backpressure and spill kick in before `chunk_rows` accumulate.
+const PENDING_BYTE_LIMIT: usize = 4 * 1024 * 1024;
+/// Adaptive clock sampling cap in the hot streaming path: starts at 1 for
+/// slow row streams and backs off up to 64 when rows arrive rapidly.
+const MAX_PROGRESS_CHECK_STRIDE: u64 = 64;
+const FAST_ROW_WINDOW: Duration = Duration::from_millis(5);
 
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
@@ -79,6 +88,7 @@ pub struct PreparedExecution {
     accepted: ExecuteAccepted,
     job: Job,
     permit: mpsc::OwnedPermit<Command>,
+    session_control: Arc<SessionControl>,
     shared: Arc<Shared>,
 }
 
@@ -89,8 +99,22 @@ impl PreparedExecution {
     }
 
     pub fn submit(self) -> ExecuteAccepted {
+        let closed = lock(&self.session_control.closed);
+        if *closed || self.session_control.closing.load(Ordering::SeqCst) {
+            drop(closed);
+            self.shared.emit(
+                &self.job.query_id,
+                QueryEventKind::Failed {
+                    error: DbError::session_lost("the session was closed"),
+                    elapsed: Duration::ZERO,
+                    statement: None,
+                },
+            );
+            return self.accepted;
+        }
         lock(&self.shared.queries).insert(self.job.query_id.clone(), self.job.control.clone());
         self.permit.send(Command::Execute(self.job));
+        drop(closed);
         self.accepted
     }
 }
@@ -146,6 +170,10 @@ struct SessionControl {
     /// never interrupts a different query that started in the meantime.
     running: tokio::sync::Mutex<Option<RunningQuery>>,
     closing: AtomicBool,
+    /// Serializes `PreparedExecution::submit` against the actor's final queue
+    /// drain so `disconnect` never blocks on an unsubmitted `OwnedPermit` and
+    /// no submitted job can miss the drain.
+    closed: Mutex<bool>,
     metadata_closing: Notify,
 }
 
@@ -240,6 +268,7 @@ impl SessionManager {
         let control = Arc::new(SessionControl {
             running: tokio::sync::Mutex::new(None),
             closing: AtomicBool::new(false),
+            closed: Mutex::new(false),
             metadata_closing: Notify::new(),
         });
         let (commands, rx) = mpsc::channel(COMMAND_QUEUE);
@@ -278,6 +307,13 @@ impl SessionManager {
             .cloned()
             .ok_or_else(|| EngineError::SessionNotFound(session_id.to_string()))?;
         let closing = session.control.metadata_closing.notified();
+        tokio::pin!(closing);
+        // Register the waiter before checking `closing` so a concurrent
+        // `disconnect` or panic cannot miss the wakeup.
+        closing.as_mut().enable();
+        if session.control.closing.load(Ordering::SeqCst) {
+            return Err(EngineError::SessionNotFound(session_id.to_string()));
+        }
         let introspection = async {
             let mut metadata = session.metadata.lock().await;
             if session.control.closing.load(Ordering::SeqCst) {
@@ -306,10 +342,11 @@ impl SessionManager {
         };
         tokio::select! {
             biased;
-            _ = closing => return Err(EngineError::SessionNotFound(session_id.to_string())),
-            result = tokio::time::timeout(self.config.connect_timeout, introspection) => result,
+            () = &mut closing => Err(EngineError::SessionNotFound(session_id.to_string())),
+            result = tokio::time::timeout(self.config.connect_timeout, introspection) => {
+                result.map_err(|_| DbError::new(ErrorCode::Timeout, "schema introspection timed out"))?
+            }
         }
-        .map_err(|_| DbError::new(ErrorCode::Timeout, "schema introspection timed out"))?
     }
 
     /// Cancels the running query, skips queued ones, and closes the session.
@@ -320,13 +357,16 @@ impl SessionManager {
         };
         handle.control.closing.store(true, Ordering::SeqCst);
         handle.control.metadata_closing.notify_waiters();
-        tokio::time::timeout(CLOSE_TIMEOUT, async {
-            let cancellation = {
+        let outcome = tokio::time::timeout(CLOSE_TIMEOUT, async {
+            // Never hold `running` across network cancel I/O; otherwise the
+            // session actor cannot clear `running` when the query completes.
+            let cancel = {
                 let running = handle.control.running.lock().await;
-                match running.as_ref() {
-                    Some(query) => query.cancel.cancel().await,
-                    None => Ok(()),
-                }
+                running.as_ref().map(|query| query.cancel.clone())
+            };
+            let cancellation = match cancel {
+                Some(cancel) => cancel.cancel().await,
+                None => Ok(()),
             };
             let (done, closed) = oneshot::channel();
             if handle.commands.send(Command::Close(done)).await.is_ok() {
@@ -334,8 +374,16 @@ impl SessionManager {
             }
             cancellation
         })
-        .await
-        .map_err(|_| DbError::new(ErrorCode::Timeout, "closing the session timed out"))??;
+        .await;
+        if outcome.is_err() {
+            // Ensure spill files for this session are freed even if the driver
+            // hung during close.
+            let store = self.shared.results.clone();
+            let id = session_id.clone();
+            let _ = tokio::task::spawn_blocking(move || store.dispose_session(&id)).await;
+            return Err(DbError::new(ErrorCode::Timeout, "closing the session timed out").into());
+        }
+        outcome.unwrap_or(Ok(()))?;
         Ok(())
     }
 
@@ -409,6 +457,7 @@ impl SessionManager {
             },
             job,
             permit,
+            session_control: handle.control,
             shared: self.shared.clone(),
         })
     }
@@ -423,9 +472,19 @@ impl SessionManager {
         let Some(handle) = lock(&self.shared.sessions).get(&query.session).cloned() else {
             return Ok(());
         };
-        let running = handle.control.running.lock().await;
-        if let Some(query) = running.as_ref().filter(|query| &query.id == query_id) {
-            query.cancel.cancel().await?;
+        let cancel = {
+            let running = handle.control.running.lock().await;
+            running
+                .as_ref()
+                .filter(|running| &running.id == query_id)
+                .map(|running| running.cancel.clone())
+        };
+        if let Some(cancel) = cancel {
+            tokio::time::timeout(CANCEL_TIMEOUT, cancel.cancel())
+                .await
+                .map_err(|_| {
+                    DbError::new(ErrorCode::Timeout, "cancelling the query timed out")
+                })??;
         }
         Ok(())
     }
@@ -524,9 +583,20 @@ async fn run_session(
         }
     };
 
-    // Fail whatever is still queued so every query gets a final event.
-    commands.close();
-    while let Some(command) = commands.recv().await {
+    // Wake any in-flight introspection and mark the session closed even if
+    // exit was caused by a panic rather than an explicit `disconnect`.
+    control.closing.store(true, Ordering::SeqCst);
+    control.metadata_closing.notify_waiters();
+    lock(&shared.sessions).remove(&session_id);
+    // Flip `closed` under the gate before closing & draining so no
+    // `PreparedExecution` can send into the channel after we stop draining,
+    // and we never block waiting on an unsubmitted `OwnedPermit`.
+    {
+        let mut closed_flag = lock(&control.closed);
+        *closed_flag = true;
+        commands.close();
+    }
+    while let Ok(command) = commands.try_recv() {
         match command {
             Command::Execute(job) => {
                 lock(&shared.queries).remove(&job.query_id);
@@ -544,8 +614,9 @@ async fn run_session(
             }
         }
     }
-    lock(&shared.sessions).remove(&session_id);
-    shared.results.dispose_session(&session_id);
+    let store = shared.results.clone();
+    let dispose_id = session_id.clone();
+    let _ = tokio::task::spawn_blocking(move || store.dispose_session(&dispose_id)).await;
     drop(conn);
     tracing::info!(session_id = %session_id, "session closed");
     if let Some(done) = closed {
@@ -698,7 +769,15 @@ async fn run_statement(
     cancel: Arc<dyn CancelHandle>,
 ) -> StatementOutcome {
     let started = Instant::now();
-    let mut sink = StoreSink::new(job, index, session_id, shared, started, cancel);
+    let mut sink = StoreSink::new(
+        job,
+        index,
+        session_id,
+        &control.closing,
+        shared,
+        started,
+        cancel,
+    );
     let outcome = conn.execute_query(statement, &mut sink).await;
     *control.running.lock().await = None;
     // A failed final flush is recorded in the sink and reported below.
@@ -706,26 +785,19 @@ async fn run_statement(
 
     let rows = sink.rows;
     let result_id = sink.result_id.take();
-    let failed = |result_id: Option<ResultId>, error: DbError| {
-        if let Some(id) = &result_id {
-            shared.results.dispose(id);
-        }
-        StatementOutcome {
+    if let Some(err) = sink.store_error.take() {
+        dispose_blocking(&shared.results, result_id.as_ref()).await;
+        return StatementOutcome {
             result_id: None,
             rows,
             rows_affected: None,
             truncated: false,
-            error: Some(error),
-        }
-    };
-    if let Some(err) = sink.store_error.take() {
-        return failed(result_id, DbError::internal(err.to_string()));
+            error: Some(DbError::internal(err.to_string())),
+        };
     }
     match (outcome, sink.stop) {
         (_, Some(SinkError::CapReached)) => {
-            if let Some(id) = &result_id {
-                shared.results.finish(id, true);
-            }
+            finish_blocking(&shared.results, result_id.as_ref(), true).await;
             StatementOutcome {
                 result_id,
                 rows,
@@ -735,9 +807,7 @@ async fn run_statement(
             }
         }
         (Ok(summary), _) => {
-            if let Some(id) = &result_id {
-                shared.results.finish(id, false);
-            }
+            finish_blocking(&shared.results, result_id.as_ref(), false).await;
             StatementOutcome {
                 result_id,
                 rows,
@@ -747,18 +817,39 @@ async fn run_statement(
             }
         }
         (Err(error), stop) => {
+            dispose_blocking(&shared.results, result_id.as_ref()).await;
             let cancelled =
                 stop == Some(SinkError::Cancelled) || job.control.cancelled.load(Ordering::SeqCst);
-            failed(
-                result_id,
-                if cancelled {
-                    DbError::cancelled()
-                } else {
-                    error
-                },
-            )
+            let error = if cancelled {
+                DbError::cancelled()
+            } else if error.code == ErrorCode::Cancelled {
+                error
+            } else if control.closing.load(Ordering::SeqCst) {
+                DbError::session_lost("the session was closed")
+            } else {
+                error
+            };
+            StatementOutcome {
+                result_id: None,
+                rows,
+                rows_affected: None,
+                truncated: false,
+                error: Some(error),
+            }
         }
     }
+}
+
+async fn dispose_blocking(results: &Arc<ResultStore>, id: Option<&ResultId>) {
+    let Some(id) = id.cloned() else { return };
+    let store = results.clone();
+    let _ = tokio::task::spawn_blocking(move || store.dispose(&id)).await;
+}
+
+async fn finish_blocking(results: &Arc<ResultStore>, id: Option<&ResultId>, truncated: bool) {
+    let Some(id) = id.cloned() else { return };
+    let store = results.clone();
+    let _ = tokio::task::spawn_blocking(move || store.finish(&id, truncated)).await;
 }
 
 impl Shared {
@@ -779,22 +870,29 @@ struct StoreSink<'a> {
     /// Stops server-side work when the row cap ends the read early.
     cancel: Arc<dyn CancelHandle>,
     session_id: &'a SessionId,
+    closing: &'a AtomicBool,
     shared: &'a Shared,
     result_id: Option<ResultId>,
     pending: Vec<ResultRow>,
+    pending_bytes: usize,
     rows: u64,
     started: Instant,
     last_progress: Instant,
+    last_clock_check: Instant,
+    rows_since_clock_check: u64,
+    clock_check_stride: u64,
     stop: Option<SinkError>,
     /// Storing rows failed; the query fails with this error.
     store_error: Option<EngineError>,
 }
 
 impl<'a> StoreSink<'a> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         job: &'a Job,
         statement: usize,
         session_id: &'a SessionId,
+        closing: &'a AtomicBool,
         shared: &'a Shared,
         started: Instant,
         cancel: Arc<dyn CancelHandle>,
@@ -804,12 +902,17 @@ impl<'a> StoreSink<'a> {
             statement,
             cancel,
             session_id,
+            closing,
             shared,
             result_id: None,
             pending: Vec::new(),
+            pending_bytes: 0,
             rows: 0,
             started,
             last_progress: started,
+            last_clock_check: started,
+            rows_since_clock_check: 0,
+            clock_check_stride: 1,
             stop: None,
             store_error: None,
         }
@@ -831,6 +934,7 @@ impl<'a> StoreSink<'a> {
             return Ok(());
         }
         let rows = std::mem::take(&mut self.pending);
+        self.pending_bytes = 0;
         let store = self.shared.results.clone();
         let stored = tokio::task::spawn_blocking(move || store.append(&id, rows))
             .await
@@ -852,10 +956,17 @@ impl RowSink for StoreSink<'_> {
         if self.job.control.cancelled.load(Ordering::SeqCst) {
             return self.halt(SinkError::Cancelled);
         }
+        if self.closing.load(Ordering::SeqCst) {
+            return self.halt(SinkError::Closed);
+        }
         let result_id = ResultId::generate();
-        self.shared
-            .results
-            .create(result_id.clone(), self.session_id.clone(), columns.clone());
+        let store = self.shared.results.clone();
+        let create_id = result_id.clone();
+        let session_id = self.session_id.clone();
+        let store_cols = columns.clone();
+        let _ =
+            tokio::task::spawn_blocking(move || store.create(create_id, session_id, store_cols))
+                .await;
         // Evicted results simply answer NOT_FOUND on their next fetch.
         self.shared.emit(
             &self.job.query_id,
@@ -883,38 +994,69 @@ impl RowSink for StoreSink<'_> {
         if self.job.control.cancelled.load(Ordering::SeqCst) {
             return self.halt(SinkError::Cancelled);
         }
+        if self.closing.load(Ordering::Relaxed) {
+            return self.halt(SinkError::Closed);
+        }
         if self.rows >= self.shared.max_rows {
             // Dropping a network driver's row stream does not stop the
             // server from producing rows; cancel while the statement still
             // runs. Drivers treat cancellation as idempotent.
-            if let Err(err) = self.cancel.cancel().await {
-                tracing::warn!(query_id = %self.job.query_id, error = %err, "cancelling at the row cap failed");
+            match tokio::time::timeout(CANCEL_TIMEOUT, self.cancel.cancel()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    tracing::warn!(query_id = %self.job.query_id, error = %err, "cancelling at the row cap failed");
+                }
+                Err(_) => {
+                    tracing::warn!(query_id = %self.job.query_id, "cancelling at the row cap timed out");
+                }
             }
             return self.halt(SinkError::CapReached);
         }
-        let Some(result_id) = self.result_id.clone() else {
+        if self.result_id.is_none() {
             // A driver that sends rows without columns breaks the port
             // contract; refuse the rows rather than store them unlabeled.
             return self.halt(SinkError::Closed);
-        };
+        }
+        self.pending_bytes += row
+            .iter()
+            .map(dbcore_domain::CellValue::approx_size)
+            .sum::<usize>();
         self.pending.push(row);
         self.rows += 1;
-        if self.pending.len() >= self.shared.chunk_rows {
+        let flushed = if self.pending.len() >= self.shared.chunk_rows
+            || self.pending_bytes >= PENDING_BYTE_LIMIT
+        {
             self.flush().await?;
-        }
-        let now = Instant::now();
-        if self.rows == 1 || now.duration_since(self.last_progress) >= PROGRESS_INTERVAL {
-            self.flush().await?;
-            self.last_progress = now;
-            self.shared.emit(
-                &self.job.query_id,
-                QueryEventKind::Progress {
-                    statement: self.statement,
-                    result_id,
-                    rows: self.rows,
-                    elapsed: now.duration_since(self.started),
-                },
-            );
+            true
+        } else {
+            false
+        };
+        self.rows_since_clock_check += 1;
+        if self.rows == 1 || flushed || self.rows_since_clock_check >= self.clock_check_stride {
+            let now = Instant::now();
+            self.rows_since_clock_check = 0;
+            if now.duration_since(self.last_clock_check) < FAST_ROW_WINDOW {
+                self.clock_check_stride =
+                    (self.clock_check_stride * 2).min(MAX_PROGRESS_CHECK_STRIDE);
+            } else {
+                self.clock_check_stride = 1;
+            }
+            self.last_clock_check = now;
+            if self.rows == 1 || now.duration_since(self.last_progress) >= PROGRESS_INTERVAL {
+                self.flush().await?;
+                self.last_progress = now;
+                if let Some(result_id) = self.result_id.clone() {
+                    self.shared.emit(
+                        &self.job.query_id,
+                        QueryEventKind::Progress {
+                            statement: self.statement,
+                            result_id,
+                            rows: self.rows,
+                            elapsed: now.duration_since(self.started),
+                        },
+                    );
+                }
+            }
         }
         Ok(())
     }

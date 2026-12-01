@@ -46,10 +46,7 @@ pub(super) fn decode(value: MysqlValue, column: &Column) -> CellValue {
             if !date_only {
                 text.push_str(&format!(" {h:02}:{min:02}:{s:02}.{micros:06}"));
             }
-            CellValue::Other {
-                type_name: type_name(column),
-                text,
-            }
+            CellValue::other(type_name(column), text)
         }
         MysqlValue::Time(negative, days, h, m, s, micros) => {
             if !negative
@@ -60,10 +57,10 @@ pub(super) fn decode(value: MysqlValue, column: &Column) -> CellValue {
             }
             let sign = if negative { "-" } else { "" };
             let hours = u64::from(days) * 24 + u64::from(h);
-            CellValue::Other {
-                type_name: type_name(column),
-                text: format!("{sign}{hours:02}:{m:02}:{s:02}.{micros:06}"),
-            }
+            CellValue::other(
+                type_name(column),
+                format!("{sign}{hours:02}:{m:02}:{s:02}.{micros:06}"),
+            )
         }
     }
 }

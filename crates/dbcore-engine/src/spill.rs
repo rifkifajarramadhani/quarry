@@ -6,10 +6,10 @@
 //! directories whose lock nobody holds: a crashed core's files go, a live
 //! sibling's stay.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 const LOCK_FILE: &str = "lock";
@@ -21,22 +21,23 @@ const UNLOCKED_GRACE: Duration = Duration::from_secs(60);
 #[derive(Debug)]
 pub struct SpillDir {
     path: PathBuf,
-    /// Held open to keep the exclusive lock.
-    _lock: File,
+    /// Held open to keep the exclusive lock; closed explicitly in `Drop`
+    /// before removing the directory so Windows permits deletion.
+    lock: Option<File>,
 }
 
 impl SpillDir {
     /// Creates a fresh, locked directory under `root`.
-    pub fn create(root: &Path) -> io::Result<Self> {
-        fs::create_dir_all(root)?;
+    pub fn create(root: &Path) -> io::Result<Arc<Self>> {
+        create_private_dir_all(root)?;
         let path = root.join(uuid::Uuid::new_v4().simple().to_string());
-        fs::create_dir(&path)?;
-        let lock = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(path.join(LOCK_FILE))?;
+        create_private_dir(&path)?;
+        let lock = open_private_new(false, &path.join(LOCK_FILE))?;
         lock.try_lock().map_err(io::Error::other)?;
-        Ok(Self { path, _lock: lock })
+        Ok(Arc::new(Self {
+            path,
+            lock: Some(lock),
+        }))
     }
 
     #[cfg(test)]
@@ -44,28 +45,61 @@ impl SpillDir {
         &self.path
     }
 
-    /// Creates a new chunk file in this directory.
-    pub fn create_file(&self, name: &str) -> io::Result<SpillFile> {
+    /// Creates a new chunk file in this directory. Holds a reference to the
+    /// directory so shutdown cannot remove it while a chunk file is in use.
+    pub fn create_file(self: &Arc<Self>, name: &str) -> io::Result<SpillFile> {
         let path = self.path.join(name);
-        let file = OpenOptions::new()
-            .create_new(true)
-            .read(true)
-            .write(true)
-            .open(&path)?;
+        let file = open_private_new(true, &path)?;
         Ok(SpillFile {
             path,
-            file: Mutex::new(file),
+            file: Mutex::new(Some(file)),
             len: 0,
+            _dir: Arc::clone(self),
         })
     }
 }
 
 impl Drop for SpillDir {
     fn drop(&mut self) {
+        // Release the lock handle before removing the directory so Windows
+        // does not reject removal with ERROR_SHARING_VIOLATION.
+        self.lock.take();
         if let Err(err) = fs::remove_dir_all(&self.path) {
             tracing::warn!(error = %err, "could not remove the result spill directory");
         }
     }
+}
+
+fn create_private_dir_all(path: &Path) -> io::Result<()> {
+    let mut builder = DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    let mut builder = DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
+fn open_private_new(read: bool, path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create_new(true).read(read).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options.open(path)
 }
 
 /// Removes spill directories under `root` left behind by cores that are no
@@ -103,14 +137,20 @@ fn is_abandoned(dir: &Path) -> bool {
 #[derive(Debug)]
 pub struct SpillFile {
     path: PathBuf,
-    file: Mutex<File>,
+    file: Mutex<Option<File>>,
     len: u64,
+    _dir: Arc<SpillDir>,
 }
 
 impl SpillFile {
     /// Appends one encoded chunk and returns its offset.
     pub fn append(&mut self, bytes: &[u8]) -> io::Result<u64> {
-        let file = self.file.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let file = self
+            .file
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+            .ok_or_else(|| io::Error::other("spill file already closed"))?;
         let offset = self.len;
         let len = u32::try_from(bytes.len())
             .map_err(|_| io::Error::other("a result chunk exceeds 4 GiB"))?;
@@ -123,7 +163,10 @@ impl SpillFile {
 
     /// Reads the chunk written at `offset`.
     pub fn read(&self, offset: u64) -> io::Result<Vec<u8>> {
-        let mut file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+        let file = guard
+            .as_mut()
+            .ok_or_else(|| io::Error::other("spill file already closed"))?;
         file.seek(SeekFrom::Start(offset))?;
         let mut len = [0; 4];
         file.read_exact(&mut len)?;
@@ -141,7 +184,12 @@ impl SpillFile {
 
 impl Drop for SpillFile {
     fn drop(&mut self) {
-        // The directory may already be gone during shutdown.
+        // Close the handle before removing the file so Windows does not reject
+        // deletion with ERROR_SHARING_VIOLATION.
+        self.file
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         let _ = fs::remove_file(&self.path);
     }
 }

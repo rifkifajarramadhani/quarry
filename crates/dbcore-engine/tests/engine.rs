@@ -622,3 +622,63 @@ async fn a_truncated_statement_does_not_stop_the_script() {
         [(0, true, 5, None), (1, true, 2, None)]
     );
 }
+
+#[tokio::test]
+async fn introspect_runs_while_query_blocks_and_aborts_on_disconnect() {
+    let mut h = harness(EngineConfig::default());
+    let session = connect(&h).await;
+    let query = run(&h.manager, &session, "block");
+    h.wait_for(&query, |k| matches!(k, QueryEventKind::Started))
+        .await;
+
+    // Schema browsing must not block behind a running query.
+    let nodes = h
+        .manager
+        .introspect(
+            &session,
+            dbcore_domain::IntrospectQuery { path: Vec::new() },
+        )
+        .await
+        .expect("introspect while blocked");
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].name, "users");
+
+    // An in-flight introspection wakes immediately when the session disconnects.
+    let manager = std::sync::Arc::new(h.manager);
+    let introspect_manager = manager.clone();
+    let introspect_session = session.clone();
+    let pending = tokio::spawn(async move {
+        introspect_manager
+            .introspect(
+                &introspect_session,
+                dbcore_domain::IntrospectQuery {
+                    path: vec!["slow_introspect".into()],
+                },
+            )
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    manager.disconnect(&session).await.unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(2), pending)
+        .await
+        .expect("introspect did not abort on disconnect")
+        .expect("join");
+    assert!(matches!(result, Err(EngineError::SessionNotFound(_))));
+}
+
+#[tokio::test]
+async fn prepared_execution_submitted_after_disconnect_fails_cleanly() {
+    let mut h = harness(EngineConfig::default());
+    let session = connect(&h).await;
+    let prepared = h
+        .manager
+        .prepare_query(&session, "rows 1", ExecTarget::Script)
+        .expect("prepare");
+    let query_id = prepared.accepted().query_id.clone();
+
+    h.manager.disconnect(&session).await.unwrap();
+    prepared.submit();
+
+    let outcome = h.outcome(&query_id).await;
+    assert_eq!(error_code(&outcome), ErrorCode::SessionLost);
+}

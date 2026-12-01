@@ -143,10 +143,10 @@ fn encode_value(value: &CellValue, out: &mut Vec<u8>) {
                 encode_value(item, out);
             }
         }
-        CellValue::Other { type_name, text } => {
+        CellValue::Other(other) => {
             out.push(tag::OTHER);
-            put_bytes(out, type_name.as_bytes());
-            put_bytes(out, text.as_bytes());
+            put_bytes(out, other.type_name.as_bytes());
+            put_bytes(out, other.text.as_bytes());
         }
     }
 }
@@ -247,10 +247,7 @@ impl Reader<'_> {
             }
             tag::OTHER => {
                 let type_name = self.string()?;
-                CellValue::Other {
-                    type_name,
-                    text: self.string()?,
-                }
+                CellValue::other(type_name, self.string()?)
             }
             _ => return Err(CodecError("unknown tag")),
         })
@@ -284,10 +281,7 @@ mod tests {
                 CellValue::Int(1),
                 CellValue::Array(vec![CellValue::Null]),
             ]),
-            CellValue::Other {
-                type_name: "geometry".into(),
-                text: "POINT(1 2)".into(),
-            },
+            CellValue::other("geometry", "POINT(1 2)"),
         ]
     }
 

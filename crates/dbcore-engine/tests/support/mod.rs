@@ -147,8 +147,16 @@ impl DbConnection for FakeConnection {
         })
     }
 
-    async fn introspect(&mut self, _query: IntrospectQuery) -> Result<Vec<SchemaNode>, DbError> {
-        Ok(Vec::new())
+    async fn introspect(&mut self, query: IntrospectQuery) -> Result<Vec<SchemaNode>, DbError> {
+        if query.path.first().map(String::as_str) == Some("slow_introspect") {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+        Ok(vec![SchemaNode {
+            kind: dbcore_domain::SchemaNodeKind::Table,
+            name: "users".into(),
+            detail: None,
+            has_children: true,
+        }])
     }
 
     async fn ping(&mut self) -> Result<(), DbError> {

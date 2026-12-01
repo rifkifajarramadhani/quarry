@@ -146,7 +146,7 @@ fn text(value: &CellValue) -> String {
         CellValue::Array(values) => {
             Json::Array(values.iter().map(json_value).collect()).to_string()
         }
-        CellValue::Other { text, .. } => text.clone(),
+        CellValue::Other(other) => other.text.clone(),
     }
 }
 
