@@ -111,7 +111,8 @@ struct Splitter<'a> {
     stmt_start: Option<usize>,
     /// End of the current statement's last meaningful token.
     stmt_end: usize,
-    leading_words: Vec<String>,
+    leading_words: [&'a str; LEADING_WORDS],
+    leading_len: usize,
     block: Block,
     /// Open constructs inside a body, innermost last.
     open: Vec<Opener>,
@@ -132,7 +133,8 @@ impl<'a> Splitter<'a> {
             spans: Vec::new(),
             stmt_start: None,
             stmt_end: 0,
-            leading_words: Vec::new(),
+            leading_words: [""; LEADING_WORDS],
+            leading_len: 0,
             block: Block::None,
             open: Vec::new(),
             pending: Pending::None,
@@ -175,15 +177,25 @@ impl<'a> Splitter<'a> {
                 }
                 b'#' if self.dialect == Dialect::Mysql => self.skip_line_comment(),
                 b'/' if self.peek(1) == Some(b'*') => self.skip_block_comment(),
-                b'\'' => self.token(|s| s.skip_string(b'\'', s.has_backslash_strings())),
-                b'"' => self.token(|s| s.skip_string(b'"', s.dialect == Dialect::Mysql)),
+                b'\'' => {
+                    let _ = self.resolve_pending(None);
+                    self.token(|s| s.skip_string(b'\'', s.has_backslash_strings(), true));
+                }
+                b'"' => {
+                    let _ = self.resolve_pending(None);
+                    self.token(|s| s.skip_string(b'"', s.dialect == Dialect::Mysql, true));
+                }
                 b'`' if matches!(self.dialect, Dialect::Mysql | Dialect::Sqlite) => {
-                    self.token(|s| s.skip_string(b'`', false));
+                    let _ = self.resolve_pending(None);
+                    self.token(|s| s.skip_string(b'`', false, true));
                 }
                 b'[' if matches!(self.dialect, Dialect::Sqlite | Dialect::Mssql) => {
-                    self.token(|s| s.skip_string(b']', false));
+                    let _ = self.resolve_pending(None);
+                    let doubled = self.dialect == Dialect::Mssql;
+                    self.token(|s| s.skip_string(b']', false, doubled));
                 }
                 b'$' if self.dialect == Dialect::Postgres && self.dollar_tag().is_some() => {
+                    let _ = self.resolve_pending(None);
                     self.token(Self::skip_dollar_quoted);
                 }
                 _ if is_word_byte(b) => self.word(),
@@ -264,7 +276,10 @@ impl<'a> Splitter<'a> {
                 let (Some(word), Some(rest)) = (parts.next(), parts.next()) else {
                     return false;
                 };
-                let delimiter = rest.trim();
+                // Take the first whitespace-delimited token so trailing
+                // comments (e.g. `DELIMITER // -- custom`) do not become part
+                // of the delimiter.
+                let delimiter = rest.split_whitespace().next().unwrap_or_default();
                 // Like the mysql client, only at the start of a statement.
                 if !word.eq_ignore_ascii_case("delimiter")
                     || delimiter.is_empty()
@@ -297,7 +312,13 @@ impl<'a> Splitter<'a> {
 
     fn word(&mut self) {
         let start = self.pos;
+        let custom_mysql_delim = self.dialect == Dialect::Mysql && self.delimiter != ";";
         while self.pos < self.bytes.len() && is_word_byte(self.bytes[self.pos]) {
+            // Stop before a custom MySQL delimiter such as `$$` embedded
+            // directly after a keyword (`END$$`, `SELECT 1$$`).
+            if custom_mysql_delim && self.pos > start && self.is_at_delimiter() {
+                break;
+            }
             if self.bytes[self.pos] >= 0x80 {
                 if self.whitespace_len().is_some() {
                     break;
@@ -309,14 +330,18 @@ impl<'a> Splitter<'a> {
         }
         self.stmt_start.get_or_insert(start);
         self.stmt_end = self.pos;
-        let word = self.sql[start..self.pos].to_ascii_uppercase();
+        let word = &self.sql[start..self.pos];
 
         // PostgreSQL escape strings: E'it\'s'.
-        if self.dialect == Dialect::Postgres && word == "E" && self.peek(0) == Some(b'\'') {
-            self.token(|s| s.skip_string(b'\'', true));
+        if self.dialect == Dialect::Postgres
+            && word.eq_ignore_ascii_case("E")
+            && self.peek(0) == Some(b'\'')
+        {
+            let _ = self.resolve_pending(None);
+            self.token(|s| s.skip_string(b'\'', true, true));
             return;
         }
-        if !self.resolve_pending(Some(&word)) {
+        if !self.resolve_pending(Some(word)) {
             self.track_keyword(word);
         }
     }
@@ -329,21 +354,30 @@ impl<'a> Splitter<'a> {
         match std::mem::replace(&mut self.pending, Pending::None) {
             Pending::None => false,
             Pending::Begin => {
-                let atomic = next == Some("ATOMIC");
+                let atomic = next.is_some_and(|w| w.eq_ignore_ascii_case("ATOMIC"));
                 if atomic {
                     self.enter_body();
                 }
                 atomic
             }
             // `END IF`, `END LOOP`, ...: constructs that are not tracked.
-            Pending::End if matches!(next, Some("IF" | "LOOP" | "WHILE" | "REPEAT")) => true,
+            Pending::End
+                if next.is_some_and(|w| {
+                    w.eq_ignore_ascii_case("IF")
+                        || w.eq_ignore_ascii_case("LOOP")
+                        || w.eq_ignore_ascii_case("WHILE")
+                        || w.eq_ignore_ascii_case("REPEAT")
+                }) =>
+            {
+                true
+            }
             Pending::End => {
                 // `END`, `END CASE`, or `END label`.
                 self.open.pop();
                 if self.open.is_empty() {
                     self.block = Block::None;
                 }
-                next == Some("CASE")
+                next.is_some_and(|w| w.eq_ignore_ascii_case("CASE"))
             }
         }
     }
@@ -353,9 +387,10 @@ impl<'a> Splitter<'a> {
         self.open.push(Opener::Begin);
     }
 
-    fn track_keyword(&mut self, word: String) {
-        if self.leading_words.len() < LEADING_WORDS {
-            self.leading_words.push(word.clone());
+    fn track_keyword(&mut self, word: &'a str) {
+        if self.leading_len < LEADING_WORDS {
+            self.leading_words[self.leading_len] = word;
+            self.leading_len += 1;
             if self.block == Block::None && self.has_body_header() {
                 self.block = Block::Header;
             }
@@ -368,40 +403,44 @@ impl<'a> Splitter<'a> {
         match self.block {
             Block::None => {
                 if self.dialect == Dialect::Postgres
-                    && word == "BEGIN"
-                    && self.leading_words.first().is_some_and(|w| w == "CREATE")
+                    && word.eq_ignore_ascii_case("BEGIN")
+                    && self.leading_len > 0
+                    && self.leading_words[0].eq_ignore_ascii_case("CREATE")
                 {
                     self.pending = Pending::Begin;
                 }
             }
             Block::Header => {
-                if word == "BEGIN" {
+                if word.eq_ignore_ascii_case("BEGIN") {
                     self.enter_body();
                 }
             }
-            Block::Body => match word.as_str() {
-                "CASE" => self.open.push(Opener::Case),
-                "END" => self.pending = Pending::End,
-                "BEGIN" if self.dialect == Dialect::Mysql => self.open.push(Opener::Begin),
-                _ => {}
-            },
+            Block::Body => {
+                if word.eq_ignore_ascii_case("CASE") {
+                    self.open.push(Opener::Case);
+                } else if word.eq_ignore_ascii_case("END") {
+                    self.pending = Pending::End;
+                } else if self.dialect == Dialect::Mysql && word.eq_ignore_ascii_case("BEGIN") {
+                    self.open.push(Opener::Begin);
+                }
+            }
         }
     }
 
     /// Whether the leading words start a statement that holds a body.
     fn has_body_header(&self) -> bool {
-        let words: Vec<&str> = self.leading_words.iter().map(String::as_str).collect();
+        let words = &self.leading_words[..self.leading_len];
         match self.dialect {
-            Dialect::Sqlite => matches!(
-                words.as_slice(),
-                ["CREATE", "TRIGGER", ..] | ["CREATE", "TEMP" | "TEMPORARY", "TRIGGER", ..]
-            ),
-            Dialect::Mysql => {
-                words.first() == Some(&"CREATE")
-                    && words
-                        .iter()
-                        .any(|w| matches!(*w, "PROCEDURE" | "FUNCTION" | "TRIGGER" | "EVENT"))
+            Dialect::Sqlite => {
+                words.len() >= 2
+                    && words[0].eq_ignore_ascii_case("CREATE")
+                    && (words[1].eq_ignore_ascii_case("TRIGGER")
+                        || (words.len() >= 3
+                            && (words[1].eq_ignore_ascii_case("TEMP")
+                                || words[1].eq_ignore_ascii_case("TEMPORARY"))
+                            && words[2].eq_ignore_ascii_case("TRIGGER")))
             }
+            Dialect::Mysql => is_mysql_body_header(words),
             Dialect::Postgres | Dialect::Mssql => false,
         }
     }
@@ -412,7 +451,7 @@ impl<'a> Splitter<'a> {
         }
     }
 
-    /// Skips `/* ... */`. PostgreSQL comments nest.
+    /// Skips `/* ... */`. PostgreSQL and T-SQL comments nest.
     fn skip_block_comment(&mut self) {
         self.pos += 2;
         let mut depth = 1_u32;
@@ -423,7 +462,7 @@ impl<'a> Splitter<'a> {
                 if depth == 0 {
                     return;
                 }
-            } else if self.dialect == Dialect::Postgres
+            } else if matches!(self.dialect, Dialect::Postgres | Dialect::Mssql)
                 && self.bytes[self.pos] == b'/'
                 && self.peek(1) == Some(b'*')
             {
@@ -435,9 +474,9 @@ impl<'a> Splitter<'a> {
         }
     }
 
-    /// Skips a quoted token. A doubled closing quote is an escape, and so is
-    /// a backslash when `backslash` is set.
-    fn skip_string(&mut self, close: u8, backslash: bool) {
+    /// Skips a quoted token. A doubled closing quote is an escape when
+    /// `doubled` is set, and a backslash is an escape when `backslash` is set.
+    fn skip_string(&mut self, close: u8, backslash: bool, doubled: bool) {
         self.pos += 1;
         while self.pos < self.bytes.len() {
             let b = self.bytes[self.pos];
@@ -446,7 +485,7 @@ impl<'a> Splitter<'a> {
                 continue;
             }
             if b == close {
-                if self.peek(1) == Some(close) {
+                if doubled && self.peek(1) == Some(close) {
                     self.pos += 2;
                     continue;
                 }
@@ -489,11 +528,61 @@ impl<'a> Splitter<'a> {
                 extent: start..extent_end.max(self.stmt_end),
             });
         }
-        self.leading_words.clear();
+        self.leading_len = 0;
         self.block = Block::None;
         self.open.clear();
         self.pending = Pending::None;
     }
+}
+
+/// Recognizes MySQL `CREATE [OR REPLACE] [DEFINER = ...] [AGGREGATE]
+/// (PROCEDURE | FUNCTION | TRIGGER | EVENT)` headers without false-matching
+/// statements like `CREATE TABLE event (begin DATETIME)`.
+fn is_mysql_body_header(words: &[&str]) -> bool {
+    let Some(first) = words.first() else {
+        return false;
+    };
+    if !first.eq_ignore_ascii_case("CREATE") {
+        return false;
+    }
+    let mut i = 1;
+    if words.get(i).is_some_and(|w| w.eq_ignore_ascii_case("OR"))
+        && words
+            .get(i + 1)
+            .is_some_and(|w| w.eq_ignore_ascii_case("REPLACE"))
+    {
+        i += 2;
+    }
+    if words
+        .get(i)
+        .is_some_and(|w| w.eq_ignore_ascii_case("DEFINER"))
+    {
+        i += 1;
+        // Quoted definers (`'app'@'%'`) contribute zero words; unquoted
+        // definers contribute 1 (`CURRENT_USER`) or 2 (`app` `localhost`).
+        let mut skipped = 0;
+        while skipped < 2 && i < words.len() {
+            if is_mysql_body_keyword(words[i]) || words[i].eq_ignore_ascii_case("AGGREGATE") {
+                break;
+            }
+            i += 1;
+            skipped += 1;
+        }
+    }
+    if words
+        .get(i)
+        .is_some_and(|w| w.eq_ignore_ascii_case("AGGREGATE"))
+    {
+        i += 1;
+    }
+    words.get(i).is_some_and(|w| is_mysql_body_keyword(w))
+}
+
+fn is_mysql_body_keyword(word: &str) -> bool {
+    word.eq_ignore_ascii_case("PROCEDURE")
+        || word.eq_ignore_ascii_case("FUNCTION")
+        || word.eq_ignore_ascii_case("TRIGGER")
+        || word.eq_ignore_ascii_case("EVENT")
 }
 
 const fn is_word_byte(b: u8) -> bool {
@@ -691,5 +780,44 @@ mod tests {
             Some(4..12)
         );
         assert_eq!(statement_at("  ", 1, Dialect::Sqlite), None);
+    }
+
+    #[test]
+    fn mysql_dollar_delimiter_and_trailing_comments() {
+        let sql = "DELIMITER $$ -- custom delimiter\n\
+                   CREATE PROCEDURE p() BEGIN SELECT 1; END$$\n\
+                   DELIMITER ;\n\
+                   SELECT 2;";
+        assert_eq!(
+            texts(sql, Dialect::Mysql),
+            ["CREATE PROCEDURE p() BEGIN SELECT 1; END", "SELECT 2",]
+        );
+    }
+
+    #[test]
+    fn mysql_create_table_named_event_does_not_swallow_next_statement() {
+        let sql = "CREATE TABLE event (id INT, begin DATETIME); SELECT 2;";
+        assert_eq!(
+            texts(sql, Dialect::Mysql),
+            ["CREATE TABLE event (id INT, begin DATETIME)", "SELECT 2",]
+        );
+        let with_unquoted_definer =
+            "CREATE DEFINER = root@localhost PROCEDURE p() BEGIN SELECT 1; END; SELECT 2;";
+        assert_eq!(
+            texts(with_unquoted_definer, Dialect::Mysql),
+            [
+                "CREATE DEFINER = root@localhost PROCEDURE p() BEGIN SELECT 1; END",
+                "SELECT 2",
+            ]
+        );
+    }
+
+    #[test]
+    fn sqlite_brackets_do_not_treat_double_close_as_escape() {
+        assert_eq!(sqlite("SELECT [a]]; SELECT 2"), ["SELECT [a]]", "SELECT 2"]);
+        assert_eq!(
+            texts("SELECT [a]];\nGO\nSELECT 2", Dialect::Mssql),
+            ["SELECT [a]];\nGO\nSELECT 2"]
+        );
     }
 }
