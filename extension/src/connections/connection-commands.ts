@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
 import { toCoreError } from "../core/core-error";
-import type { TlsMode } from "../protocol/generated";
+import type { TlsMode, TlsSettings } from "../protocol/generated";
 import { type ConnectionStore, type Profile, profileDescription } from "./connection-store";
 import type { ConnectionsView } from "./connections-view";
 import type { Sessions } from "./sessions";
@@ -12,6 +12,58 @@ function defaultTls(host: string): TlsMode {
   return ["localhost", "127.0.0.1", "::1", "[::1]"].includes(host.toLowerCase())
     ? "prefer"
     : "verify-full";
+}
+
+async function certificateSettings(
+  mode: TlsMode,
+  previous?: TlsSettings,
+): Promise<TlsSettings | undefined> {
+  if (mode === "disable") {
+    return { mode };
+  }
+  const files = await vscode.window.showQuickPick(["System defaults", "Custom certificate files"], {
+    placeHolder: "TLS certificates",
+  });
+  if (files === undefined) {
+    return;
+  }
+  if (files === "System defaults") {
+    return { mode };
+  }
+  const caFile = await vscode.window.showInputBox({
+    prompt: "CA certificate path on the machine running Quarry (optional)",
+    value: previous?.caFile ?? "",
+  });
+  if (caFile === undefined) {
+    return;
+  }
+  const clientCertFile = await vscode.window.showInputBox({
+    prompt: "Client certificate path on the machine running Quarry (optional)",
+    value: previous?.clientCertFile ?? "",
+  });
+  if (clientCertFile === undefined) {
+    return;
+  }
+  const clientKeyFile = clientCertFile.trim()
+    ? await vscode.window.showInputBox({
+        prompt: "Client private key path on the machine running Quarry",
+        value: previous?.clientKeyFile ?? "",
+        validateInput: (value) => (value.trim() ? undefined : "Enter a client private key path."),
+      })
+    : "";
+  if (clientKeyFile === undefined) {
+    return;
+  }
+  return {
+    mode,
+    ...(caFile.trim() ? { caFile: caFile.trim() } : {}),
+    ...(clientCertFile.trim()
+      ? {
+          clientCertFile: clientCertFile.trim(),
+          clientKeyFile: clientKeyFile.trim(),
+        }
+      : {}),
+  };
 }
 
 async function configure(
@@ -98,6 +150,10 @@ async function configure(
   if (mode === undefined) {
     return;
   }
+  const certificates = await certificateSettings(mode, previous?.tls);
+  if (!certificates) {
+    return;
+  }
   const password = await vscode.window.showInputBox({
     prompt: existing ? "Password (leave blank to keep the saved password)" : "Password (optional)",
     password: true,
@@ -115,7 +171,7 @@ async function configure(
       port: Number(port),
       user,
       ...(database ? { database } : {}),
-      tls: { ...previous?.tls, mode },
+      tls: certificates,
     },
   };
   return password ? { profile, password } : { profile };

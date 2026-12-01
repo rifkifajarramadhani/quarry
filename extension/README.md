@@ -12,7 +12,8 @@ asks which saved connection to use.
 Network profiles default to `verify-full` for remote hosts and `prefer`
 for loopback. The tree shows the configured TLS policy. Passwords are stored
 in VS Code SecretStorage. Use **DB Client: Test Connection…** to check a
-saved profile.
+saved profile. The connection wizard accepts optional CA, client certificate,
+and private key paths on the extension host.
 
 The Results toolbar can export the current finished result as CSV, JSON, or
 SQLite INSERT statements. JSON includes column names and positional rows.
