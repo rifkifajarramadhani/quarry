@@ -1,4 +1,4 @@
-name: Phase 0 CI
+name: Quarry CI
 
 on:
   pull_request:
@@ -30,9 +30,36 @@ jobs:
           rust-version: "1.100.0"
 
   vsix:
-    name: Linux x64 VSIX
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    name: VSIX (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+            rust-target: x86_64-unknown-linux-gnu
+            glibc-image: quay.io/pypa/manylinux_2_28_x86_64
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            rust-target: aarch64-unknown-linux-gnu
+            glibc-image: quay.io/pypa/manylinux_2_28_aarch64
+          - target: alpine-x64
+            runner: ubuntu-24.04
+            rust-target: x86_64-unknown-linux-musl
+          - target: darwin-x64
+            runner: macos-15-intel
+            rust-target: x86_64-apple-darwin
+          - target: darwin-arm64
+            runner: macos-15
+            rust-target: aarch64-apple-darwin
+          - target: win32-x64
+            runner: windows-2025
+            rust-target: x86_64-pc-windows-msvc
+          - target: win32-arm64
+            runner: windows-11-arm
+            rust-target: aarch64-pc-windows-msvc
     defaults:
       run:
         working-directory: extension
@@ -51,22 +78,60 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: pnpm install --frozen-lockfile
       - name: Check extension and grid
+        if: matrix.target == 'linux-x64'
         run: |
           pnpm --include-workspace-root -r check
           pnpm --include-workspace-root -r typecheck
           pnpm --include-workspace-root -r test
           pnpm --include-workspace-root --workspace-concurrency=1 -r build
-      - run: node scripts/package.mjs --target linux-x64
-      - name: Smoke-test the packaged sidecar
+      - name: Exercise the million-row grid
+        if: matrix.target == 'linux-x64'
+        run: QUARRY_CHROMIUM="$(command -v google-chrome)" node scripts/smoke-grid.mjs
+      - name: Build on glibc 2.28
+        if: matrix.glibc-image
+        working-directory: .
+        shell: bash
+        env:
+          GLIBC_IMAGE: ${{ matrix.glibc-image }}
+          RUST_TARGET: ${{ matrix.rust-target }}
         run: |
+          docker run --rm -v "$PWD:/quarry" -w /quarry "$GLIBC_IMAGE" bash -euc '
+            curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            export PATH="/root/.cargo/bin:$PATH"
+            cargo build --release --locked -p dbcored --target "$1"
+          ' build "$RUST_TARGET"
+      - name: Install the musl linker
+        if: matrix.target == 'alpine-x64'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build native or musl sidecar
+        if: "!matrix.glibc-image"
+        working-directory: .
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.rust-target }}
+        run: |
+          rustup target add "$RUST_TARGET"
+          cargo build --release --locked -p dbcored --target "$RUST_TARGET"
+      - name: Package and initialize the sidecar from the VSIX
+        shell: bash
+        env:
+          VSIX_TARGET: ${{ matrix.target }}
+          RUST_TARGET: ${{ matrix.rust-target }}
+        run: |
+          executable=dbcored
+          if [[ "$VSIX_TARGET" == win32-* ]]; then executable=dbcored.exe; fi
+          node scripts/package.mjs --target "$VSIX_TARGET" --binary "../target/$RUST_TARGET/release/$executable"
           scratch="$(mktemp -d)"
           trap 'rm -rf -- "$scratch"' EXIT
-          unzip -q quarry-linux-x64-*.vsix extension/bin/dbcored -d "$scratch"
-          node scripts/smoke-core.mjs "$scratch/extension/bin/dbcored"
+          python -m zipfile -e quarry-"$VSIX_TARGET"-*.vsix "$scratch"
+          binary="$scratch/extension/bin/$executable"
+          if [[ "$VSIX_TARGET" != win32-* ]]; then chmod +x "$binary"; fi
+          node scripts/smoke-core.mjs "$binary"
       - name: Run SQLite end to end in VS Code
+        if: matrix.target == 'linux-x64'
         run: xvfb-run -a node scripts/smoke-vsix.mjs quarry-linux-x64-*.vsix
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: quarry-linux-x64
-          path: extension/quarry-linux-x64-*.vsix
+          name: quarry-${{ matrix.target }}
+          path: extension/quarry-${{ matrix.target }}-*.vsix
           if-no-files-found: error

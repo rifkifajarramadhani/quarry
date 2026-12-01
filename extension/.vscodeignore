@@ -4,4 +4,5 @@
 !dist/extension.js
 !dist/webview/**
 !bin/dbcored
+!bin/dbcored.exe
 !media/**

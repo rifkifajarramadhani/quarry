@@ -199,13 +199,13 @@ Replace the Phase 0 minimal table with a production grid capable of smooth 1M-ro
 
 Scale packaging and CI to every target platform supported in v1.
 
-- [ ] Add GitHub Actions build matrix for all seven VSIX targets:
-  - `linux-x64` (`x86_64-unknown-linux-gnu` via old glibc base / `cargo zigbuild`)
-  - `linux-arm64` (`aarch64-unknown-linux-gnu` via `cross` / `cargo zigbuild`)
-  - `alpine-x64` (`x86_64-unknown-linux-musl` static via `cross`)
+- [x] Add GitHub Actions build matrix for all seven VSIX targets:
+  - `linux-x64` (`x86_64-unknown-linux-gnu` on glibc 2.28)
+  - `linux-arm64` (`aarch64-unknown-linux-gnu` on glibc 2.28)
+  - `alpine-x64` (`x86_64-unknown-linux-musl` static with the musl linker)
   - `darwin-x64` & `darwin-arm64` (macOS runners)
   - `win32-x64` & `win32-arm64` (Windows runners)
-- [ ] Enforce CI binary size budget check (~10–20 MB with three drivers; fail on large unexpected regressions) and per-VSIX `initialize` smoke test
+- [x] Enforce a 20 MiB sidecar size budget and run an `initialize` smoke test on the binary extracted from each VSIX
 - [x] Add service-container CI integration workflow covering Postgres 13–17, MySQL 8, MariaDB, and SQLite
 - [ ] Verify end-to-end behavior in Remote-SSH, WSL, and Dev Containers (confirming `dbcored` runs remotely while `SecretStorage` stays on the UI side)
 

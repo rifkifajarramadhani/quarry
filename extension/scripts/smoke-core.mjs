@@ -9,7 +9,7 @@ const binary = process.argv[2];
 assert(binary && process.argv.length === 3, "usage: smoke-core.mjs <path-to-dbcored>");
 const PROTOCOL_VERSION = 1;
 const MAX_STARTUP_MS = 50;
-const MAX_SIZE_MIB = 25;
+const MAX_SIZE_MIB = 20;
 const RUNS = 5;
 
 function frame(message) {
@@ -57,6 +57,8 @@ async function handshake(child, started) {
       assert.equal(response.id, 1);
       assert.equal(response.result?.protocolVersion, PROTOCOL_VERSION);
       assert(response.result.drivers.includes("sqlite"), "packaged core must include SQLite");
+      assert(response.result.drivers.includes("postgres"), "packaged core must include PostgreSQL");
+      assert(response.result.drivers.includes("mysql"), "packaged core must include MySQL");
       child.stdin.write(frame({ method: "initialized", params: {} }));
       child.stdin.write(frame({ id: 2, method: "shutdown" }));
     } else {

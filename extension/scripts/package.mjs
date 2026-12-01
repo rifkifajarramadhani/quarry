@@ -1,42 +1,70 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 const extensionDir = join(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = join(extensionDir, "..");
-const { values } = parseArgs({ options: { target: { type: "string", default: "linux-x64" } } });
+const require = createRequire(import.meta.url);
+const { values } = parseArgs({
+  options: {
+    target: { type: "string", default: "linux-x64" },
+    binary: { type: "string" },
+  },
+});
 
-if (values.target !== "linux-x64" || process.platform !== "linux" || process.arch !== "x64") {
-  throw new Error("Phase 0 packages linux-x64 on a Linux x64 host.");
+const rustTargets = new Map([
+  ["linux-x64", "x86_64-unknown-linux-gnu"],
+  ["linux-arm64", "aarch64-unknown-linux-gnu"],
+  ["alpine-x64", "x86_64-unknown-linux-musl"],
+  ["darwin-x64", "x86_64-apple-darwin"],
+  ["darwin-arm64", "aarch64-apple-darwin"],
+  ["win32-x64", "x86_64-pc-windows-msvc"],
+  ["win32-arm64", "aarch64-pc-windows-msvc"],
+]);
+const rustTarget = rustTargets.get(values.target);
+if (!rustTarget) {
+  throw new Error(`Unsupported VSIX target: ${values.target}`);
 }
+const executable = values.target.startsWith("win32-") ? "dbcored.exe" : "dbcored";
 
 function run(command, args, cwd) {
   execFileSync(command, args, { cwd, stdio: "inherit" });
 }
 
-const rustTarget = "x86_64-unknown-linux-gnu";
-run("cargo", ["build", "--release", "--locked", "-p", "dbcored", "--target", rustTarget], repoRoot);
-const { target_directory: targetDirectory } = JSON.parse(
-  execFileSync("cargo", ["metadata", "--locked", "--no-deps", "--format-version", "1"], {
-    cwd: repoRoot,
-    encoding: "utf8",
-  }),
-);
-const binary = join(extensionDir, "bin", "dbcored");
+let source = values.binary && resolve(values.binary);
+if (!source) {
+  run(
+    "cargo",
+    ["build", "--release", "--locked", "-p", "dbcored", "--target", rustTarget],
+    repoRoot,
+  );
+  const { target_directory: targetDirectory } = JSON.parse(
+    execFileSync("cargo", ["metadata", "--locked", "--no-deps", "--format-version", "1"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    }),
+  );
+  source = join(targetDirectory, rustTarget, "release", executable);
+}
+const binary = join(extensionDir, "bin", executable);
 mkdirSync(dirname(binary), { recursive: true });
-copyFileSync(join(targetDirectory, rustTarget, "release", "dbcored"), binary);
-chmodSync(binary, 0o755);
+if (source !== binary) {
+  copyFileSync(source, binary);
+}
+if (process.platform !== "win32") {
+  chmodSync(binary, 0o755);
+}
 
 run(process.execPath, ["scripts/build.mjs"], extensionDir);
 const { version } = JSON.parse(readFileSync(join(extensionDir, "package.json"), "utf8"));
-const out = join(extensionDir, `quarry-linux-x64-${version}.vsix`);
+const out = join(extensionDir, `quarry-${values.target}-${version}.vsix`);
 run(
-  "pnpm",
+  process.execPath,
   [
-    "exec",
-    "vsce",
+    require.resolve("@vscode/vsce/vsce"),
     "package",
     "--target",
     values.target,
