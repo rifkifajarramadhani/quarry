@@ -607,3 +607,102 @@ fn cuts_large_cells_in_pages_and_serves_them_whole() {
     let (code, _rest) = core.finish();
     assert_eq!(code, 0);
 }
+
+#[cfg(feature = "postgres")]
+#[test]
+fn postgres_cancel_rpc_stops_server_work() {
+    network_cancel_rpc(
+        "postgres",
+        "QUARRY_TEST_POSTGRES_URL",
+        "SELECT pg_sleep(60), 'quarry-rpc-cancel'",
+        "SELECT COUNT(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid()          AND state = 'active' AND query LIKE '%quarry-rpc-cancel%'",
+    );
+}
+
+#[cfg(feature = "mysql")]
+#[test]
+fn mysql_cancel_rpc_stops_server_work() {
+    network_cancel_rpc(
+        "mysql",
+        "QUARRY_TEST_MYSQL_URL",
+        "SELECT SLEEP(60), 'quarry-rpc-cancel'",
+        "SELECT COUNT(*) FROM information_schema.PROCESSLIST          WHERE ID <> CONNECTION_ID() AND COMMAND = 'Execute' AND INFO LIKE '%quarry-rpc-cancel%'",
+    );
+}
+
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+fn network_cancel_rpc(driver: &str, env: &str, sql: &str, observer_sql: &str) {
+    let Ok(url) = std::env::var(env) else {
+        assert!(
+            std::env::var_os("QUARRY_REQUIRE_DATABASES").is_none(),
+            "{env} must point to a disposable server"
+        );
+        return;
+    };
+    let (_, url) = url.split_once("://").expect("URL scheme");
+    let (auth, location) = url.rsplit_once('@').expect("URL credentials");
+    let (user, secret) = auth.split_once(':').expect("URL password");
+    let (authority, database) = location.split_once('/').expect("URL database");
+    let (host, port) = authority.rsplit_once(':').expect("URL port");
+    let port: u16 = port.parse().expect("numeric port");
+
+    let mut core = Core::spawn();
+    core.initialize();
+    let connect = json!({
+        "profileId": "network-cancel",
+        "config": { "driver": driver, "host": host, "port": port, "user": user,
+                    "database": database, "tls": {"mode": "disable"} },
+        "secret": secret
+    });
+    let session = core.result("db/connect", connect.clone());
+    let observer = core.result("db/connect", connect);
+    let query = core.result(
+        "db/execute",
+        json!({"sessionId": session["sessionId"], "sql": sql}),
+    );
+    let query_id = query["queryId"].as_str().expect("query identifier");
+    let observe = |core: &mut Core| {
+        let execution = core.result(
+            "db/execute",
+            json!({"sessionId": observer["sessionId"], "sql": observer_sql}),
+        );
+        let outcome = core.outcome(execution["queryId"].as_str().expect("observer query"));
+        let result_id = outcome["resultId"].as_str().expect("observer result");
+        let page = core.result(
+            "db/fetchRows",
+            json!({"resultId": result_id, "offset": 0, "limit": 1}),
+        );
+        core.notify("db/disposeResult", json!({"resultId": result_id}));
+        page["rows"][0][0].as_u64().expect("server activity count")
+    };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while observe(&mut core) == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "server did not start the sleep query"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    let started = Instant::now();
+    core.result("db/cancel", json!({"queryId": query_id}));
+    core.result("db/cancel", json!({"queryId": query_id}));
+    let outcome = core.outcome(query_id);
+    assert!(
+        outcome["error"]["code"] == "CANCELLED"
+            || (driver == "mysql" && outcome["kind"] == "finished"),
+        "{outcome}"
+    );
+    assert_eq!(
+        observe(&mut core),
+        0,
+        "the query is still active on the server"
+    );
+    assert!(started.elapsed() < Duration::from_secs(2));
+
+    core.call("shutdown", Value::Null);
+    core.notify("exit", Value::Null);
+    let (code, log) = core.finish();
+    assert_eq!(code, 0);
+    assert!(!log.iter().any(|line| line.to_string().contains(secret)));
+}
