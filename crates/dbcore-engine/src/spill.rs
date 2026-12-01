@@ -45,7 +45,7 @@ impl SpillDir {
     }
 
     /// Creates a new chunk file in this directory.
-    pub fn new_file(&self, name: &str) -> io::Result<SpillFile> {
+    pub fn create_file(&self, name: &str) -> io::Result<SpillFile> {
         let path = self.path.join(name);
         let file = OpenOptions::new()
             .create_new(true)
@@ -154,7 +154,7 @@ mod tests {
     fn chunks_round_trip_and_files_are_removed_on_drop() {
         let root = tempfile::tempdir().unwrap();
         let dir = SpillDir::create(root.path()).unwrap();
-        let mut file = dir.new_file("r-1").unwrap();
+        let mut file = dir.create_file("r-1").unwrap();
         let a = file.append(b"alpha").unwrap();
         let b = file.append(b"").unwrap();
         let c = file.append(b"gamma!").unwrap();

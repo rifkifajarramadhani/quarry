@@ -3,11 +3,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use dbcore_domain::{Driver, DriverKind};
+use dbcore_domain::{DatabaseDriver, DriverKind};
 
 #[derive(Default, Clone)]
 pub struct DriverRegistry {
-    drivers: HashMap<DriverKind, Arc<dyn Driver>>,
+    drivers: HashMap<DriverKind, Arc<dyn DatabaseDriver>>,
 }
 
 impl DriverRegistry {
@@ -16,12 +16,12 @@ impl DriverRegistry {
         Self::default()
     }
 
-    pub fn register(&mut self, driver: Arc<dyn Driver>) {
+    pub fn register(&mut self, driver: Arc<dyn DatabaseDriver>) {
         self.drivers.insert(driver.kind(), driver);
     }
 
     #[must_use]
-    pub fn get(&self, kind: DriverKind) -> Option<Arc<dyn Driver>> {
+    pub fn get(&self, kind: DriverKind) -> Option<Arc<dyn DatabaseDriver>> {
         self.drivers.get(&kind).cloned()
     }
 

@@ -168,7 +168,7 @@ impl ResultStore {
             if let Some((rows, bytes)) = result.chunks.push(row) {
                 let spill = if result
                     .chunks
-                    .must_spill(bytes, self.config.max_memory_bytes)
+                    .should_spill(bytes, self.config.max_memory_bytes)
                 {
                     Some(self.spill_dir(id)?)
                 } else {
@@ -398,7 +398,7 @@ impl ChunkList {
     ///
     /// Concurrent results check the shared budget without a lock, so the
     /// budget can be overshot by at most one chunk per running query.
-    fn must_spill(&self, bytes: usize, budget: usize) -> bool {
+    fn should_spill(&self, bytes: usize, budget: usize) -> bool {
         self.spill.is_some() || self.memory.load(Ordering::Relaxed).saturating_add(bytes) > budget
     }
 
@@ -433,7 +433,7 @@ impl ChunkList {
             Some(file) => file,
             empty => {
                 let name = format!("chunks-{}", uuid::Uuid::new_v4().simple());
-                empty.insert(dir.new_file(&name).map_err(storage)?)
+                empty.insert(dir.create_file(&name).map_err(storage)?)
             }
         };
         let mut encoded = Vec::with_capacity(bytes);

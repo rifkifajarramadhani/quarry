@@ -14,7 +14,7 @@ use dbcore_domain::uuid::Uuid;
 use tokio_postgres::types::{Kind, Type};
 
 /// Whether values of `ty` decode from the binary format.
-pub(crate) fn binary_supported(ty: &Type) -> bool {
+pub(crate) fn is_binary_supported(ty: &Type) -> bool {
     match ty.kind() {
         Kind::Simple => matches!(
             *ty,
@@ -50,7 +50,7 @@ pub(crate) fn binary_supported(ty: &Type) -> bool {
         ),
         // Enum labels travel as text in both formats.
         Kind::Enum(_) => true,
-        Kind::Array(element) | Kind::Domain(element) => binary_supported(element),
+        Kind::Array(element) | Kind::Domain(element) => is_binary_supported(element),
         _ => false,
     }
 }

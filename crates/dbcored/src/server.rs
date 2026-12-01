@@ -254,7 +254,7 @@ impl Server {
                     result.map(|response| (response, None))
                 } else if method == methods::EXECUTE {
                     server
-                        .prepare_execute(params)
+                        .prepare_query(params)
                         .map(|(response, execution)| (response, Some(execution)))
                 } else {
                     server
@@ -461,7 +461,7 @@ impl Server {
                 let p: wire::CancelParams = parse(params)?;
                 self.core()?
                     .engine
-                    .cancel(&QueryId::from(p.query_id))
+                    .cancel_query(&QueryId::from(p.query_id))
                     .await?;
                 to_value(&wire::EmptyResult {})
             }
@@ -499,10 +499,7 @@ impl Server {
         })
     }
 
-    fn prepare_execute(
-        &self,
-        params: Option<Value>,
-    ) -> Result<(Value, PreparedExecution), RpcError> {
+    fn prepare_query(&self, params: Option<Value>) -> Result<(Value, PreparedExecution), RpcError> {
         let p: wire::ExecuteParams = parse(params)?;
         let target = match p.cursor_offset {
             None => ExecTarget::Script,
@@ -516,7 +513,7 @@ impl Server {
         let execution =
             self.core()?
                 .engine
-                .prepare_execute(&SessionId::from(p.session_id), &p.sql, target)?;
+                .prepare_query(&SessionId::from(p.session_id), &p.sql, target)?;
         let accepted = execution.accepted();
         let statements = text_ranges(&p.sql, accepted.statements.iter().cloned())?;
         let statement_range = wire::TextRange {

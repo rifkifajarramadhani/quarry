@@ -16,7 +16,7 @@ use tokio::task::JoinHandle;
 use tokio_postgres::types::{FromSql, ToSql, Type};
 use tokio_postgres::{AsyncMessage, CancelToken, Client, SimpleQueryMessage};
 
-use crate::decode::{binary_supported, binary_value, text_value};
+use crate::decode::{binary_value, is_binary_supported, text_value};
 use crate::error::{map_error, redact};
 use crate::tls::RustlsConnect;
 
@@ -24,7 +24,7 @@ use crate::tls::RustlsConnect;
 /// dropped instead of growing memory.
 const NOTICE_BUFFER: usize = 1000;
 
-pub(crate) struct PgConnection {
+pub(crate) struct PostgresConnection {
     client: Client,
     cancel_token: CancelToken,
     tls: RustlsConnect,
@@ -34,10 +34,10 @@ pub(crate) struct PgConnection {
     dropped_notices: Arc<AtomicUsize>,
     driver_task: JoinHandle<()>,
     version: String,
-    prepared_cancel: Option<Arc<PgCancelHandle>>,
+    prepared_cancel: Option<Arc<PostgresCancelHandle>>,
 }
 
-impl PgConnection {
+impl PostgresConnection {
     /// Wraps a connected client and starts the task that drives the
     /// connection and forwards server notices.
     pub(crate) async fn start<S, T>(
@@ -124,8 +124,8 @@ impl PgConnection {
         })
     }
 
-    fn new_cancel_handle(&self) -> Arc<PgCancelHandle> {
-        Arc::new(PgCancelHandle {
+    fn new_cancel_handle(&self) -> Arc<PostgresCancelHandle> {
+        Arc::new(PostgresCancelHandle {
             token: self.cancel_token.clone(),
             tls: self.tls.clone(),
             armed: AtomicBool::new(true),
@@ -151,7 +151,7 @@ impl PgConnection {
         &self,
         sql: &str,
         sink: &mut dyn RowSink,
-        cancel: &PgCancelHandle,
+        cancel: &PostgresCancelHandle,
     ) -> Result<ExecSummary, DbError> {
         if cancel.sent.load(Ordering::SeqCst) {
             return Err(DbError::cancelled());
@@ -163,7 +163,7 @@ impl PgConnection {
                 if prepared
                     .columns()
                     .iter()
-                    .all(|c| binary_supported(c.type_())) =>
+                    .all(|c| is_binary_supported(c.type_())) =>
             {
                 self.run_extended(&prepared, sink, cancel).await
             }
@@ -189,7 +189,7 @@ impl PgConnection {
         &self,
         prepared: &tokio_postgres::Statement,
         sink: &mut dyn RowSink,
-        cancel: &PgCancelHandle,
+        cancel: &PostgresCancelHandle,
     ) -> Result<ExecSummary, DbError> {
         let types: Vec<Type> = prepared
             .columns()
@@ -261,7 +261,7 @@ impl PgConnection {
         sql: &str,
         types: Option<&[Type]>,
         sink: &mut dyn RowSink,
-        cancel: &PgCancelHandle,
+        cancel: &PostgresCancelHandle,
     ) -> Result<ExecSummary, DbError> {
         let stream = self
             .client
@@ -349,29 +349,29 @@ impl PgConnection {
 }
 
 /// Records why the sink stopped and cancels the statement on the server.
-async fn stop(cancel: &PgCancelHandle, stopped: &mut Option<SinkError>, err: SinkError) {
+async fn stop(cancel: &PostgresCancelHandle, stopped: &mut Option<SinkError>, err: SinkError) {
     *stopped = Some(err);
     if let Err(cancel_err) = cancel.cancel().await {
         tracing::warn!(code = %cancel_err.code, "cancelling after the sink stopped failed");
     }
 }
 
-impl Drop for PgConnection {
+impl Drop for PostgresConnection {
     fn drop(&mut self) {
         self.driver_task.abort();
     }
 }
 
-impl std::fmt::Debug for PgConnection {
+impl std::fmt::Debug for PostgresConnection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PgConnection")
+        f.debug_struct("PostgresConnection")
             .field("version", &self.version)
             .finish_non_exhaustive()
     }
 }
 
 #[async_trait]
-impl DbConnection for PgConnection {
+impl DbConnection for PostgresConnection {
     fn cancel_handle(&mut self) -> Arc<dyn CancelHandle> {
         let handle = self.new_cancel_handle();
         if let Some(previous) = self.prepared_cancel.replace(handle.clone()) {
@@ -384,7 +384,7 @@ impl DbConnection for PgConnection {
         self.version.clone()
     }
 
-    async fn execute(
+    async fn execute_query(
         &mut self,
         statement: &Statement,
         sink: &mut dyn RowSink,
@@ -622,21 +622,21 @@ impl<'a> FromSql<'a> for Raw<'a> {
 ///
 /// PostgreSQL cancels whatever the backend runs when the request arrives, so
 /// the handle sends at most once and only while its statement is armed.
-struct PgCancelHandle {
+struct PostgresCancelHandle {
     token: CancelToken,
     tls: RustlsConnect,
     armed: AtomicBool,
     sent: AtomicBool,
 }
 
-impl PgCancelHandle {
+impl PostgresCancelHandle {
     fn disarm(&self) {
         self.armed.store(false, Ordering::SeqCst);
     }
 }
 
 #[async_trait]
-impl CancelHandle for PgCancelHandle {
+impl CancelHandle for PostgresCancelHandle {
     async fn cancel(&self) -> Result<(), DbError> {
         if !self.armed.load(Ordering::SeqCst) || self.sent.swap(true, Ordering::SeqCst) {
             return Ok(());

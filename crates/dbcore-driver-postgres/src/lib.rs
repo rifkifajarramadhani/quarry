@@ -15,11 +15,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use dbcore_domain::{
-    Capabilities, ConnectConfig, Credentials, DbConnection, DbError, Driver, DriverKind, TlsMode,
+    Capabilities, ConnectConfig, Credentials, DatabaseDriver, DbConnection, DbError, DriverKind,
+    TlsMode,
 };
 use tokio_postgres::config::SslMode;
 
-use crate::connection::PgConnection;
+use crate::connection::PostgresConnection;
 use crate::error::map_error;
 use crate::tls::RustlsConnect;
 
@@ -38,7 +39,7 @@ impl PostgresDriver {
 }
 
 #[async_trait]
-impl Driver for PostgresDriver {
+impl DatabaseDriver for PostgresDriver {
     fn kind(&self) -> DriverKind {
         DriverKind::Postgres
     }
@@ -91,12 +92,12 @@ impl Driver for PostgresDriver {
             pg.password(password);
         }
 
-        let tls = RustlsConnect::new(&cfg.tls)?;
+        let tls = RustlsConnect::try_new(&cfg.tls)?;
         let (client, connection) = pg
             .connect(tls.clone())
             .await
             .map_err(|err| map_error(&err, credentials.password()))?;
-        let conn = PgConnection::start(client, connection, tls, credentials).await?;
+        let conn = PostgresConnection::start(client, connection, tls, credentials).await?;
         tracing::debug!(
             driver = "postgres",
             tls = cfg.tls.mode.as_str(),

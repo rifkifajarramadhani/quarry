@@ -3,7 +3,9 @@
 use std::{sync::Arc, time::Duration};
 
 use dbcore_conformance::{Target, check_basics, check_connect_errors, check_sql_error};
-use dbcore_domain::{ConnectConfig, Driver, IntrospectQuery, NetworkConfig, TlsConfig, TlsMode};
+use dbcore_domain::{
+    ConnectConfig, DatabaseDriver, IntrospectQuery, NetworkConfig, TlsConfig, TlsMode,
+};
 use dbcore_driver_mysql::MysqlDriver;
 use dbcore_driver_postgres::PostgresDriver;
 use testcontainers::{
@@ -19,7 +21,7 @@ async fn verify(
     tag: &str,
     container_port: u16,
     env_prefix: &str,
-    driver: Arc<dyn Driver>,
+    driver: Arc<dyn DatabaseDriver>,
     wrap: fn(NetworkConfig) -> ConnectConfig,
 ) {
     let container = GenericImage::new(image, tag)

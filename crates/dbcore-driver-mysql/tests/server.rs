@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use dbcore_domain::{
-    CellValue, ColumnMeta, ConnectConfig, Credentials, Driver, ErrorCode, IntrospectQuery,
+    CellValue, ColumnMeta, ConnectConfig, Credentials, DatabaseDriver, ErrorCode, IntrospectQuery,
     NetworkConfig, ResultRow, RowSink, SinkError, Statement, TlsConfig, TlsMode,
 };
 use dbcore_driver_mysql::MysqlDriver;
@@ -47,7 +47,7 @@ async fn streams_exact_values_and_cancels_without_losing_session() {
         .await
         .unwrap();
     let mut sink = Rows::default();
-    conn.execute(
+    conn.execute_query(
         &Statement::new("SELECT CAST('18446744073709551615' AS UNSIGNED), CAST(1.2300 AS DECIMAL(8,4)), X'00FF'"),
         &mut sink,
     ).await.unwrap();
@@ -63,7 +63,7 @@ async fn streams_exact_values_and_cancels_without_losing_session() {
     assert!(databases.iter().any(|node| node.name == database));
 
     sink.0.clear();
-    conn.execute(&Statement::new("SELECT CONNECTION_ID()"), &mut sink)
+    conn.execute_query(&Statement::new("SELECT CONNECTION_ID()"), &mut sink)
         .await
         .unwrap();
     let CellValue::Int(connection_id) = sink.0[0][0] else {
@@ -85,7 +85,7 @@ async fn streams_exact_values_and_cancels_without_losing_session() {
     let processlist = "SELECT COMMAND FROM information_schema.PROCESSLIST WHERE ID = ?";
     let cancel = conn.cancel_handle();
     let statement = Statement::new("SELECT SLEEP(60)");
-    let execution = conn.execute(&statement, &mut sink);
+    let execution = conn.execute_query(&statement, &mut sink);
     let request = async {
         loop {
             let command: Option<String> = observer
@@ -124,7 +124,7 @@ async fn streams_exact_values_and_cancels_without_losing_session() {
 
     let cancel = conn.cancel_handle();
     cancel.cancel().await.unwrap();
-    let error = conn.execute(&statement, &mut sink).await.unwrap_err();
+    let error = conn.execute_query(&statement, &mut sink).await.unwrap_err();
     assert_eq!(error.code, ErrorCode::Cancelled);
     conn.ping().await.unwrap();
 }

@@ -11,7 +11,7 @@ use crate::{
 
 /// A database engine adapter. Registered once per process.
 #[async_trait]
-pub trait Driver: Send + Sync + 'static {
+pub trait DatabaseDriver: Send + Sync + 'static {
     fn kind(&self) -> DriverKind;
 
     fn capabilities(&self) -> Capabilities;
@@ -40,7 +40,7 @@ pub trait DbConnection: Send + std::fmt::Debug {
     /// statement returns rows. When the sink returns an error, the driver
     /// stops reading promptly, releases the statement, and returns an error
     /// built from the [`SinkError`]. The sink's owner decides the outcome.
-    async fn execute(
+    async fn execute_query(
         &mut self,
         statement: &Statement,
         sink: &mut dyn RowSink,

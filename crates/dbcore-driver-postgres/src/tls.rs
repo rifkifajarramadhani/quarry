@@ -56,7 +56,7 @@ impl std::fmt::Debug for RustlsConnect {
 impl RustlsConnect {
     /// Builds the client configuration for `tls`. With `disable`,
     /// tokio-postgres never calls the connector, so any configuration works.
-    pub(crate) fn new(tls: &TlsConfig) -> Result<Self, DbError> {
+    pub(crate) fn try_new(tls: &TlsConfig) -> Result<Self, DbError> {
         let provider = provider();
         let verifier: Arc<dyn ServerCertVerifier> = match tls.mode {
             TlsMode::Disable | TlsMode::Prefer | TlsMode::Require => Arc::new(

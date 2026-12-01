@@ -104,7 +104,7 @@ impl DbConnection for SqliteConnection {
         self.version.clone()
     }
 
-    async fn execute(
+    async fn execute_query(
         &mut self,
         statement: &Statement,
         sink: &mut dyn RowSink,

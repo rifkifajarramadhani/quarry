@@ -116,7 +116,7 @@ async fn run_statement(
     events: &mut mpsc::UnboundedReceiver<QueryEvent>,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    let accepted = match engine.execute(session, sql, ExecTarget::Script) {
+    let accepted = match engine.execute_query(session, sql, ExecTarget::Script) {
         Ok(accepted) => accepted,
         Err(err) => return writeln!(out, "error: {err}"),
     };

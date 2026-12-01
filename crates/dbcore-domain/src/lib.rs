@@ -17,7 +17,7 @@ pub use model::{
     Capabilities, ColumnMeta, ExecSummary, IntrospectQuery, Notice, NoticeSeverity, SchemaNode,
     SchemaNodeKind, Statement,
 };
-pub use ports::{CancelHandle, DbConnection, Driver, RowSink};
+pub use ports::{CancelHandle, DatabaseDriver, DbConnection, RowSink};
 pub use secrecy::SecretString;
 pub use value::{CellValue, ResultRow};
 

@@ -23,7 +23,7 @@ async fn connect(h: &Harness) -> SessionId {
 
 fn run(manager: &SessionManager, session: &SessionId, sql: &str) -> dbcore_engine::QueryId {
     manager
-        .execute(session, sql, ExecTarget::Script)
+        .execute_query(session, sql, ExecTarget::Script)
         .expect("query accepted")
         .query_id
 }
@@ -111,7 +111,7 @@ async fn execute_returns_before_the_query_finishes() {
     let query = run(&h.manager, &session, "block");
     h.wait_for(&query, |k| matches!(k, QueryEventKind::Started))
         .await;
-    h.manager.cancel(&query).await.unwrap();
+    h.manager.cancel_query(&query).await.unwrap();
     h.outcome(&query).await;
 }
 
@@ -123,14 +123,14 @@ async fn cancel_stops_a_running_query_and_is_idempotent() {
     h.wait_for(&query, |k| matches!(k, QueryEventKind::Started))
         .await;
 
-    h.manager.cancel(&query).await.unwrap();
-    h.manager.cancel(&query).await.unwrap();
+    h.manager.cancel_query(&query).await.unwrap();
+    h.manager.cancel_query(&query).await.unwrap();
     assert_eq!(error_code(&h.outcome(&query).await), ErrorCode::Cancelled);
 
     // Cancelling a finished or unknown query is a harmless no-op.
-    h.manager.cancel(&query).await.unwrap();
+    h.manager.cancel_query(&query).await.unwrap();
     h.manager
-        .cancel(&dbcore_engine::QueryId::generate())
+        .cancel_query(&dbcore_engine::QueryId::generate())
         .await
         .unwrap();
 
@@ -153,14 +153,14 @@ async fn cancelling_a_queued_query_leaves_the_running_one_alone() {
     .await;
     h.drain_for(&running);
 
-    h.manager.cancel(&queued).await.unwrap();
+    h.manager.cancel_query(&queued).await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(
         h.drain_for(&running).is_empty(),
         "cancelling the queued query must not interrupt the running one"
     );
 
-    h.manager.cancel(&running).await.unwrap();
+    h.manager.cancel_query(&running).await.unwrap();
     assert_eq!(error_code(&h.outcome(&running).await), ErrorCode::Cancelled);
     assert_eq!(error_code(&h.outcome(&queued).await), ErrorCode::Cancelled);
     assert!(
@@ -403,7 +403,8 @@ async fn a_panic_fails_only_its_own_session() {
     );
 
     assert!(matches!(
-        h.manager.execute(&doomed, "rows 1", ExecTarget::Script),
+        h.manager
+            .execute_query(&doomed, "rows 1", ExecTarget::Script),
         Err(EngineError::SessionNotFound(_))
     ));
     assert!(matches!(
@@ -442,7 +443,8 @@ async fn disconnect_cancels_work_and_frees_results() {
     );
     assert!(h.results.fetch_rows(&result_id, 0, 1).is_err());
     assert!(matches!(
-        h.manager.execute(&session, "rows 1", ExecTarget::Script),
+        h.manager
+            .execute_query(&session, "rows 1", ExecTarget::Script),
         Err(EngineError::SessionNotFound(_))
     ));
     h.manager.disconnect(&session).await.unwrap();
@@ -455,7 +457,7 @@ async fn cursor_execution_runs_only_the_statement_under_the_cursor() {
     let sql = "rows 1;\nrows 4;\nrows 2";
     let accepted = h
         .manager
-        .execute(&session, sql, ExecTarget::Cursor { byte_offset: 10 })
+        .execute_query(&session, sql, ExecTarget::Cursor { byte_offset: 10 })
         .unwrap();
     assert_eq!(&sql[accepted.statement.clone()], "rows 4");
     assert!(matches!(
@@ -469,7 +471,8 @@ async fn unknown_drivers_and_sessions_are_typed_errors() {
     let h = support::harness(EngineConfig::default());
     let missing = SessionId::generate();
     assert!(matches!(
-        h.manager.execute(&missing, "rows 1", ExecTarget::Script),
+        h.manager
+            .execute_query(&missing, "rows 1", ExecTarget::Script),
         Err(EngineError::SessionNotFound(_))
     ));
 
@@ -515,7 +518,7 @@ async fn scripts_run_statements_in_order_with_a_result_each() {
     let session = connect(&h).await;
     let accepted = h
         .manager
-        .execute(&session, "rows 2; dml;\nrows 3", ExecTarget::Script)
+        .execute_query(&session, "rows 2; dml;\nrows 3", ExecTarget::Script)
         .unwrap();
     assert_eq!(accepted.statements, [0..6, 8..11, 13..19]);
     assert_eq!(accepted.statement, 0..19);
@@ -582,7 +585,7 @@ async fn cancel_stops_the_script_and_skips_the_rest() {
         matches!(k, QueryEventKind::StatementStarted { statement: 1, .. })
     })
     .await;
-    h.manager.cancel(&query).await.unwrap();
+    h.manager.cancel_query(&query).await.unwrap();
     let QueryEventKind::Failed {
         error, statement, ..
     } = h.outcome(&query).await

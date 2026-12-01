@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use dbcore_domain::{
-    Capabilities, ConnectConfig, Credentials, DbConnection, DbError, Driver, DriverKind,
+    Capabilities, ConnectConfig, Credentials, DatabaseDriver, DbConnection, DbError, DriverKind,
 };
 use rusqlite::{Connection, OpenFlags};
 
@@ -31,7 +31,7 @@ impl SqliteDriver {
 }
 
 #[async_trait]
-impl Driver for SqliteDriver {
+impl DatabaseDriver for SqliteDriver {
     fn kind(&self) -> DriverKind {
         DriverKind::Sqlite
     }

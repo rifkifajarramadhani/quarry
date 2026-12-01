@@ -18,9 +18,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use dbcore_domain::{
-    CancelHandle, Capabilities, CellValue, ColumnMeta, ConnectConfig, Credentials, DbConnection,
-    DbError, Driver, DriverKind, ExecSummary, IntrospectQuery, RowSink, SchemaNode, SqliteConfig,
-    Statement,
+    CancelHandle, Capabilities, CellValue, ColumnMeta, ConnectConfig, Credentials, DatabaseDriver,
+    DbConnection, DbError, DriverKind, ExecSummary, IntrospectQuery, RowSink, SchemaNode,
+    SqliteConfig, Statement,
 };
 use dbcore_engine::{
     DriverRegistry, EngineConfig, QueryEvent, QueryEventKind, QueryEventSink, QueryId, ResultStore,
@@ -35,7 +35,7 @@ pub struct FakeDriver {
 }
 
 #[async_trait]
-impl Driver for FakeDriver {
+impl DatabaseDriver for FakeDriver {
     fn kind(&self) -> DriverKind {
         DriverKind::Sqlite
     }
@@ -80,7 +80,7 @@ impl CancelHandle for FakeCancel {
 }
 
 impl FakeConnection {
-    fn interrupted(&self) -> bool {
+    fn is_interrupted(&self) -> bool {
         self.interrupted.0.swap(false, Ordering::SeqCst)
     }
 }
@@ -96,7 +96,7 @@ impl DbConnection for FakeConnection {
         "Fake 1.0".into()
     }
 
-    async fn execute(
+    async fn execute_query(
         &mut self,
         statement: &Statement,
         sink: &mut dyn RowSink,
@@ -107,7 +107,7 @@ impl DbConnection for FakeConnection {
             ["slow", n, ms] => (n.parse().ok(), ms.parse().ok().map(Duration::from_millis)),
             ["endless"] => (None, None),
             ["block"] => loop {
-                if self.interrupted() {
+                if self.is_interrupted() {
                     return Err(DbError::cancelled());
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -133,7 +133,7 @@ impl DbConnection for FakeConnection {
             } else if produced.is_multiple_of(128) {
                 tokio::task::yield_now().await;
             }
-            if self.interrupted() {
+            if self.is_interrupted() {
                 return Err(DbError::cancelled());
             }
             let value = i64::try_from(produced).expect("row index fits in i64");

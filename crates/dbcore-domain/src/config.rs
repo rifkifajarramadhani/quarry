@@ -100,7 +100,7 @@ impl TlsMode {
 
     /// Whether the server's certificate chain is checked.
     #[must_use]
-    pub const fn verifies_certificate(self) -> bool {
+    pub const fn should_verify_certificate(self) -> bool {
         matches!(self, Self::VerifyCa | Self::VerifyFull)
     }
 }
@@ -189,8 +189,8 @@ mod tests {
     fn tls_defaults_to_full_verification() {
         let tls = TlsConfig::default();
         assert_eq!(tls.mode, TlsMode::VerifyFull);
-        assert!(tls.mode.verifies_certificate());
-        assert!(!TlsMode::Require.verifies_certificate());
+        assert!(tls.mode.should_verify_certificate());
+        assert!(!TlsMode::Require.should_verify_certificate());
         assert_eq!(TlsMode::VerifyCa.as_str(), "verify-ca");
     }
 }

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use dbcore_domain::{
-    CellValue, ColumnMeta, ConnectConfig, Credentials, DbConnection, Driver, ErrorCode,
+    CellValue, ColumnMeta, ConnectConfig, Credentials, DatabaseDriver, DbConnection, ErrorCode,
     IntrospectQuery, ResultRow, RowSink, SchemaNodeKind, SinkError, SqliteConfig, Statement,
 };
 use dbcore_driver_sqlite::SqliteDriver;
@@ -54,7 +54,7 @@ async fn open(dir: &tempfile::TempDir) -> Box<dyn DbConnection> {
 
 async fn run(conn: &mut Box<dyn DbConnection>, sql: &str) -> VecSink {
     let mut sink = VecSink::default();
-    conn.execute(&Statement::new(sql), &mut sink)
+    conn.execute_query(&Statement::new(sql), &mut sink)
         .await
         .unwrap_or_else(|e| panic!("{sql}: {e}"));
     sink
@@ -98,14 +98,14 @@ async fn reports_affected_rows_and_empty_results() {
     let mut conn = open(&dir).await;
     let mut sink = VecSink::default();
     let ddl = conn
-        .execute(&Statement::new("CREATE TABLE t (x)"), &mut sink)
+        .execute_query(&Statement::new("CREATE TABLE t (x)"), &mut sink)
         .await
         .unwrap();
     assert!(!ddl.returns_rows);
     assert_eq!(ddl.rows_affected, Some(0));
 
     let insert = conn
-        .execute(
+        .execute_query(
             &Statement::new("INSERT INTO t VALUES (1), (2), (3)"),
             &mut sink,
         )
@@ -114,7 +114,7 @@ async fn reports_affected_rows_and_empty_results() {
     assert_eq!(insert.rows_affected, Some(3));
 
     let select = conn
-        .execute(&Statement::new("SELECT x FROM t WHERE x > 10"), &mut sink)
+        .execute_query(&Statement::new("SELECT x FROM t WHERE x > 10"), &mut sink)
         .await
         .unwrap();
     assert!(select.returns_rows);
@@ -129,21 +129,21 @@ async fn maps_errors_to_stable_codes() {
     let mut sink = VecSink::default();
 
     let err = conn
-        .execute(&Statement::new("SELEC 1"), &mut sink)
+        .execute_query(&Statement::new("SELEC 1"), &mut sink)
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::SqlError);
     assert_eq!(err.position, Some(1), "{err:?}");
 
     let err = conn
-        .execute(&Statement::new("SELECT * FROM missing_table"), &mut sink)
+        .execute_query(&Statement::new("SELECT * FROM missing_table"), &mut sink)
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::SqlError);
     assert!(err.message.contains("missing_table"), "{err:?}");
 
     let err = conn
-        .execute(&Statement::new("SELECT 1; SELECT 2"), &mut sink)
+        .execute_query(&Statement::new("SELECT 1; SELECT 2"), &mut sink)
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::SqlError);
@@ -188,7 +188,7 @@ async fn read_only_profiles_reject_writes_in_the_engine() {
         .await
         .unwrap();
     let err = ro
-        .execute(
+        .execute_query(
             &Statement::new("INSERT INTO t VALUES (1)"),
             &mut VecSink::default(),
         )
@@ -217,7 +217,7 @@ async fn cancel_interrupts_a_long_running_query() {
     });
 
     let err = conn
-        .execute(&Statement::new(endless), &mut VecSink::default())
+        .execute_query(&Statement::new(endless), &mut VecSink::default())
         .await
         .unwrap_err();
     let cancel = canceller.await.unwrap();
@@ -240,7 +240,7 @@ async fn cancelling_before_sqlite_starts_prevents_a_write() {
     let cancel = conn.cancel_handle();
     cancel.cancel().await.unwrap();
     let error = conn
-        .execute(
+        .execute_query(
             &Statement::new("INSERT INTO t VALUES (1)"),
             &mut VecSink::default(),
         )
@@ -259,7 +259,7 @@ async fn stops_reading_when_the_sink_refuses_rows() {
         ..VecSink::default()
     };
     let err = conn
-        .execute(
+        .execute_query(
             &Statement::new(
                 "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT x FROM c",
             ),

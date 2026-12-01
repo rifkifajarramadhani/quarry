@@ -351,17 +351,17 @@ impl SessionManager {
 
     /// Queues a statement and returns its query ID at once. Progress and the
     /// outcome arrive as [`QueryEvent`]s.
-    pub fn execute(
+    pub fn execute_query(
         &self,
         session_id: &SessionId,
         sql: &str,
         target: ExecTarget,
     ) -> Result<ExecuteAccepted, EngineError> {
-        Ok(self.prepare_execute(session_id, sql, target)?.submit())
+        Ok(self.prepare_query(session_id, sql, target)?.submit())
     }
 
     /// Validates the statement and reserves room in the session queue.
-    pub fn prepare_execute(
+    pub fn prepare_query(
         &self,
         session_id: &SessionId,
         sql: &str,
@@ -415,7 +415,7 @@ impl SessionManager {
 
     /// Cancels a query. Safe to repeat, and a no-op for finished or unknown
     /// queries.
-    pub async fn cancel(&self, query_id: &QueryId) -> Result<(), EngineError> {
+    pub async fn cancel_query(&self, query_id: &QueryId) -> Result<(), EngineError> {
         let Some(query) = lock(&self.shared.queries).get(query_id).cloned() else {
             return Ok(());
         };
@@ -699,7 +699,7 @@ async fn run_statement(
 ) -> StatementOutcome {
     let started = Instant::now();
     let mut sink = StoreSink::new(job, index, session_id, shared, started, cancel);
-    let outcome = conn.execute(statement, &mut sink).await;
+    let outcome = conn.execute_query(statement, &mut sink).await;
     *control.running.lock().await = None;
     // A failed final flush is recorded in the sink and reported below.
     let _ = sink.flush().await;

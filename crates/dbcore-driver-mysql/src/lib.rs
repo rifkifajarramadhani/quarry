@@ -12,9 +12,9 @@ use std::{
 
 use async_trait::async_trait;
 use dbcore_domain::{
-    CancelHandle, Capabilities, ColumnMeta, ConnectConfig, Credentials, DbConnection, DbError,
-    Driver, DriverKind, ErrorCode, ExecSummary, IntrospectQuery, Notice, NoticeSeverity, RowSink,
-    SchemaNode, Statement, TlsMode,
+    CancelHandle, Capabilities, ColumnMeta, ConnectConfig, Credentials, DatabaseDriver,
+    DbConnection, DbError, DriverKind, ErrorCode, ExecSummary, IntrospectQuery, Notice,
+    NoticeSeverity, RowSink, SchemaNode, Statement, TlsMode,
 };
 use mysql_async::{
     ClientIdentity, Conn, DriverError, Error, IoError, Opts, OptsBuilder, SslOpts,
@@ -28,7 +28,7 @@ const DEADLINE: Duration = Duration::from_secs(15);
 pub struct MysqlDriver;
 
 #[async_trait]
-impl Driver for MysqlDriver {
+impl DatabaseDriver for MysqlDriver {
     fn kind(&self) -> DriverKind {
         DriverKind::Mysql
     }
@@ -137,7 +137,7 @@ impl Driver for MysqlDriver {
 struct MysqlConnection {
     conn: Option<Conn>,
     opts: Opts,
-    pending: Option<Arc<MysqlCancel>>,
+    pending: Option<Arc<MysqlCancelHandle>>,
 }
 
 impl fmt::Debug for MysqlConnection {
@@ -154,7 +154,7 @@ enum CancelState {
     Finished,
 }
 
-struct MysqlCancel {
+struct MysqlCancelHandle {
     opts: Opts,
     id: u32,
     state: Mutex<CancelState>,
@@ -162,7 +162,7 @@ struct MysqlCancel {
 }
 
 #[async_trait]
-impl CancelHandle for MysqlCancel {
+impl CancelHandle for MysqlCancelHandle {
     async fn cancel(&self) -> Result<(), DbError> {
         let mut state = self.state.lock().await;
         match *state {
@@ -177,7 +177,7 @@ impl CancelHandle for MysqlCancel {
     }
 }
 
-impl MysqlCancel {
+impl MysqlCancelHandle {
     async fn interrupt(&self, wait_until_running: bool) -> Result<(), DbError> {
         tokio::time::timeout(DEADLINE, async {
             let opts = OptsBuilder::from_opts(self.opts.clone()).db_name(None::<String>);
@@ -212,7 +212,7 @@ impl MysqlCancel {
 #[async_trait]
 impl DbConnection for MysqlConnection {
     fn cancel_handle(&mut self) -> Arc<dyn CancelHandle> {
-        let handle = self.new_handle();
+        let handle = self.new_cancel_handle();
         self.pending = Some(handle.clone());
         handle
     }
@@ -224,12 +224,15 @@ impl DbConnection for MysqlConnection {
         })
     }
 
-    async fn execute(
+    async fn execute_query(
         &mut self,
         statement: &Statement,
         sink: &mut dyn RowSink,
     ) -> Result<ExecSummary, DbError> {
-        let cancel = self.pending.take().unwrap_or_else(|| self.new_handle());
+        let cancel = self
+            .pending
+            .take()
+            .unwrap_or_else(|| self.new_cancel_handle());
         let conn = self.conn.as_mut().ok_or_else(lost_connection)?;
         if *cancel.state.lock().await == CancelState::Cancelled {
             return Err(DbError::cancelled());
@@ -280,8 +283,8 @@ impl DbConnection for MysqlConnection {
 }
 
 impl MysqlConnection {
-    fn new_handle(&self) -> Arc<MysqlCancel> {
-        Arc::new(MysqlCancel {
+    fn new_cancel_handle(&self) -> Arc<MysqlCancelHandle> {
+        Arc::new(MysqlCancelHandle {
             opts: self.opts.clone(),
             id: self.conn.as_ref().map_or(0, Conn::id),
             state: Mutex::new(CancelState::Pending),
@@ -294,7 +297,7 @@ async fn run(
     conn: &mut Conn,
     prepared: &mysql_async::Statement,
     sink: &mut dyn RowSink,
-    cancel: &MysqlCancel,
+    cancel: &MysqlCancelHandle,
 ) -> (Result<ExecSummary, DbError>, bool) {
     let mut result = match conn.exec_iter(prepared, ()).await {
         Ok(result) => result,

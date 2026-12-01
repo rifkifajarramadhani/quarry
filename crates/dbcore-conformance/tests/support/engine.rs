@@ -55,7 +55,7 @@ pub async fn capped_scan(target: &Target, sql: &str) -> CapReport {
     let before = resident_bytes();
     let mut peak = before;
     let accepted = engine
-        .execute(&session, sql, ExecTarget::Script)
+        .execute_query(&session, sql, ExecTarget::Script)
         .expect("execute");
     let outcome = tokio::time::timeout(Duration::from_secs(120), async {
         loop {

@@ -157,7 +157,7 @@ impl<'a> Splitter<'a> {
                 continue;
             }
             self.line_start = false;
-            if self.at_delimiter() {
+            if self.is_at_delimiter() {
                 let _ = self.resolve_pending(None);
                 if self.block == Block::Body {
                     self.pos += self.delimiter.len();
@@ -170,12 +170,12 @@ impl<'a> Splitter<'a> {
                 continue;
             }
             match b {
-                b'-' if self.peek(1) == Some(b'-') && self.dash_comment() => {
+                b'-' if self.peek(1) == Some(b'-') && self.is_dash_comment() => {
                     self.skip_line_comment();
                 }
                 b'#' if self.dialect == Dialect::Mysql => self.skip_line_comment(),
                 b'/' if self.peek(1) == Some(b'*') => self.skip_block_comment(),
-                b'\'' => self.token(|s| s.skip_string(b'\'', s.backslash_strings())),
+                b'\'' => self.token(|s| s.skip_string(b'\'', s.has_backslash_strings())),
                 b'"' => self.token(|s| s.skip_string(b'"', s.dialect == Dialect::Mysql)),
                 b'`' if matches!(self.dialect, Dialect::Mysql | Dialect::Sqlite) => {
                     self.token(|s| s.skip_string(b'`', false));
@@ -221,7 +221,7 @@ impl<'a> Splitter<'a> {
             .map_or(1, char::len_utf8)
     }
 
-    fn at_delimiter(&self) -> bool {
+    fn is_at_delimiter(&self) -> bool {
         match self.dialect {
             // T-SQL batches end only at `GO`.
             Dialect::Mssql => false,
@@ -231,7 +231,7 @@ impl<'a> Splitter<'a> {
     }
 
     /// MySQL treats `--` as a comment only when whitespace follows.
-    fn dash_comment(&self) -> bool {
+    fn is_dash_comment(&self) -> bool {
         self.dialect != Dialect::Mysql
             || self
                 .peek(2)
@@ -239,7 +239,7 @@ impl<'a> Splitter<'a> {
     }
 
     /// Whether `'...'` strings treat backslash as an escape.
-    const fn backslash_strings(&self) -> bool {
+    const fn has_backslash_strings(&self) -> bool {
         matches!(self.dialect, Dialect::Mysql)
     }
 

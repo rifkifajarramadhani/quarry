@@ -19,14 +19,14 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use dbcore_domain::{
-    CellValue, ColumnMeta, ConnectConfig, Credentials, DbConnection, DbError, Driver, ErrorCode,
-    IntrospectQuery, NetworkConfig, Notice, ResultRow, RowSink, SchemaNode, SchemaNodeKind,
-    SecretString, SinkError, Statement, TlsConfig, TlsMode,
+    CellValue, ColumnMeta, ConnectConfig, Credentials, DatabaseDriver, DbConnection, DbError,
+    ErrorCode, IntrospectQuery, NetworkConfig, Notice, ResultRow, RowSink, SchemaNode,
+    SchemaNodeKind, SecretString, SinkError, Statement, TlsConfig, TlsMode,
 };
 
 /// A database the suite runs against.
 pub struct Target {
-    pub driver: Arc<dyn Driver>,
+    pub driver: Arc<dyn DatabaseDriver>,
     pub config: ConnectConfig,
     pub password: Option<String>,
 }
@@ -78,7 +78,7 @@ impl Target {
 /// databases are optional.
 pub fn network_target(
     var: &str,
-    driver: Arc<dyn Driver>,
+    driver: Arc<dyn DatabaseDriver>,
     wrap: fn(NetworkConfig) -> ConnectConfig,
 ) -> Option<Target> {
     let Ok(url) = std::env::var(var) else {
@@ -153,7 +153,7 @@ impl RowSink for CollectSink {
 
 pub async fn run(conn: &mut dyn DbConnection, sql: &str) -> Result<Collected, DbError> {
     let mut sink = CollectSink::default();
-    conn.execute(&Statement::new(sql), &mut sink).await?;
+    conn.execute_query(&Statement::new(sql), &mut sink).await?;
     Ok(sink.out)
 }
 
@@ -251,7 +251,7 @@ pub async fn check_connect_errors(target: &Target) {
 pub async fn check_dml(conn: &mut dyn DbConnection, table: &str) {
     let mut sink = CollectSink::default();
     let summary = conn
-        .execute(
+        .execute_query(
             &Statement::new(format!(
                 "INSERT INTO {table} (id, name) VALUES (1, 'a'), (2, 'b')"
             )),
@@ -262,7 +262,7 @@ pub async fn check_dml(conn: &mut dyn DbConnection, table: &str) {
     assert_eq!(summary.rows_affected, Some(2));
     assert!(!summary.returns_rows);
     let summary = conn
-        .execute(
+        .execute_query(
             &Statement::new(format!("UPDATE {table} SET name = 'c' WHERE id = 2")),
             &mut CollectSink::default(),
         )
@@ -280,7 +280,7 @@ pub async fn check_early_stop(conn: &mut dyn DbConnection, many_rows_sql: &str) 
     };
     let started = Instant::now();
     let err = conn
-        .execute(&Statement::new(many_rows_sql), &mut sink)
+        .execute_query(&Statement::new(many_rows_sql), &mut sink)
         .await
         .expect_err("the sink stopped the read");
     assert_eq!(sink.out.rows.len(), 1000);
