@@ -1,7 +1,7 @@
 //! One PostgreSQL session.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use async_trait::async_trait;
 use dbcore_domain::{
@@ -9,6 +9,7 @@ use dbcore_domain::{
     Notice, NoticeSeverity, Row, RowSink, SchemaNode, SchemaNodeKind, SinkError, Statement,
 };
 use futures::{StreamExt as _, pin_mut};
+use jiff::tz::TimeZone;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_postgres::types::{FromSql, ToSql, Type};
@@ -28,6 +29,7 @@ pub(crate) struct PgConnection {
     tls: RustlsConnect,
     notices: mpsc::Receiver<Notice>,
     credentials: Credentials,
+    time_zone: Arc<RwLock<TimeZone>>,
     dropped_notices: Arc<AtomicUsize>,
     driver_task: JoinHandle<()>,
     version: String,
@@ -50,9 +52,23 @@ impl PgConnection {
         let (tx, notices) = mpsc::channel(NOTICE_BUFFER);
         let dropped_notices = Arc::new(AtomicUsize::new(0));
         let dropped = dropped_notices.clone();
+        let mut zone_name = connection.parameter("TimeZone").map(str::to_owned);
+        let time_zone = Arc::new(RwLock::new(parse_zone(zone_name.as_deref())));
+        let reported_zone = time_zone.clone();
         let notice_credentials = credentials.clone();
         let driver_task = tokio::spawn(async move {
-            let messages = futures::stream::poll_fn(move |cx| connection.poll_message(cx));
+            let messages = futures::stream::poll_fn(move |cx| {
+                let poll = connection.poll_message(cx);
+                // SET TIME ZONE publishes a new parameter on the same connection.
+                let current = connection.parameter("TimeZone");
+                if current != zone_name.as_deref() {
+                    *reported_zone
+                        .write()
+                        .unwrap_or_else(PoisonError::into_inner) = parse_zone(current);
+                    zone_name = current.map(str::to_owned);
+                }
+                poll
+            });
             pin_mut!(messages);
             while let Some(message) = messages.next().await {
                 match message {
@@ -99,6 +115,7 @@ impl PgConnection {
             tls,
             notices,
             credentials,
+            time_zone,
             dropped_notices,
             driver_task,
             version: format!("PostgreSQL {version}"),
@@ -208,12 +225,18 @@ impl PgConnection {
             if stopped.is_some() {
                 continue; // Draining until the server ends the statement.
             }
-            let values: Row = (0..types.len())
-                .map(|i| match row.try_get::<_, Option<Raw<'_>>>(i) {
-                    Ok(raw) => binary_value(&types[i], raw.map(|r| r.0)),
-                    Err(_) => dbcore_domain::Value::Null,
-                })
-                .collect();
+            let values: Row = {
+                let zone = self
+                    .time_zone
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner);
+                (0..types.len())
+                    .map(|i| match row.try_get::<_, Option<Raw<'_>>>(i) {
+                        Ok(raw) => with_zone(binary_value(&types[i], raw.map(|r| r.0)), &zone),
+                        Err(_) => dbcore_domain::Value::Null,
+                    })
+                    .collect()
+            };
             if let Err(err) = sink.row(values).await {
                 stop(cancel, &mut stopped, err).await;
             } else {
@@ -485,6 +508,42 @@ impl DbConnection for PgConnection {
             .await
             .map(drop)
             .map_err(|err| map_error(&err, self.credentials.password()))
+    }
+}
+
+fn parse_zone(name: Option<&str>) -> TimeZone {
+    let Some(name) = name else {
+        return TimeZone::UTC;
+    };
+    TimeZone::get(name)
+        .or_else(|_| TimeZone::posix(name))
+        .or_else(|_| TimeZone::posix(&format!("UTC{name}")))
+        .unwrap_or(TimeZone::UTC)
+}
+
+fn with_zone(value: dbcore_domain::Value, zone: &TimeZone) -> dbcore_domain::Value {
+    use dbcore_domain::{Value, time::UtcOffset};
+    match value {
+        Value::TimestampTz(instant) => {
+            let offset =
+                jiff::Timestamp::new(instant.unix_timestamp(), instant.nanosecond() as i32)
+                    .ok()
+                    .and_then(|instant| {
+                        UtcOffset::from_whole_seconds(zone.to_offset(instant).seconds()).ok()
+                    });
+            Value::TimestampTz(
+                offset
+                    .and_then(|offset| instant.checked_to_offset(offset))
+                    .unwrap_or(instant),
+            )
+        }
+        Value::Array(values) => Value::Array(
+            values
+                .into_iter()
+                .map(|value| with_zone(value, zone))
+                .collect(),
+        ),
+        value => value,
     }
 }
 

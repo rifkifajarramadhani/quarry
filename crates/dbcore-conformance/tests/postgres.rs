@@ -28,6 +28,26 @@ macro_rules! pg_test {
 }
 
 pg_test!(basics, |t| check_basics(&t));
+pg_test!(timestamp_offsets_follow_the_session_zone, |t| async move {
+    let mut conn = t.connect().await;
+    run_ok(conn.as_mut(), "SET TIME ZONE 'America/New_York'").await;
+    let result = run_ok(
+        conn.as_mut(),
+        "SELECT '2024-01-01 12:00:00Z'::timestamptz, '2024-07-01 12:00:00Z'::timestamptz",
+    )
+    .await;
+    let [winter, summer] = result.rows[0].as_slice() else {
+        panic!("expected two timestamps")
+    };
+    let (Value::TimestampTz(winter), Value::TimestampTz(summer)) = (winter, summer) else {
+        panic!("expected timezone-aware timestamps");
+    };
+    assert_eq!(*winter, datetime!(2024-01-01 07:00 -5));
+    assert_eq!(*summer, datetime!(2024-07-01 08:00 -4));
+    assert_eq!(winter.offset().whole_hours(), -5);
+    assert_eq!(summer.offset().whole_hours(), -4);
+});
+
 pg_test!(syntax_errors_keep_sqlstate_and_position, |t| async move {
     check_sql_error(&t, true).await;
     let mut conn = t.connect().await;
