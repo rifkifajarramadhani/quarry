@@ -19,7 +19,7 @@ use dbcore_domain::{
 };
 use dbcore_sql::{Dialect, StatementKind};
 use futures::FutureExt as _;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::Instant;
 
 use crate::error::EngineError;
@@ -145,6 +145,7 @@ struct SessionControl {
     /// never interrupts a different query that started in the meantime.
     running: tokio::sync::Mutex<Option<RunningQuery>>,
     closing: AtomicBool,
+    metadata_closing: Notify,
 }
 
 struct RunningQuery {
@@ -238,6 +239,7 @@ impl SessionManager {
         let control = Arc::new(SessionControl {
             running: tokio::sync::Mutex::new(None),
             closing: AtomicBool::new(false),
+            metadata_closing: Notify::new(),
         });
         let (commands, rx) = mpsc::channel(COMMAND_QUEUE);
         lock(&self.shared.sessions).insert(
@@ -274,7 +276,8 @@ impl SessionManager {
             .get(session_id)
             .cloned()
             .ok_or_else(|| EngineError::SessionNotFound(session_id.to_string()))?;
-        tokio::time::timeout(self.config.connect_timeout, async {
+        let closing = session.control.metadata_closing.notified();
+        let introspection = async {
             let mut metadata = session.metadata.lock().await;
             if session.control.closing.load(Ordering::SeqCst) {
                 return Err(EngineError::SessionNotFound(session_id.to_string()));
@@ -299,8 +302,12 @@ impl SessionManager {
                 metadata.connection = Some(connection);
             }
             result.map_err(EngineError::from)
-        })
-        .await
+        };
+        tokio::select! {
+            biased;
+            _ = closing => return Err(EngineError::SessionNotFound(session_id.to_string())),
+            result = tokio::time::timeout(self.config.connect_timeout, introspection) => result,
+        }
         .map_err(|_| DbError::new(ErrorCode::Timeout, "schema introspection timed out"))?
     }
 
@@ -311,6 +318,7 @@ impl SessionManager {
             return Ok(());
         };
         handle.control.closing.store(true, Ordering::SeqCst);
+        handle.control.metadata_closing.notify_waiters();
         tokio::time::timeout(CLOSE_TIMEOUT, async {
             let cancellation = {
                 let running = handle.control.running.lock().await;

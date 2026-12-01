@@ -3,7 +3,12 @@
 mod decode;
 mod metadata;
 
-use std::{fmt, sync::Arc, time::Duration};
+use std::{
+    fmt,
+    sync::Arc,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use dbcore_domain::{
@@ -129,6 +134,7 @@ struct MysqlCancel {
     opts: Opts,
     id: u32,
     state: Mutex<CancelState>,
+    finished: AtomicBool,
 }
 
 #[async_trait]
@@ -138,18 +144,43 @@ impl CancelHandle for MysqlCancel {
         match *state {
             CancelState::Pending => *state = CancelState::Cancelled,
             CancelState::Running => {
-                tokio::time::timeout(DEADLINE, async {
-                    let mut control = Conn::new(self.opts.clone()).await?;
-                    control.query_drop(format!("KILL QUERY {}", self.id)).await
-                })
-                .await
-                .map_err(|_| DbError::new(ErrorCode::Timeout, "MySQL cancellation timed out"))?
-                .map_err(|error| map_error(error, false))?;
+                self.interrupt(true).await?;
                 *state = CancelState::Cancelled;
             }
             CancelState::Cancelled | CancelState::Finished => {}
         }
         Ok(())
+    }
+}
+
+impl MysqlCancel {
+    async fn interrupt(&self, wait_until_running: bool) -> Result<(), DbError> {
+        tokio::time::timeout(DEADLINE, async {
+            let mut control = Conn::new(self.opts.clone()).await?;
+            if wait_until_running {
+                // A successful KILL on an idle session does nothing. Wait for
+                // the server to start executing, or for execution to finish.
+                while !self.finished.load(Ordering::Acquire) {
+                    let command = control
+                        .exec_first::<String, _, _>(
+                            "SELECT COMMAND FROM information_schema.PROCESSLIST WHERE ID = ?",
+                            (self.id,),
+                        )
+                        .await?;
+                    if command.as_deref() == Some("Execute") {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                if self.finished.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+            }
+            control.query_drop(format!("KILL QUERY {}", self.id)).await
+        })
+        .await
+        .map_err(|_| DbError::new(ErrorCode::Timeout, "MySQL cancellation timed out"))?
+        .map_err(|error| map_error(error, false))
     }
 }
 
@@ -175,6 +206,13 @@ impl DbConnection for MysqlConnection {
     ) -> Result<ExecSummary, DbError> {
         let cancel = self.pending.take().unwrap_or_else(|| self.new_handle());
         let conn = self.conn.as_mut().ok_or_else(lost_connection)?;
+        if *cancel.state.lock().await == CancelState::Cancelled {
+            return Err(DbError::cancelled());
+        }
+        let prepared = conn
+            .prep(&statement.sql)
+            .await
+            .map_err(|error| map_error(error, true))?;
         {
             let mut state = cancel.state.lock().await;
             if *state == CancelState::Cancelled {
@@ -182,7 +220,8 @@ impl DbConnection for MysqlConnection {
             }
             *state = CancelState::Running;
         }
-        let (outcome, reusable) = run(conn, &statement.sql, sink, &cancel).await;
+        let (outcome, reusable) = run(conn, &prepared, sink, &cancel).await;
+        cancel.finished.store(true, Ordering::Release);
         // Wait for a concurrent KILL to finish before the next statement starts.
         *cancel.state.lock().await = CancelState::Finished;
         if !reusable {
@@ -221,17 +260,18 @@ impl MysqlConnection {
             opts: self.opts.clone(),
             id: self.conn.as_ref().map_or(0, Conn::id),
             state: Mutex::new(CancelState::Pending),
+            finished: AtomicBool::new(false),
         })
     }
 }
 
 async fn run(
     conn: &mut Conn,
-    sql: &str,
+    prepared: &mysql_async::Statement,
     sink: &mut dyn RowSink,
     cancel: &MysqlCancel,
 ) -> (Result<ExecSummary, DbError>, bool) {
-    let mut result = match conn.exec_iter(sql, ()).await {
+    let mut result = match conn.exec_iter(prepared, ()).await {
         Ok(result) => result,
         Err(error) => return failure(error),
     };
@@ -265,7 +305,10 @@ async fn run(
             }
         }
         if let Some(error) = stopped {
-            let reusable = if cancel.cancel().await.is_ok() {
+            // Release a concurrent public cancellation which may be
+            // waiting for the server while unread rows are buffered.
+            cancel.finished.store(true, Ordering::Release);
+            let reusable = if cancel.interrupt(false).await.is_ok() {
                 match result.drop_result().await {
                     Ok(()) => true,
                     Err(error) => !error.is_fatal(),
