@@ -71,7 +71,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     connectionsView,
     vscode.window.registerTreeDataProvider("dbclient.connections", connectionsView),
     ...registerConnectionCommands(connections, sessions, connectionsView),
-    vscode.window.registerWebviewViewProvider(RESULTS_VIEW_ID, results),
+    vscode.window.registerWebviewViewProvider(RESULTS_VIEW_ID, results, {
+      webviewOptions: { retainContextWhenHidden: false },
+    }),
     core.onDidLoseState(() => {
       connectionsView.refresh();
       void runner.offerReconnect(liveSessions.invalidateAll());

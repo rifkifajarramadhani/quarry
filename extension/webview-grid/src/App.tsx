@@ -1,76 +1,27 @@
-import { useCallback, useEffect, useReducer, useRef } from "react";
+import { useEffect, useState } from "react";
 import { parseHostToWebview, type QueryViewState } from "../../src/shared/webview-messages";
-import { formatCell, formatCount, formatDuration } from "./format";
-import {
-  initialViewState,
-  isCurrentPage,
-  type Page,
-  type PageTarget,
-  reduceView,
-} from "./results-state";
-import { postToHost } from "./vscode-api";
+import { formatCount, formatDuration } from "./format";
+import { ResultGrid } from "./ResultGrid";
+import { gridState, postToHost, saveGridState } from "./vscode-api";
 
 export function App() {
-  const [state, dispatch] = useReducer(reduceView, initialViewState);
-  const latestRequest = useRef(0);
-  const inFlight = useRef<(PageTarget & { requestId: number }) | null>(null);
-
-  const fetchPage = useCallback((resultId: string, offset: number, limit: number) => {
-    latestRequest.current += 1;
-    const request = { requestId: latestRequest.current, resultId, offset };
-    inFlight.current = request;
-    postToHost({ type: "fetchRows", ...request, limit });
-  }, []);
+  const [query, setQuery] = useState<QueryViewState | null>(null);
+  const [selection, setSelection] = useState(() => {
+    const { queryId, tab } = gridState();
+    return { queryId, tab };
+  });
 
   useEffect(() => {
     const onMessage = (event: MessageEvent<unknown>) => {
       const message = parseHostToWebview(event.data);
-      if (!message) {
-        return;
-      }
-      switch (message.type) {
-        case "query":
-          dispatch({ type: "query", query: message.state });
-          return;
-        case "rows":
-        case "rowsError": {
-          const request = inFlight.current;
-          if (!request || request.requestId !== message.requestId) {
-            return;
-          }
-          inFlight.current = null;
-          if (message.type === "rows") {
-            dispatch({ type: "page", page: message });
-          } else {
-            dispatch({ type: "pageError", target: request, message: message.message });
-          }
-          return;
-        }
+      if (message?.type === "query") {
+        setQuery(message.state);
       }
     };
     window.addEventListener("message", onMessage);
     postToHost({ type: "ready" });
     return () => window.removeEventListener("message", onMessage);
   }, []);
-
-  // Fetch rows as they arrive (until a page is full) and once more when the
-  // query finishes, then whenever the user changes page.
-  const { query, page, offset } = state;
-  const visiblePage = page && isCurrentPage(page, query?.resultId, offset) ? page : null;
-  useEffect(() => {
-    if (!query?.resultId) {
-      return;
-    }
-    const pageFull = visiblePage !== null && visiblePage.rows.length >= query.pageSize;
-    const stale =
-      visiblePage === null ||
-      (query.status === "finished" && !visiblePage.complete) ||
-      (query.status === "running" && !pageFull && query.rowCount > visiblePage.totalKnown);
-    const pending = inFlight.current;
-    if (stale && (!pending || !isCurrentPage(pending, query.resultId, offset))) {
-      fetchPage(query.resultId, offset, query.pageSize);
-    }
-  }, [query, visiblePage, offset, fetchPage]);
 
   if (!query) {
     return (
@@ -80,24 +31,56 @@ export function App() {
     );
   }
 
+  const tabs = query.results ?? [];
+  const selected = selection.queryId === query.queryId ? selection.tab : undefined;
+  const result =
+    selected === "messages"
+      ? undefined
+      : (tabs.find((tab) => tab.resultId === selected) ?? tabs.at(-1));
+  const active = result?.resultId ?? "messages";
+  const choose = (tab: string) => {
+    const next = { queryId: query.queryId, tab };
+    setSelection(next);
+    saveGridState(next);
+    if (tab !== "messages") {
+      postToHost({ type: "selectResult", resultId: tab });
+    }
+  };
+
   return (
     <div className="results">
       <Header
-        query={query}
+        query={
+          result ? { ...query, rowCount: result.rowCount, truncated: result.truncated } : query
+        }
         onCancel={() => postToHost({ type: "cancel", queryId: query.queryId })}
       />
       {query.error && <ErrorBox error={query.error} />}
-      {state.pageError && <div className="notice">Could not load rows: {state.pageError}</div>}
-      {query.resultId && (
-        <>
-          <Pager
-            offset={offset}
-            pageSize={query.pageSize}
-            total={page?.totalKnown ?? query.rowCount}
-            onGoto={(next) => dispatch({ type: "goto", offset: next })}
-          />
-          <Table query={query} page={visiblePage} />
-        </>
+      <nav className="result-tabs" aria-label="Query results">
+        {tabs.map((tab) => (
+          <button
+            key={tab.resultId}
+            type="button"
+            aria-pressed={active === tab.resultId}
+            onClick={() => choose(tab.resultId)}
+          >
+            Result {tab.statementIndex + 1}
+          </button>
+        ))}
+        <button
+          type="button"
+          aria-pressed={active === "messages"}
+          onClick={() => choose("messages")}
+        >
+          Messages
+        </button>
+      </nav>
+      {result ? (
+        <ResultGrid key={result.resultId} result={result} pageSize={query.pageSize} />
+      ) : (
+        <div className="query-messages">
+          {query.messages?.length ? query.messages.join("\n") : "No messages."}
+        </div>
       )}
     </div>
   );
@@ -149,79 +132,6 @@ function ErrorBox({ error }: { error: NonNullable<QueryViewState["error"]> }) {
       {error.position !== null && (
         <span className="position"> (at character {error.position})</span>
       )}
-    </div>
-  );
-}
-
-function Pager(props: {
-  offset: number;
-  pageSize: number;
-  total: number;
-  onGoto: (offset: number) => void;
-}) {
-  const { offset, pageSize, total, onGoto } = props;
-  const last = Math.min(offset + pageSize, total);
-  return (
-    <div className="pager">
-      <button
-        type="button"
-        disabled={offset === 0}
-        onClick={() => onGoto(Math.max(0, offset - pageSize))}
-      >
-        ‹ Prev
-      </button>
-      <span>
-        {total === 0
-          ? "No rows"
-          : `Rows ${formatCount(offset + 1)}–${formatCount(last)} of ${formatCount(total)}`}
-      </span>
-      <button
-        type="button"
-        disabled={offset + pageSize >= total}
-        onClick={() => onGoto(offset + pageSize)}
-      >
-        Next ›
-      </button>
-    </div>
-  );
-}
-
-function Table({ query, page }: { query: QueryViewState; page: Page | null }) {
-  const rows = page?.rows ?? [];
-  const firstRow = page?.offset ?? 0;
-  return (
-    <div className="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th className="rownum">#</th>
-            {query.columns.map((column, i) => (
-              // Column names can repeat, so the index is part of the key.
-              // biome-ignore lint/suspicious/noArrayIndexKey: positional columns have no other identity
-              <th key={`${i}:${column.name}`} title={column.typeName ?? undefined}>
-                {column.name}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row, r) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: rows are positional within a page
-            <tr key={firstRow + r}>
-              <td className="rownum">{firstRow + r + 1}</td>
-              {row.map((cell, c) => {
-                const formatted = formatCell(cell);
-                return (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: cells are positional
-                  <td key={c} className={`cell cell-${formatted.kind}`}>
-                    {formatted.text}
-                  </td>
-                );
-              })}
-            </tr>
-          ))}
-        </tbody>
-      </table>
     </div>
   );
 }

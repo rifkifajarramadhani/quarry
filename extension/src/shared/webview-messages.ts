@@ -5,6 +5,15 @@
 
 import type { Cell, Column, ErrorCode } from "../protocol/generated";
 
+export interface ResultTab {
+  resultId: string;
+  statementIndex: number;
+  columns: Column[];
+  rowCount: number;
+  complete: boolean;
+  truncated: boolean;
+}
+
 export type QueryStatus = "running" | "finished" | "failed" | "lost";
 
 /** Everything the webview needs to render the current query. */
@@ -21,6 +30,8 @@ export interface QueryViewState {
   truncated: boolean;
   error: { code: ErrorCode | "CORE_UNAVAILABLE"; message: string; position: number | null } | null;
   pageSize: number;
+  results?: ResultTab[];
+  messages?: string[];
 }
 
 export type HostToWebview =
@@ -39,7 +50,9 @@ export type HostToWebview =
 export type WebviewToHost =
   | { type: "ready" }
   | { type: "fetchRows"; requestId: number; resultId: string; offset: number; limit: number }
-  | { type: "cancel"; queryId: string };
+  | { type: "cancel"; queryId: string }
+  | { type: "selectResult"; resultId: string }
+  | { type: "inspect"; resultId: string; row: number; column: number };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -75,6 +88,16 @@ export function parseWebviewToHost(raw: unknown): WebviewToHost | undefined {
         return { type: "fetchRows", requestId, resultId, offset, limit };
       }
       return undefined;
+    }
+    case "selectResult":
+      return isId(raw["resultId"])
+        ? { type: "selectResult", resultId: raw["resultId"] }
+        : undefined;
+    case "inspect": {
+      const { resultId, row, column } = raw;
+      return isId(resultId) && isNonNegativeInteger(row) && isNonNegativeInteger(column)
+        ? { type: "inspect", resultId, row, column }
+        : undefined;
     }
     case "cancel": {
       const { queryId } = raw;

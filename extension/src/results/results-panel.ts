@@ -7,6 +7,7 @@ import {
   type ExportFormat,
   type ExportParams,
   type ExportResult,
+  type FetchCellResult,
   type FetchRowsParams,
   type FetchRowsResult,
   MAX_PAGE_LIMIT,
@@ -33,6 +34,7 @@ export const RESULTS_VIEW_ID = "dbclient.results";
 export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposable {
   private view: vscode.WebviewView | undefined;
   private state: QueryViewState | null = null;
+  private selectedResult: string | undefined;
   private viewListeners: vscode.Disposable | undefined;
   private readonly disposables: vscode.Disposable[] = [];
 
@@ -92,6 +94,8 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
     this.disposeCurrentResult();
     this.state = {
       queryId,
+      results: [],
+      messages: [],
       status: "running",
       statement,
       resultId: null,
@@ -136,40 +140,71 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
   private onQueryEvent(event: QueryEventParams): void {
     const state = this.state;
     if (!state || state.queryId !== event.queryId) {
-      // A result for a query nobody shows anymore: free it right away.
-      if (event.kind === "finished" && event.resultId) {
-        this.core.notify(Methods.disposeResult, { resultId: event.resultId });
+      if ((event.kind === "finished" || event.kind === "statementDone") && event.resultId) {
+        this.disposeResult(event.resultId);
       }
       return;
     }
     switch (event.kind) {
-      case "started":
-        break;
       case "columns":
+        state.results?.push({
+          resultId: event.resultId,
+          statementIndex: event.statementIndex ?? 0,
+          columns: event.columns,
+          rowCount: 0,
+          complete: false,
+          truncated: false,
+        });
         state.resultId = event.resultId;
         state.columns = event.columns;
         break;
-      case "progress":
+      case "progress": {
+        const result = state.results?.find((tab) => tab.resultId === event.resultId);
+        if (result) {
+          result.rowCount = event.rowCount;
+        }
         state.rowCount = event.rowCount;
         state.elapsedMs = event.elapsedMs;
         break;
-      case "finished":
+      }
+      case "notice":
+        this.appendMessage(`Statement ${event.statementIndex + 1} · ${event.notice.message}`);
+        break;
+      case "statementDone": {
+        const result = state.results?.find((tab) => tab.resultId === event.resultId);
+        if (result) {
+          result.rowCount = event.rowCount;
+          result.complete = true;
+          result.truncated = event.truncated;
+        }
+        const count =
+          event.rowsAffected === null
+            ? `${event.rowCount.toLocaleString()} rows`
+            : `${event.rowsAffected.toLocaleString()} rows affected`;
+        this.appendMessage(
+          `Statement ${event.statementIndex + 1} · ${event.error?.message ?? count} · ${event.elapsedMs} ms`,
+        );
+        break;
+      }
+      case "finished": {
         state.status = "finished";
         state.resultId = event.resultId;
         state.rowCount = event.rowCount;
         state.rowsAffected = event.rowsAffected;
         state.elapsedMs = event.elapsedMs;
         state.truncated = event.truncated;
+        const result = state.results?.find((tab) => tab.resultId === event.resultId);
+        if (result) {
+          result.rowCount = event.rowCount;
+          result.complete = true;
+          result.truncated = event.truncated;
+        }
         break;
+      }
       case "failed":
         state.status = "failed";
-        state.resultId = null;
         state.elapsedMs = event.elapsedMs;
-        state.error = {
-          code: event.error.code,
-          message: event.error.message,
-          position: event.error.position,
-        };
+        state.error = event.error;
         break;
     }
     this.pushState();
@@ -180,6 +215,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
       this.state = {
         ...this.state,
         status: "lost",
+        results: [],
         resultId: null,
         error: {
           code: "SESSION_LOST",
@@ -205,15 +241,66 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
           await this.cancel(message.queryId);
         }
         return;
+      case "selectResult":
+        if (this.hasResult(message.resultId)) {
+          this.selectedResult = message.resultId;
+        }
+        return;
+      case "inspect":
+        if (this.hasResult(message.resultId)) {
+          await this.inspect(message);
+        }
+        return;
       case "fetchRows":
         await this.fetchRows(view, message);
         return;
     }
   }
 
+  private async inspect({
+    resultId,
+    row,
+    column,
+  }: Extract<WebviewToHost, { type: "inspect" }>): Promise<void> {
+    try {
+      const { cell } = await this.core.request<FetchCellResult>(Methods.fetchCell, {
+        resultId,
+        row,
+        column,
+      });
+      if (!this.hasResult(resultId)) {
+        return;
+      }
+      let content = cell.text ?? "NULL";
+      let language = "plaintext";
+      if (!cell.binary && !cell.truncated && /^[\s]*[{[]/.test(content)) {
+        try {
+          JSON.parse(content);
+          language = "json";
+        } catch {
+          // A string can start with a bracket without being JSON.
+        }
+      }
+      if (cell.truncated) {
+        content += "\n…";
+      }
+      const document = await vscode.workspace.openTextDocument({ content, language });
+      await vscode.window.showTextDocument(document, {
+        preview: true,
+        viewColumn: vscode.ViewColumn.Beside,
+      });
+    } catch (error) {
+      void vscode.window.showErrorMessage(
+        `Could not inspect the cell: ${toCoreError(error).message}`,
+      );
+    }
+  }
+
   async exportResult(): Promise<void> {
     const state = this.state;
-    if (!state?.resultId || state.status !== "finished") {
+    const resultId = this.selectedResult ?? state?.resultId;
+    const tab = state?.results?.find((result) => result.resultId === resultId);
+    if (!resultId || !(tab?.complete ?? state?.status === "finished")) {
       void vscode.window.showInformationMessage(
         "Run a query and wait for its result before exporting.",
       );
@@ -235,7 +322,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
       return;
     }
     const params: ExportParams = {
-      resultId: state.resultId,
+      resultId,
       targetPath: target.fsPath,
       format: selected.format,
     };
@@ -263,7 +350,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
     message: Extract<WebviewToHost, { type: "fetchRows" }>,
   ): Promise<void> {
     // Only serve the result on screen, within the page limit.
-    if (message.resultId !== this.state?.resultId) {
+    if (!this.hasResult(message.resultId)) {
       this.post({
         type: "rowsError",
         requestId: message.requestId,
@@ -279,7 +366,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
     };
     try {
       const page = await this.core.request<FetchRowsResult>(Methods.fetchRows, params);
-      if (this.view !== view || message.resultId !== this.state?.resultId) {
+      if (this.view !== view || !this.hasResult(message.resultId)) {
         return;
       }
       this.post({
@@ -292,7 +379,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
         complete: page.complete,
       });
     } catch (err) {
-      if (this.view === view && message.resultId === this.state?.resultId) {
+      if (this.view === view && this.hasResult(message.resultId)) {
         this.post({
           type: "rowsError",
           requestId: message.requestId,
@@ -302,12 +389,32 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
     }
   }
 
-  private disposeCurrentResult(): void {
-    const resultId = this.state?.resultId;
-    if (resultId) {
-      const params: DisposeResultParams = { resultId };
-      this.core.notify(Methods.disposeResult, params);
+  private appendMessage(message: string): void {
+    const messages = this.state?.messages;
+    if (messages) {
+      messages.push(message);
+      if (messages.length > 1000) {
+        messages.shift();
+      }
     }
+  }
+
+  private hasResult(resultId: string): boolean {
+    return this.state?.results?.some((tab) => tab.resultId === resultId) === true;
+  }
+
+  private disposeCurrentResult(): void {
+    for (const tab of this.state?.results ?? []) {
+      if (tab.complete) {
+        this.disposeResult(tab.resultId);
+      }
+    }
+    this.selectedResult = undefined;
+  }
+
+  private disposeResult(resultId: string): void {
+    const params: DisposeResultParams = { resultId };
+    this.core.notify(Methods.disposeResult, params);
   }
 
   private pushState(): void {

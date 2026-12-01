@@ -105,51 +105,33 @@ button:focus-visible {
   color: var(--vscode-descriptionForeground);
 }
 
-.table-wrap {
+.grid-wrap {
   flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.result-tabs,
+.grid-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+}
+.result-tabs {
+  overflow-x: auto;
+  border-bottom: 1px solid var(--vscode-panel-border);
+}
+.result-tabs button {
+  white-space: nowrap;
+}
+.result-tabs button[aria-pressed="true"] {
+  border-bottom-color: var(--vscode-focusBorder);
+  background: var(--vscode-list-activeSelectionBackground);
+  color: var(--vscode-list-activeSelectionForeground);
+}
+.query-messages {
   overflow: auto;
-}
-
-table {
-  border-collapse: collapse;
+  padding: 8px;
+  white-space: pre-wrap;
   font-family: var(--vscode-editor-font-family);
-  font-size: var(--vscode-editor-font-size);
-}
-
-th,
-td {
-  padding: 2px 8px;
-  border: 1px solid var(--vscode-panel-border);
-  white-space: pre;
-  max-width: 480px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  text-align: left;
-  vertical-align: top;
-}
-
-th {
-  position: sticky;
-  top: 0;
-  font-weight: 600;
-  background: var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-editor-background));
-}
-
-tbody tr:hover {
-  background: var(--vscode-list-hoverBackground);
-}
-
-.rownum {
-  text-align: right;
-  color: var(--vscode-editorLineNumber-foreground);
-}
-
-.cell-number {
-  text-align: right;
-}
-
-.cell-null,
-.cell-binary {
-  color: var(--vscode-disabledForeground, var(--vscode-descriptionForeground));
-  font-style: italic;
 }

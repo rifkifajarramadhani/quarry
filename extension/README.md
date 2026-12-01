@@ -1,8 +1,7 @@
 # Quarry
 
 Quarry is a database client for VS Code. A Rust core (`dbcored`) runs
-SQLite connections and queries in a separate process. Phase 0 supports one
-statement at a time and displays the results in a paged table.
+SQLite, PostgreSQL, and MySQL/MariaDB queries in a separate process.
 
 Use **DB Client: Add Connection…** to save a PostgreSQL, MySQL/MariaDB, or
 SQLite connection. Use the Quarry **Connections** view to browse available
@@ -30,11 +29,12 @@ extension's storage directory on the machine running the extension host.
 2. Run **DB Client: Open SQLite Database…** and pick a database file. The
    current SQL editor is bound to it.
 3. Put the cursor in a statement and press `Ctrl+Enter` (`Cmd+Enter` on
-   macOS). A non-empty selection runs exactly as selected and must hold one
-   statement.
+   macOS). A non-empty selection runs exactly as selected, including scripts.
 
-The **Quarry** panel shows up to 200 rows per page by default, along with
-the row count and duration. It displays `NULL` distinctly from empty text.
+The **Quarry** panel fetches rows as you scroll. Each result set has its own
+tab. The Messages tab shows affected rows, timing, notices, and errors.
+`NULL` appears dimmed. Select a cell and use **Inspect cell** to open its
+value in a separate editor.
 Use **DB Client: Cancel Query** or the panel's **Cancel** button to stop a
 running query.
 
@@ -56,7 +56,7 @@ reconnect. It never re-runs SQL on its own.
 | --------------------------- | ------- | ------------------------------------------------------------------------------------ |
 | `dbclient.core.path`        | `""`    | Absolute path to a development `dbcored` binary. Machine-scoped.                     |
 | `dbclient.core.logLevel`    | `info`  | Core log level (`error` to `trace`), shown in the **DB Client: Core** output channel |
-| `dbclient.results.pageSize` | `200`   | Rows per page, up to 2,000                                                           |
+| `dbclient.results.pageSize` | `200`   | Rows fetched per grid request, up to 2,000                                           |
 
 ## Build the Linux x64 VSIX
 

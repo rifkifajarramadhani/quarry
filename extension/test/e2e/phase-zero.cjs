@@ -47,7 +47,7 @@ async function run() {
     );
     window.setDefaultTimeout(TIMEOUT);
     const grid = window.frameLocator("iframe.webview").frameLocator("iframe#active-frame");
-    const cell = (name) => grid.locator("tbody td.cell").filter({ hasText: name });
+    const cell = (name) => grid.locator('[role="gridcell"]').filter({ hasText: name });
     const runStatement = () => vscode.commands.executeCommand("dbclient.runStatement");
 
     const extension = vscode.extensions.getExtension("quarry-dev.quarry");
@@ -62,20 +62,22 @@ async function run() {
     assert(await vscode.commands.executeCommand("dbclient.openSqlite", database));
     await runStatement();
 
-    await cell("<script>literal</script>").waitFor();
-    await cell("NULL").first().waitFor();
-    await grid.locator("tbody tr").nth(199).waitFor();
-    assert.equal(await grid.locator("tbody tr").count(), 200);
-    await grid.getByRole("button", { name: "Next ›" }).click();
-    await grid.getByText("Rows 201–205 of 205", { exact: true }).waitFor();
-    await cell("205").waitFor();
-    assert.equal(await grid.locator("tbody tr").count(), 5);
+    await grid.getByTestId("data-grid-canvas").waitFor();
+    await cell("<script>literal</script>").waitFor({ state: "attached" });
+    await cell("NULL").first().waitFor({ state: "attached" });
+    await grid.locator(".dvn-scroller").evaluate((node) => {
+      node.scrollTop = node.scrollHeight;
+    });
+    await cell("205").waitFor({ state: "attached" });
 
     await vscode.window.showTextDocument(document);
     editor.selection = new vscode.Selection(1, 0, 1, document.lineAt(1).text.length);
     await runStatement();
-    await grid.getByRole("columnheader", { name: "selected", exact: true }).waitFor();
-    await cell("99").waitFor();
+    await grid
+      .locator('[role="columnheader"]')
+      .filter({ hasText: "selected" })
+      .waitFor({ state: "attached" });
+    await cell("99").waitFor({ state: "attached" });
 
     const counter = await openEditor(
       "UPDATE counter SET executions = executions + 1 RETURNING executions;",
@@ -106,8 +108,11 @@ async function run() {
       }),
     );
     await runStatement();
-    await grid.getByRole("columnheader", { name: "after_crash", exact: true }).waitFor();
-    await cell(/^1$/).waitFor();
+    await grid
+      .locator('[role="columnheader"]')
+      .filter({ hasText: "after_crash" })
+      .waitFor({ state: "attached" });
+    await cell(/^1$/).waitFor({ state: "attached" });
 
     const config = vscode.workspace.getConfiguration("dbclient.core");
     const setBinary = (path) => config.update("path", path, vscode.ConfigurationTarget.Global);
