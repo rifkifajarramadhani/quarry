@@ -156,8 +156,8 @@ Make running whole files and complex scripts trustworthy across Postgres, MySQL,
 
 Build a shared contract test suite first so every driver proves identical reliability guarantees.
 
-- [ ] Create a shared driver conformance test suite using Rust `testcontainers` covering: all `Value` type families (exact `DECIMAL`, `BIGINT > 2^53`, `TIMESTAMPTZ`, `UUID`, `JSON`/`JSONB`, `BYTEA`/`BLOB`, arrays, custom/unknown `Other` types), error code mapping (`AUTH_FAILED`, `NETWORK`, `TLS`, `SQL_ERROR` with `sqlstate` + `position`), TLS modes, metadata introspection, server-side cancel, and 1M-row cap under RSS budget
-  - The opt-in Testcontainers suite starts PostgreSQL, MySQL, and MariaDB locally. Run `cargo test --locked -p dbcore-conformance --test testcontainers -- --ignored`. The CI service jobs run the version-specific cases and observe cancellation through `db/cancel`.
+- [x] Create a shared driver conformance test suite using Rust `testcontainers` covering: all `Value` type families (exact `DECIMAL`, `BIGINT > 2^53`, `TIMESTAMPTZ`, `UUID`, `JSON`/`JSONB`, `BYTEA`/`BLOB`, arrays, custom/unknown `Other` types), error code mapping (`AUTH_FAILED`, `NETWORK`, `TLS`, `SQL_ERROR` with `sqlstate` + `position`), TLS modes, metadata introspection, server-side cancel, and 1M-row cap under RSS budget
+  - The opt-in Testcontainers suite starts PostgreSQL, MySQL, and MariaDB locally. Run `cargo test --locked -p dbcore-conformance --test testcontainers -- --ignored`. The suite generates PostgreSQL TLS and mutual TLS certificates with OpenSSL. It also verifies MySQL’s generated CA and hostname rejection. The CI service jobs run the version-specific cases and observe cancellation through `db/cancel`.
 - [x] Implement `crates/dbcore-driver-postgres` behind Cargo feature `postgres` using `tokio-postgres`, `rustls`, and `rustls-platform-verifier`:
   - [x] Extended protocol (`query_raw`) for typed columns + streaming, with simple-protocol text fallback for statements that cannot be prepared
   - [x] Side-channel cancellation via `tokio_postgres::CancelToken` on a separate socket
@@ -170,7 +170,7 @@ Build a shared contract test suite first so every driver proves identical reliab
   - The live driver test uses a disposable server supplied through `QUARRY_MYSQL_PORT`, `QUARRY_MYSQL_USER`, `QUARRY_MYSQL_PASSWORD`, and `QUARRY_MYSQL_DATABASE`. Run `cargo test --locked -p dbcore-driver-mysql --test server -- --ignored` for each server.
   - MariaDB exposes its JSON alias as text. MySQL's native JSON type maps to JSON values. Editor statements use the binary protocol and are limited to statements the server can prepare.
 - [x] Enforce default 15 s deadlines on `connect` and `introspect` (no default timeout on user queries)
-- [ ] Pass the two Day-1 reliability assertions in CI:
+- [ ] Confirm the two Day-1 reliability assertions on hosted CI. Both passed against the local disposable databases:
   1. Start `SELECT pg_sleep(60)`, call `db/cancel`, assert the query vanishes from `pg_stat_activity` within `2 s` (and equivalent `SELECT SLEEP(60)` check on MySQL)
   2. Run `SELECT generate_series(1, 5000000)` with `maxRows = 1_000_000`, assert process RSS stays under budget and `truncated == true`
 

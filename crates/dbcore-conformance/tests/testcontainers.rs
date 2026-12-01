@@ -6,7 +6,9 @@ use dbcore_conformance::{Target, check_basics, check_connect_errors, check_sql_e
 use dbcore_domain::{ConnectConfig, Driver, IntrospectQuery, NetworkConfig, TlsConfig, TlsMode};
 use dbcore_driver_mysql::MysqlDriver;
 use dbcore_driver_postgres::PostgresDriver;
-use testcontainers::{GenericImage, ImageExt, core::IntoContainerPort, runners::AsyncRunner};
+use testcontainers::{
+    CopyTargetOptions, GenericImage, ImageExt, core::IntoContainerPort, runners::AsyncRunner,
+};
 
 const USER: &str = "quarry";
 const PASSWORD: &str = "disposable";
@@ -57,6 +59,77 @@ async fn verify(
         }),
         password: Some(PASSWORD.into()),
     };
+    wait_for_fixture(&target).await;
+    check_basics(&target).await;
+    check_sql_error(&target, true).await;
+    check_connect_errors(&target).await;
+    let mut conn = target.connect().await;
+    assert!(
+        !conn
+            .introspect(IntrospectQuery::default())
+            .await
+            .expect("root metadata")
+            .is_empty()
+    );
+    if image == "mysql" {
+        let directory = tempfile::tempdir().expect("MySQL CA directory");
+        let ca = directory.path().join("mysql-ca.pem");
+        container
+            .copy_file_from("/var/lib/mysql/ca.pem", ca.clone())
+            .await
+            .expect("copy the fixture's generated CA");
+        mysql_tls_modes(&target, &ca).await;
+    }
+}
+
+async fn mysql_tls_modes(target: &Target, ca: &std::path::Path) {
+    use dbcore_conformance::run_ok;
+    use dbcore_domain::{ErrorCode, Value};
+
+    for mode in [
+        TlsMode::Disable,
+        TlsMode::Prefer,
+        TlsMode::Require,
+        TlsMode::VerifyCa,
+    ] {
+        let config = target.with_network(|config| {
+            config.tls.mode = mode;
+            if mode == TlsMode::VerifyCa {
+                config.tls.ca_file = Some(ca.to_owned());
+            }
+        });
+        let mut conn = target
+            .driver
+            .connect(&config, target.credentials())
+            .await
+            .unwrap_or_else(|error| panic!("{mode:?} connection: {error}"));
+        let status = run_ok(conn.as_mut(), "SHOW SESSION STATUS LIKE 'Ssl_cipher'").await;
+        let [_, Value::Text(cipher)] = status.rows[0].as_slice() else {
+            panic!("expected the connection cipher status");
+        };
+        assert_eq!(cipher.is_empty(), mode == TlsMode::Disable);
+    }
+    let untrusted = target.with_network(|config| config.tls.mode = TlsMode::VerifyCa);
+    let error = target
+        .driver
+        .connect(&untrusted, target.credentials())
+        .await
+        .expect_err("verify-ca should reject an untrusted issuer");
+    assert_eq!(error.code, ErrorCode::Tls);
+    let bad_name = target.with_network(|config| {
+        config.host = "127.0.0.1".into();
+        config.tls.mode = TlsMode::VerifyFull;
+        config.tls.ca_file = Some(ca.to_owned());
+    });
+    let error = target
+        .driver
+        .connect(&bad_name, target.credentials())
+        .await
+        .expect_err("verify-full should reject an IP missing from the fixture certificate");
+    assert_eq!(error.code, ErrorCode::Tls);
+}
+
+async fn wait_for_fixture(target: &Target) {
     // During first startup the entrypoint can start a socket-only instance.
     // Wait for the final instance to accept the fixture user over TCP.
     tokio::time::timeout(Duration::from_secs(60), async {
@@ -74,17 +147,6 @@ async fn verify(
     })
     .await
     .expect("fixture became ready");
-    check_basics(&target).await;
-    check_sql_error(&target, true).await;
-    check_connect_errors(&target).await;
-    let mut conn = target.connect().await;
-    assert!(
-        !conn
-            .introspect(IntrospectQuery::default())
-            .await
-            .expect("root metadata")
-            .is_empty()
-    );
 }
 
 #[tokio::test]
@@ -127,4 +189,215 @@ async fn mariadb() {
         ConnectConfig::Mysql,
     )
     .await;
+}
+
+#[tokio::test]
+#[ignore = "starts a disposable Docker container and generates fixture certificates with OpenSSL"]
+async fn postgres_tls_modes_and_mutual_tls() {
+    use dbcore_conformance::run_ok;
+    use dbcore_domain::{ErrorCode, Value};
+
+    let certs = tempfile::tempdir().expect("certificate directory");
+    make_certificates(certs.path());
+    let init = br#"#!/bin/sh
+set -eu
+cp /tmp/quarry-ca.pem "$PGDATA/quarry-ca.pem"
+cp /tmp/quarry-server.pem "$PGDATA/quarry-server.pem"
+cp /tmp/quarry-server.key "$PGDATA/quarry-server.key"
+chmod 600 "$PGDATA/quarry-server.key"
+psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --no-password \
+  -c 'CREATE ROLE quarry_tls LOGIN'
+cat >>"$PGDATA/postgresql.conf" <<'CONF'
+ssl = on
+ssl_ca_file = 'quarry-ca.pem'
+ssl_cert_file = 'quarry-server.pem'
+ssl_key_file = 'quarry-server.key'
+CONF
+{
+  printf 'hostssl all quarry_tls all cert\nhostnossl all quarry_tls all reject\n'
+  cat "$PGDATA/pg_hba.conf"
+} >"$PGDATA/quarry-pg_hba.conf"
+mv "$PGDATA/quarry-pg_hba.conf" "$PGDATA/pg_hba.conf"
+"#;
+    let container = GenericImage::new("postgres", "17-alpine")
+        .with_exposed_port(5432.tcp())
+        .with_env_var("POSTGRES_USER", USER)
+        .with_env_var("POSTGRES_PASSWORD", PASSWORD)
+        .with_env_var("POSTGRES_DB", DATABASE)
+        .with_copy_to("/tmp/quarry-ca.pem", certs.path().join("ca.pem"))
+        .with_copy_to("/tmp/quarry-server.pem", certs.path().join("server.pem"))
+        .with_copy_to(
+            CopyTargetOptions::new("/tmp/quarry-server.key").with_mode(0o644),
+            certs.path().join("server.key"),
+        )
+        .with_copy_to(
+            "/docker-entrypoint-initdb.d/00-quarry-tls.sh",
+            init.to_vec(),
+        )
+        .start()
+        .await
+        .expect("start TLS fixture");
+    let target = Target {
+        driver: Arc::new(PostgresDriver::new()),
+        config: ConnectConfig::Postgres(NetworkConfig {
+            host: "localhost".into(),
+            port: container
+                .get_host_port_ipv4(5432.tcp())
+                .await
+                .expect("fixture port"),
+            database: Some(DATABASE.into()),
+            user: USER.into(),
+            tls: TlsConfig {
+                mode: TlsMode::Disable,
+                ..TlsConfig::default()
+            },
+        }),
+        password: Some(PASSWORD.into()),
+    };
+    wait_for_fixture(&target).await;
+
+    for mode in [
+        TlsMode::Disable,
+        TlsMode::Prefer,
+        TlsMode::Require,
+        TlsMode::VerifyCa,
+        TlsMode::VerifyFull,
+    ] {
+        let config = target.with_network(|config| {
+            config.tls.mode = mode;
+            if matches!(mode, TlsMode::VerifyCa | TlsMode::VerifyFull) {
+                config.tls.ca_file = Some(certs.path().join("ca.pem"));
+            }
+            if mode == TlsMode::VerifyCa {
+                // The server cert has a DNS SAN for localhost only.
+                config.host = "127.0.0.1".into();
+            }
+        });
+        let mut conn = target
+            .driver
+            .connect(&config, target.credentials())
+            .await
+            .unwrap_or_else(|error| panic!("{mode:?} connection: {error}"));
+        let status = run_ok(
+            conn.as_mut(),
+            "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()",
+        )
+        .await;
+        assert_eq!(status.rows, [vec![Value::Bool(mode != TlsMode::Disable)]]);
+    }
+
+    let bad_name = target.with_network(|config| {
+        config.host = "127.0.0.1".into();
+        config.tls.mode = TlsMode::VerifyFull;
+        config.tls.ca_file = Some(certs.path().join("ca.pem"));
+    });
+    let error = target
+        .driver
+        .connect(&bad_name, target.credentials())
+        .await
+        .expect_err("verify-full should reject an IP missing from the SAN");
+    assert_eq!(error.code, ErrorCode::Tls);
+
+    let no_client_cert = target.with_network(|config| {
+        config.user = "quarry_tls".into();
+        config.tls.mode = TlsMode::VerifyFull;
+        config.tls.ca_file = Some(certs.path().join("ca.pem"));
+    });
+    let error = target
+        .driver
+        .connect(&no_client_cert, target.credentials())
+        .await
+        .expect_err("the server requires a client certificate");
+    assert_eq!(error.code, ErrorCode::AuthFailed);
+    let ConnectConfig::Postgres(mut config) = no_client_cert else {
+        panic!("expected PostgreSQL config");
+    };
+    config.tls.client_cert_file = Some(certs.path().join("client.pem"));
+    config.tls.client_key_file = Some(certs.path().join("client.key"));
+    let mut conn = target
+        .driver
+        .connect(&ConnectConfig::Postgres(config), target.credentials())
+        .await
+        .expect("mutual TLS");
+    let identity = run_ok(conn.as_mut(), "SELECT current_user::text").await;
+    assert_eq!(identity.rows, [vec![Value::Text("quarry_tls".into())]]);
+}
+
+fn make_certificates(directory: &std::path::Path) {
+    let openssl = |args: &[&str]| {
+        let output = std::process::Command::new("openssl")
+            .current_dir(directory)
+            .args(args)
+            .output()
+            .expect("start OpenSSL");
+        assert!(
+            output.status.success(),
+            "OpenSSL fixture generation: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    openssl(&[
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-days",
+        "1",
+        "-subj",
+        "/CN=Quarry Conformance CA",
+        "-addext",
+        "basicConstraints=critical,CA:TRUE",
+        "-keyout",
+        "ca.key",
+        "-out",
+        "ca.pem",
+    ]);
+    for (name, subject, options) in [
+        (
+            "server",
+            "/CN=localhost",
+            "extendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost\n",
+        ),
+        ("client", "/CN=quarry_tls", "extendedKeyUsage=clientAuth\n"),
+    ] {
+        let request = format!("{name}.csr");
+        let key = format!("{name}.key");
+        let cert = format!("{name}.pem");
+        std::fs::write(directory.join("extensions.conf"), options).expect("certificate extensions");
+        openssl(&[
+            "req",
+            "-new",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
+            "-nodes",
+            "-subj",
+            subject,
+            "-keyout",
+            &key,
+            "-out",
+            &request,
+        ]);
+        openssl(&[
+            "x509",
+            "-req",
+            "-in",
+            &request,
+            "-CA",
+            "ca.pem",
+            "-CAkey",
+            "ca.key",
+            "-CAcreateserial",
+            "-days",
+            "1",
+            "-extfile",
+            "extensions.conf",
+            "-out",
+            &cert,
+        ]);
+    }
 }

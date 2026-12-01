@@ -39,6 +39,9 @@ jobs:
         env:
           QUARRY_REQUIRE_DATABASES: "1"
           QUARRY_TEST_POSTGRES_URL: postgres://quarry:disposable@127.0.0.1:${{ job.services.postgres.ports[5432] }}/quarry
+      - name: Exercise Testcontainers and TLS fixtures
+        if: matrix.version == '17'
+        run: cargo test --locked -p dbcore-conformance --test testcontainers -- --ignored
 
   mysql:
     runs-on: ubuntu-24.04

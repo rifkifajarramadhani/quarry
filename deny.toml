@@ -48,13 +48,6 @@ multiple-versions = "deny"
 # These two proc-macro dependencies still require syn 2. Other proc macros
 # otherwise uses syn 3, so the exception applies to this exact locked version.
 skip = [
-    # mysql_common's authentication hashes still use the RustCrypto 0.10 stack.
-    { crate = "sha2@0.10.9", reason = "Required by mysql_common 0.37" },
-    { crate = "digest@0.10.7", reason = "Required by mysql_common's sha1 and sha2" },
-    { crate = "block-buffer@0.10.4", reason = "Required by digest 0.10" },
-    { crate = "crypto-common@0.1.7", reason = "Required by digest 0.10" },
-    { crate = "cpufeatures@0.2.17", reason = "Required by mysql_common's sha1 and sha2" },
-    { crate = "getrandom@0.3.4", reason = "Required by mysql_async 0.37" },
     { crate = "syn@2.0.119", reason = "Required by tracing-attributes 0.1.31 and ts-rs-macros 12.0.1" },
     { crate = "getrandom@0.2.17", reason = "ring 0.17 still uses getrandom 0.2; tokio-postgres's rand uses 0.4" },
     { crate = "windows-sys@0.52.0", reason = "ring 0.17 pins windows-sys 0.52; everything else uses 0.61" },
@@ -68,3 +61,4 @@ highlight = "all"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = ["https://github.com/blackbeam/mysql_async"]
