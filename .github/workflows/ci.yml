@@ -5,6 +5,10 @@ on:
   push:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -126,6 +130,9 @@ jobs:
           python -m zipfile -e quarry-"$VSIX_TARGET"-*.vsix "$scratch"
           binary="$scratch/extension/bin/$executable"
           if [[ "$VSIX_TARGET" != win32-* ]]; then chmod +x "$binary"; fi
+          if [[ "$VSIX_TARGET" == alpine-x64 ]]; then
+            ! readelf -d "$binary" | grep -q "(NEEDED)"
+          fi
           node scripts/smoke-core.mjs "$binary"
       - name: Run SQLite end to end in VS Code
         if: matrix.target == 'linux-x64'

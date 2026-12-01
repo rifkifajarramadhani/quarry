@@ -24,10 +24,22 @@ async function* readFrames(stdout) {
     for (;;) {
       const headerEnd = buffer.indexOf("\r\n\r\n");
       if (headerEnd < 0) break;
-      const match = /^Content-Length: (\d+)$/i.exec(buffer.subarray(0, headerEnd).toString());
-      assert(match, "dbcored wrote an invalid header to stdout");
+      const lines = buffer.subarray(0, headerEnd).toString().split("\r\n");
+      let contentLength;
+      for (const line of lines) {
+        const sep = line.indexOf(":");
+        assert(sep > 0, `dbcored wrote a malformed header to stdout: ${line}`);
+        const name = line.slice(0, sep).trim().toLowerCase();
+        const value = line.slice(sep + 1).trim();
+        if (name === "content-length") {
+          assert(contentLength === undefined, "dbcored wrote duplicate Content-Length headers");
+          assert(/^\d+$/.test(value), `dbcored wrote a non-numeric Content-Length: ${value}`);
+          contentLength = Number(value);
+        }
+      }
+      assert(contentLength !== undefined, "dbcored omitted Content-Length header on stdout");
       const bodyStart = headerEnd + 4;
-      const bodyEnd = bodyStart + Number(match[1]);
+      const bodyEnd = bodyStart + contentLength;
       if (buffer.length < bodyEnd) break;
       yield JSON.parse(buffer.subarray(bodyStart, bodyEnd).toString());
       buffer = buffer.subarray(bodyEnd);

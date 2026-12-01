@@ -84,6 +84,43 @@ async function run() {
       .waitFor({ state: "attached" });
     await cell("99").waitFor({ state: "attached" });
 
+    // Phase 1: Run File with multiple statements creates one tab per result set.
+    await vscode.window.showTextDocument(document);
+    await vscode.commands.executeCommand("dbclient.runFile");
+    await grid.getByRole("tab", { name: "Result 1" }).waitFor();
+    await grid.getByRole("tab", { name: "Result 2" }).waitFor();
+    await grid.getByRole("tab", { name: "Result 2" }).click();
+    await cell("99").waitFor({ state: "attached" });
+
+    // Phase 1: Cancel stops a long-running SQLite query cleanly.
+    const slow = await openEditor(
+      "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 100000000) SELECT sum(x) FROM c;",
+    );
+    assert(await vscode.commands.executeCommand("dbclient.openSqlite", database));
+    await vscode.window.showTextDocument(slow.document);
+    await runStatement();
+    await grid.getByRole("button", { name: "Cancel", exact: true }).waitFor();
+    await vscode.commands.executeCommand("dbclient.cancelQuery");
+    await grid.getByRole("alert").filter({ hasText: "CANCELLED" }).waitFor();
+
+    // Phase 1: Query history was persisted to globalStorageUri.
+    const historyPath = join(
+      root,
+      "user-data",
+      "User",
+      "globalStorage",
+      "quarry-dev.quarry",
+      "history.jsonl",
+    );
+    await waitFor(async () => {
+      try {
+        const text = await readFile(historyPath, "utf8");
+        return text.includes("SELECT 99 AS selected");
+      } catch {
+        return false;
+      }
+    }, "query history persistence");
+
     const counter = await openEditor(
       "UPDATE counter SET executions = executions + 1 RETURNING executions;",
     );

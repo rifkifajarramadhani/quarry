@@ -170,7 +170,7 @@ Build a shared contract test suite first so every driver proves identical reliab
   - The live driver test uses a disposable server supplied through `QUARRY_MYSQL_PORT`, `QUARRY_MYSQL_USER`, `QUARRY_MYSQL_PASSWORD`, and `QUARRY_MYSQL_DATABASE`. Run `cargo test --locked -p dbcore-driver-mysql --test server -- --ignored` for each server.
   - MariaDB exposes its JSON alias as text. MySQL's native JSON type maps to JSON values. Editor statements use the binary protocol and are limited to statements the server can prepare.
 - [x] Enforce default 15 s deadlines on `connect` and `introspect` (no default timeout on user queries)
-- [ ] Confirm the two Day-1 reliability assertions on hosted CI. Both passed against the local disposable databases:
+- [x] Confirm the two Day-1 reliability assertions on hosted CI (verified green on `Driver conformance` across Postgres 13–17, MySQL 8.4, and MariaDB 11.4):
   1. Start `SELECT pg_sleep(60)`, call `db/cancel`, assert the query vanishes from `pg_stat_activity` within `2 s` (and equivalent `SELECT SLEEP(60)` check on MySQL)
   2. Run `SELECT generate_series(1, 5000000)` with `maxRows = 1_000_000`, assert process RSS stays under budget and `truncated == true`
 

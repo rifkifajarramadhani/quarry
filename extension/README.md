@@ -16,13 +16,14 @@ saved profile. The connection wizard accepts optional CA, client certificate,
 and private key paths on the extension host.
 
 The Results toolbar can export the current finished result as CSV, JSON, or
-SQLite INSERT statements. JSON includes column names and positional rows.
+SQL INSERT statements. JSON includes column names and positional rows.
 For SQL export, create a table named `result` with matching columns before
 importing the script. Exports include only the rows stored by Quarry.
 
-**DB Client: Open Query History…** searches the last 1,000 executions by
-statement or connection. Quarry stores SQL and execution metadata in the
-extension's storage directory on the machine running the extension host.
+**DB Client: Open Query History…** searches recent executions (up to 500 per
+connection, 2,000 total) by statement or connection. Quarry stores SQL and
+execution metadata in the extension's storage directory on the machine running
+the extension host. Use **DB Client: Clear Query History** to remove saved history.
 
 ## Use it
 
@@ -45,20 +46,32 @@ reconnect. It never re-runs SQL on its own.
 
 ## Commands
 
-| Command                              | What it does                                               |
-| ------------------------------------ | ---------------------------------------------------------- |
-| DB Client: Open SQLite Database…     | Opens a SQLite file and binds the current SQL editor to it |
-| DB Client: Run Statement / Selection | Runs the selection, or the statement under the cursor      |
-| DB Client: Cancel Query              | Cancels the running query                                  |
-| DB Client: Restart Core              | Restarts the core process; sessions must reconnect         |
+| Command                                  | What it does                                               |
+| ---------------------------------------- | ---------------------------------------------------------- |
+| DB Client: Add Connection…               | Adds a PostgreSQL, MySQL/MariaDB, or SQLite connection     |
+| DB Client: Edit Connection…              | Edits a saved connection profile                           |
+| DB Client: Delete Connection…            | Deletes a saved connection and removes its stored password |
+| DB Client: Test Connection…              | Tests a saved connection without opening a query editor    |
+| DB Client: Disconnect                    | Closes the active session for a saved connection           |
+| DB Client: Open SQLite Database…         | Opens a SQLite file and binds the current SQL editor to it |
+| DB Client: Select Connection for Editor… | Binds or switches the connection for the active SQL editor |
+| DB Client: Run Statement / Selection     | Runs the selection, or the statement under the cursor      |
+| DB Client: Run File                      | Runs every statement in the active SQL editor              |
+| DB Client: Cancel Query                  | Cancels the running query                                  |
+| DB Client: Export Result…                | Exports the active finished result to CSV, JSON, or SQL    |
+| DB Client: Open Query History…           | Searches recent queries and opens the selection in a tab   |
+| DB Client: Clear Query History           | Clears saved query history                                 |
+| DB Client: Restart Core                  | Restarts the core process; sessions must reconnect         |
 
 ## Settings
 
-| Setting                     | Default | Description                                                                          |
-| --------------------------- | ------- | ------------------------------------------------------------------------------------ |
-| `dbclient.core.path`        | `""`    | Absolute path to a development `dbcored` binary. Machine-scoped.                     |
-| `dbclient.core.logLevel`    | `info`  | Core log level (`error` to `trace`), shown in the **DB Client: Core** output channel |
-| `dbclient.results.pageSize` | `200`   | Rows fetched per grid request, up to 2,000                                           |
+| Setting                        | Default   | Description                                                                          |
+| ------------------------------ | --------- | ------------------------------------------------------------------------------------ |
+| `dbclient.core.path`           | `""`      | Absolute path to a development `dbcored` binary. Machine-scoped.                     |
+| `dbclient.core.logLevel`       | `info`    | Core log level (`error` to `trace`), shown in the **DB Client: Core** output channel |
+| `dbclient.results.pageSize`    | `200`     | Rows fetched per grid request (`25` to `2,000`)                                      |
+| `dbclient.results.maxRows`     | `1000000` | Maximum rows stored per result before truncation. Machine-scoped.                    |
+| `dbclient.results.maxMemoryMB` | `256`     | Core memory budget (MiB) before spilling chunks to disk. Machine-scoped.             |
 
 ## Build the Linux x64 VSIX
 
