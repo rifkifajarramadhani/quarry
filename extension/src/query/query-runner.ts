@@ -10,6 +10,7 @@ import { toCoreError } from "../core/core-error";
 import { type ExecuteResult, Methods } from "../protocol/generated";
 import type { ResultsPanel } from "../results/results-panel";
 import { buildExecuteParams, statementPreview } from "./execute-params";
+import type { HistoryEntry, HistoryStore } from "./history-store";
 
 export interface OpenSqliteArgs {
   path: string;
@@ -22,13 +23,60 @@ const SQLITE_FILTERS = {
 };
 
 /** Commands that connect editors to SQLite files and run statements. */
-export class QueryRunner {
+export class QueryRunner implements vscode.Disposable {
+  private readonly recording = new Map<string, Omit<HistoryEntry, "elapsedMs" | "rowCount">>();
+  private readonly subscriptions: vscode.Disposable;
   constructor(
     private readonly core: CoreClient,
     private readonly sessions: Sessions,
     private readonly results: ResultsPanel,
     private readonly output: vscode.LogOutputChannel,
-  ) {}
+    private readonly history: HistoryStore,
+  ) {
+    this.subscriptions = vscode.Disposable.from(
+      core.onQueryEvent((event) => {
+        const { queryId } = event;
+        if (event.kind !== "finished" && event.kind !== "failed") {
+          return;
+        }
+        const entry = this.recording.get(queryId);
+        this.recording.delete(queryId);
+        if (entry) {
+          void history
+            .append({
+              ...entry,
+              elapsedMs: event.elapsedMs,
+              rowCount: event.kind === "finished" ? event.rowCount : 0,
+            })
+            .catch(() => output.warn("Could not write query history."));
+        }
+      }),
+      core.onDidLoseState(() => this.recording.clear()),
+    );
+  }
+
+  dispose(): void {
+    this.subscriptions.dispose();
+  }
+
+  async openHistory(): Promise<void> {
+    try {
+      const entry = await this.history.choose();
+      if (!entry) {
+        return;
+      }
+      const document = await vscode.workspace.openTextDocument({
+        language: "sql",
+        content: entry.sql,
+      });
+      if (this.sessions.profile(entry.profileId)) {
+        await this.sessions.bind(document.uri, entry.profileId);
+      }
+      await vscode.window.showTextDocument(document);
+    } catch {
+      void vscode.window.showErrorMessage("Could not open query history.");
+    }
+  }
 
   /**
    * `DB Client: Open SQLite Database…`. Accepts `{ path, createIfMissing }`
@@ -103,11 +151,20 @@ export class QueryRunner {
     }
 
     const params = buildExecuteParams(sessionId, editorState);
+    const timestamp = new Date().toISOString();
     try {
       const accepted = await this.core.request<ExecuteResult>(Methods.execute, params);
-      const statement = statementPreview(
-        params.sql.slice(accepted.statementRange.start, accepted.statementRange.end),
-      );
+      const executedSql =
+        params.cursorOffset === undefined
+          ? params.sql
+          : params.sql.slice(accepted.statementRange.start, accepted.statementRange.end);
+      const statement = statementPreview(executedSql);
+      this.recording.set(accepted.queryId, {
+        timestamp,
+        profileId: profile.id,
+        profileLabel: profile.label,
+        sql: executedSql,
+      });
       this.results.beginQuery(accepted.queryId, statement);
       if (document.version === version) {
         this.highlight(editor, params.cursorOffset === undefined, accepted);

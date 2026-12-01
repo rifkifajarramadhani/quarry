@@ -5,6 +5,7 @@ import { ConnectionsView } from "./connections/connections-view";
 import { Sessions } from "./connections/sessions";
 import { CoreClient } from "./core/core-client";
 import { MAX_PAGE_LIMIT } from "./protocol/generated";
+import { HistoryStore } from "./query/history-store";
 import { type OpenSqliteArgs, QueryRunner } from "./query/query-runner";
 import { RESULTS_VIEW_ID, ResultsPanel } from "./results/results-panel";
 
@@ -59,12 +60,14 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   sessions = new Sessions(context.workspaceState, core, connections);
   const connectionsView = new ConnectionsView(sessions, core);
   const results = new ResultsPanel(context.extensionUri, core, pageSize);
-  const runner = new QueryRunner(core, sessions, results, output);
+  const history = new HistoryStore(context.globalStorageUri.fsPath);
+  const runner = new QueryRunner(core, sessions, results, output, history);
   const liveSessions = sessions;
 
   context.subscriptions.push(
     output,
     results,
+    runner,
     connectionsView,
     vscode.window.registerTreeDataProvider("dbclient.connections", connectionsView),
     ...registerConnectionCommands(connections, sessions, connectionsView),
@@ -79,6 +82,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       return profile;
     }),
     vscode.commands.registerCommand("dbclient.runStatement", () => runner.runStatement()),
+    vscode.commands.registerCommand("dbclient.openHistory", () => runner.openHistory()),
     vscode.commands.registerCommand("dbclient.exportResult", () => results.exportResult()),
     vscode.commands.registerCommand("dbclient.cancelQuery", () => runner.cancelQuery()),
     vscode.commands.registerCommand("dbclient.restartCore", async () => {

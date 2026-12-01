@@ -20,6 +20,10 @@ SQLite INSERT statements. JSON includes column names and positional rows.
 For SQL export, create a table named `result` with matching columns before
 importing the script. Exports include only the rows stored by Quarry.
 
+**DB Client: Open Query History…** searches the last 1,000 executions by
+statement or connection. Quarry stores SQL and execution metadata in the
+extension's storage directory on the machine running the extension host.
+
 ## Use it
 
 1. Open a `.sql` file (or a new editor with the SQL language).

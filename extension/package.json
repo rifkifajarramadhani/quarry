@@ -72,6 +72,11 @@
         "title": "Export Result…",
         "category": "DB Client",
         "icon": "$(save)"
+      },
+      {
+        "command": "dbclient.openHistory",
+        "title": "Open Query History…",
+        "category": "DB Client"
       }
     ],
     "keybindings": [
