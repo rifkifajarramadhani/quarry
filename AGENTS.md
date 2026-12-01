@@ -1,8 +1,10 @@
 # Quarry engineering guidelines
 
 Read the [project blueprint](docs/rust-vscode-db-client-blueprint.md) before changing
-architecture, database behavior, protocol, UI, or packaging. Use its roadmap
-to resolve phase scope. Read any directory-specific guidance that applies.
+architecture, database behavior, protocol, UI, or packaging. Follow the
+[Rust naming conventions](docs/rust-db-client-naming-conventions.md) for Rust
+symbols, module layout, and domain naming. Use the blueprint roadmap to resolve
+phase scope, and read any directory-specific guidance that applies.
 
 ## Build order and ownership
 
@@ -52,8 +54,22 @@ to resolve phase scope. Read any directory-specific guidance that applies.
 ## Formatting, linting, and type checks
 
 - Rust uses `rustfmt` and Clippy. Run `cargo fmt --all` to format and use the
-  pinned project toolchain. Use snake_case for functions and modules and
-  UpperCamelCase for types. Propagate recoverable failures with typed errors.
+  pinned project toolchain. Follow the
+  [Rust naming conventions](docs/rust-db-client-naming-conventions.md): use
+  `snake_case` for files, modules, functions, and variables; `UpperCamelCase`
+  for types and traits (acronyms as one word, e.g., `TlsMode`, `SqlError`,
+  `SqliteDriver`); semantic method prefixes (`as_`/`to_`/`into_`, direct
+  getters without `get_`, fallible constructors with `try_new` or `create_*`,
+  boolean predicates with `is_`/`has_`/`can_`/`should_`); modern Rust 2018+
+  module layout (`foo.rs` + `foo/` instead of `mod.rs` in crate `src/`); and
+  non-colliding domain names (`CellValue`, `ResultRow`, `DatabaseDriver`,
+  `DbConnection`, `execute_query`, `cancel_query`). Workspace Clippy enforces
+  `wrong_self_convention` and `module_name_repetitions`. Propagate recoverable
+  failures with typed errors.
+- Keep Quarry's concrete monorepo and crate layout defined in
+  `Build order and ownership` and the [project blueprint](docs/rust-vscode-db-client-blueprint.md)
+  (treat the generic directory sketch in section 4 of the naming guide as
+  conceptual only).
 - TypeScript, TSX, and JSON use the checked-in Biome configuration for formatting
   and lint. Keep TypeScript strict and run `tsc --noEmit` against the extension
   and the webview projects. Use kebab-case for ordinary source filenames,

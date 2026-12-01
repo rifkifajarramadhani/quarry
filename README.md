@@ -16,7 +16,7 @@ Quarry addresses these constraints by moving all database work into a standalone
 - **Predictable memory at scale:** results drain into a chunked Rust `ResultStore` (1,024 rows/chunk) that holds chunks in memory up to a configurable budget (`256 MB` default), spills overflow chunks to temporary files with an O(1) seek index, applies async backpressure to the driver, and enforces a hard row cap (`1,000,000` rows default).
 - **Real concurrency and true cancellation:** each database session runs as a single-owner Tokio actor behind an `mpsc` channel, with a separate metadata connection for schema exploration so browsing never blocks behind a long-running query. Cancellation uses each engine's native side channel (`tokio_postgres::CancelToken`, MySQL `KILL QUERY <id>`, SQLite `InterruptHandle`) via an explicit `CancelHandle`.
 - **Crash isolation and remote support:** running `dbcored` out-of-process isolates failures from VS Code, avoids opening local TCP ports (no port conflicts or local HTTP attack surface), and runs on the workspace side (`extensionKind: ["workspace"]`) for Remote-SSH, WSL, Dev Containers, and Codespaces while keeping credentials on the UI side in VS Code `SecretStorage`.
-- **Full database type fidelity:** native Rust drivers (`tokio-postgres`, `mysql_async`, `rusqlite`) sit behind a Clean Architecture domain port (`dbcore-domain`) instead of a lowest-common-denominator wrapper, preserving exact decimals, integers outside JavaScript's safe integer range (`> 2^53`), server notices, and unknown/extension types (`Value::Other`).
+- **Full database type fidelity:** native Rust drivers (`tokio-postgres`, `mysql_async`, `rusqlite`) sit behind a Clean Architecture domain port (`dbcore-domain`) instead of a lowest-common-denominator wrapper, preserving exact decimals, integers outside JavaScript's safe integer range (`> 2^53`), server notices, and unknown/extension types (`CellValue::Other`).
 - **Reusable core:** `dbcore-domain` and `dbcore-engine` have no VS Code or LSP dependencies, keeping the core reusable for a standalone CLI, desktop app, or other IDE integrations.
 
 ### Key architectural trade-offs
@@ -82,7 +82,7 @@ flowchart TB
 quarry/
 ├─ Cargo.toml                     # Rust workspace, strict lints, release profile
 ├─ crates/
-│  ├─ dbcore-domain/              # Entities, Value model, typed DbError, async ports (no I/O or Tokio)
+│  ├─ dbcore-domain/              # Entities, CellValue model, typed DbError, async ports (no I/O or Tokio)
 │  ├─ dbcore-engine/              # DriverRegistry, SessionManager actors, QueryExecutor, ResultStore + spill
 │  ├─ dbcore-sql/                 # Dialect-aware lexer splitter, classifier, proptest + cargo-fuzz target
 │  ├─ dbcore-protocol/            # Wire DTOs, golden JSON fixtures, ts-rs TypeScript generator (gen-ts)
@@ -98,6 +98,7 @@ quarry/
 │  └─ test/                       # Unit tests and @vscode/test-electron E2E smoke test
 ├─ docs/
 │  ├─ rust-vscode-db-client-blueprint.md
+│  ├─ rust-db-client-naming-conventions.md
 │  └─ development-plan.md
 ├─ AGENTS.md                      # Engineering, verification, and checkpoint guidelines
 └─ CLAUDE.md                      # Agent-specific workflow notes
@@ -207,6 +208,7 @@ pnpm --include-workspace-root --workspace-concurrency=1 -r build
 ## Documentation
 
 - [Architecture blueprint](docs/rust-vscode-db-client-blueprint.md) — system design, trade-offs, protocol, security model, and roadmap
+- [Rust naming conventions](docs/rust-db-client-naming-conventions.md) — Rust casing, semantic method prefixes, module layout, and domain naming rules enforced alongside Clippy
 - [Phased development plan](docs/development-plan.md) — milestone breakdown, invariants, and phase exit gates
 - [Extension user guide](extension/README.md) — VS Code usage, commands, settings, and VSIX smoke testing
 - [Engineering guidelines](AGENTS.md) — build ownership, runtime contracts, formatting/lint rules, verification gates, and checkpoint workflow
