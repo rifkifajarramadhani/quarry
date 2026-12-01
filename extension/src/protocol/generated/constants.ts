@@ -12,6 +12,7 @@ export const Methods = {
   queryEvent: "db/queryEvent",
   fetchRows: "db/fetchRows",
   fetchCell: "db/fetchCell",
+  export: "db/export",
   cancel: "db/cancel",
   disposeResult: "db/disposeResult",
   ping: "db/ping",

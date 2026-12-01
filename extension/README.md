@@ -15,6 +15,11 @@ for loopback. The tree shows the configured TLS policy. Passwords are stored
 in VS Code SecretStorage. Use **DB Client: Test Connection…** to check a
 saved profile.
 
+The Results toolbar can export the current finished result as CSV, JSON, or
+SQLite INSERT statements. JSON includes column names and positional rows.
+For SQL export, create a table named `result` with matching columns before
+importing the script. Exports include only the rows stored by Quarry.
+
 ## Use it
 
 1. Open a `.sql` file (or a new editor with the SQL language).

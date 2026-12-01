@@ -191,7 +191,7 @@ Replace the Phase 0 minimal table with a production grid capable of smooth 1M-ro
 - [ ] Implement bounded webview LRU page cache (~20 pages), `vscode.setState` persistence (scroll position, column widths, active tab) with `retainContextWhenHidden: false`, and page refetch on reveal
 - [ ] Implement full type rendering rules: right-aligned numbers & exact decimals/bigints, ISO-8601 timestamps preserving server tz, dimmed `NULL` distinct from `""`, `<binary ...>` previews, truncated long cells (`> 64 KB`), and click-to-open detail/JSON inspector via `db/fetchCell`
 - [ ] Support multiple result-set tabs per execution plus a Messages tab (notices, affected counts, errors, timings) and truncated banner (`Showing first 1,000,000 rows`)
-- [ ] Implement Rust-side `db/export` (`csv`, `json`, `sql`) streaming directly from `ResultStore` to `targetPath` so rows never cross into JS, wired to a Save dialog in the results panel toolbar
+- [x] Implement Rust-side `db/export` (`csv`, `json`, `sql`) streaming directly from `ResultStore` to `targetPath` so rows never cross into JS, wired to a Save dialog in the results panel toolbar
 - [ ] Implement `HistoryStore` under `globalStorageUri` (SQLite or JSONL), recording timestamp, profile, duration, row count, and SQL per connection with QuickPick search and re-open in editor
 - [ ] Add Playwright test suite against a static grid harness with mocked pages covering 1M-row scroll, copy, column resize, large cells, and light/dark/high-contrast theme switching
 

@@ -543,6 +543,33 @@ fn cuts_large_cells_in_pages_and_serves_them_whole() {
     assert_eq!(big["preview"].as_str().map(str::len), Some(64 * 1024));
     assert_eq!(page["rows"][0][2], json!({"len": 2, "previewHex": "00ff"}));
 
+    let json_file = dir.path().join("rows.json");
+    let outcome = core.result(
+        "db/export",
+        json!({"resultId": result_id, "format": "json", "targetPath": json_file}),
+    );
+    assert_eq!(outcome["rowsWritten"], 1);
+    let saved: Value = serde_json::from_slice(&std::fs::read(json_file).expect("export file"))
+        .expect("export JSON");
+    assert_eq!(saved["columns"], json!(["id", "big", "blob"]));
+    assert_eq!(saved["rows"][0][1].as_str().map(str::len), Some(100_000));
+    assert_eq!(saved["rows"][0][2], "00ff");
+
+    for (format, prefix, suffix) in [
+        ("csv", "id,big,blob\r\n1,", ",00ff\r\n"),
+        ("sql", "-- SQLite SQL.", ", X'00ff');\nCOMMIT;\n"),
+    ] {
+        let file = dir.path().join(format!("rows.{format}"));
+        let outcome = core.result(
+            "db/export",
+            json!({"resultId": result_id, "format": format, "targetPath": file}),
+        );
+        assert_eq!(outcome["rowsWritten"], 1);
+        let saved = std::fs::read_to_string(file).expect("export file");
+        assert!(saved.starts_with(prefix));
+        assert!(saved.ends_with(suffix));
+    }
+
     let cell = core.result(
         "db/fetchCell",
         json!({"resultId": result_id, "row": 0, "column": 1}),

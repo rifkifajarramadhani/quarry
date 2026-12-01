@@ -38,6 +38,7 @@ pub mod methods {
     pub const QUERY_EVENT: &str = "db/queryEvent";
     pub const FETCH_ROWS: &str = "db/fetchRows";
     pub const FETCH_CELL: &str = "db/fetchCell";
+    pub const EXPORT: &str = "db/export";
     pub const CANCEL: &str = "db/cancel";
     pub const DISPOSE_RESULT: &str = "db/disposeResult";
     pub const PING: &str = "db/ping";

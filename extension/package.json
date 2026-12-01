@@ -66,6 +66,12 @@
         "command": "dbclient.refreshConnections",
         "title": "Refresh Connections",
         "category": "DB Client"
+      },
+      {
+        "command": "dbclient.exportResult",
+        "title": "Export Result…",
+        "category": "DB Client",
+        "icon": "$(save)"
       }
     ],
     "keybindings": [
@@ -81,6 +87,13 @@
         {
           "command": "dbclient.runStatement",
           "when": "editorLangId == sql"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "dbclient.exportResult",
+          "when": "view == dbclient.results",
+          "group": "navigation"
         }
       ]
     },

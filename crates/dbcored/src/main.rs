@@ -5,6 +5,7 @@
 //! `dbcored repl` drives the engine by hand for debugging.
 
 mod convert;
+mod export;
 mod framing;
 mod repl;
 mod rpc;

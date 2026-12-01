@@ -4,6 +4,9 @@ import { toCoreError } from "../core/core-error";
 import {
   type CancelParams,
   type DisposeResultParams,
+  type ExportFormat,
+  type ExportParams,
+  type ExportResult,
   type FetchRowsParams,
   type FetchRowsResult,
   MAX_PAGE_LIMIT,
@@ -205,6 +208,44 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
       case "fetchRows":
         await this.fetchRows(view, message);
         return;
+    }
+  }
+
+  async exportResult(): Promise<void> {
+    const state = this.state;
+    if (!state?.resultId || state.status !== "finished") {
+      void vscode.window.showInformationMessage(
+        "Run a query and wait for its result before exporting.",
+      );
+      return;
+    }
+    const formats: { label: string; format: ExportFormat }[] = [
+      { label: "CSV", format: "csv" },
+      { label: "JSON", format: "json" },
+      { label: "SQLite INSERT statements", format: "sql" },
+    ];
+    const selected = await vscode.window.showQuickPick(formats, { placeHolder: "Export format" });
+    if (!selected) {
+      return;
+    }
+    const target = await vscode.window.showSaveDialog({
+      filters: { [selected.label]: [selected.format] },
+    });
+    if (!target) {
+      return;
+    }
+    const params: ExportParams = {
+      resultId: state.resultId,
+      targetPath: target.fsPath,
+      format: selected.format,
+    };
+    try {
+      const result = await this.core.request<ExportResult>(Methods.export, params);
+      void vscode.window.showInformationMessage(
+        `Exported ${result.rowsWritten.toLocaleString()} rows.`,
+      );
+    } catch (error) {
+      void vscode.window.showErrorMessage(`Export failed: ${toCoreError(error).message}`);
     }
   }
 

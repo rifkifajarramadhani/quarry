@@ -79,6 +79,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       return profile;
     }),
     vscode.commands.registerCommand("dbclient.runStatement", () => runner.runStatement()),
+    vscode.commands.registerCommand("dbclient.exportResult", () => results.exportResult()),
     vscode.commands.registerCommand("dbclient.cancelQuery", () => runner.cancelQuery()),
     vscode.commands.registerCommand("dbclient.restartCore", async () => {
       try {

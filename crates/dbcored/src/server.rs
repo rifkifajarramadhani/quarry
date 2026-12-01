@@ -428,6 +428,21 @@ impl Server {
             }
             methods::FETCH_ROWS => self.fetch_rows(params).await,
             methods::FETCH_CELL => self.fetch_cell(params).await,
+            methods::EXPORT => {
+                let p: wire::ExportParams = parse(params)?;
+                let results = self.core()?.results.clone();
+                let rows_written = tokio::task::spawn_blocking(move || {
+                    crate::export::write_result(
+                        &results,
+                        &ResultId::from(p.result_id),
+                        p.format,
+                        &PathBuf::from(p.target_path),
+                    )
+                })
+                .await
+                .map_err(|_| RpcError::internal("export failed"))??;
+                to_value(&wire::ExportResult { rows_written })
+            }
             methods::CANCEL => {
                 let p: wire::CancelParams = parse(params)?;
                 self.core()?
