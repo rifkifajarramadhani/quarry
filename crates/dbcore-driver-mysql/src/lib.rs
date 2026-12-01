@@ -318,6 +318,13 @@ fn map_error(error: Error, connected: bool) -> DbError {
                 ..DbError::new(code, format!("{message} (server error {})", error.code))
             }
         }
+        Error::Io(IoError::Io(error))
+            if error
+                .get_ref()
+                .is_some_and(|cause| cause.is::<rustls::Error>()) =>
+        {
+            DbError::new(ErrorCode::Tls, "MySQL TLS negotiation failed")
+        }
         Error::Io(IoError::Tls(_))
         | Error::Driver(DriverError::NoClientSslFlagFromServer | DriverError::NoKeyFound) => {
             DbError::new(ErrorCode::Tls, "MySQL TLS negotiation failed")

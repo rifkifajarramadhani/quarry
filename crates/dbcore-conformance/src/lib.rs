@@ -225,22 +225,22 @@ pub async fn check_connect_errors(target: &Target) {
         .expect_err("nothing listens on port 1");
     assert_eq!(err.code, ErrorCode::Network, "{err}");
 
-    // The test servers do not offer TLS, so requiring it fails as TLS.
-    let tls_required = target.with_network(|cfg| cfg.tls.mode = TlsMode::Require);
+    // The test servers either lack TLS or use an untrusted certificate.
+    let tls_verified = target.with_network(|cfg| cfg.tls.mode = TlsMode::VerifyFull);
     let err = target
         .driver
-        .connect(&tls_required, target.credentials())
+        .connect(&tls_verified, target.credentials())
         .await
-        .expect_err("the test server has no TLS");
+        .expect_err("the server cannot provide verified TLS");
     assert_eq!(err.code, ErrorCode::Tls, "{err}");
 
-    // `prefer` falls back to plaintext.
+    // `prefer` permits opportunistic TLS.
     let preferred = target.with_network(|cfg| cfg.tls.mode = TlsMode::Prefer);
     let mut conn = target
         .driver
         .connect(&preferred, target.credentials())
         .await
-        .expect("prefer falls back to plaintext");
+        .expect("prefer connects with opportunistic TLS");
     run_ok(conn.as_mut(), "SELECT 1").await;
 }
 

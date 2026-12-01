@@ -247,6 +247,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "dbcore-domain",
+ "dbcore-driver-mysql",
  "dbcore-driver-postgres",
  "dbcore-driver-sqlite",
  "dbcore-engine",
@@ -273,6 +274,7 @@ dependencies = [
  "async-trait",
  "dbcore-domain",
  "mysql_async",
+ "rustls",
  "time",
  "tokio",
 ]

@@ -19,5 +19,6 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sy
 dbcore-engine.workspace = true
 tempfile.workspace = true
 dbcore-driver-postgres.workspace = true
+dbcore-driver-mysql.workspace = true
 dbcore-driver-sqlite.workspace = true
 time.workspace = true

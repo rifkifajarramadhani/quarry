@@ -1,0 +1,79 @@
+name: Driver conformance
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        version: ["13", "14", "15", "16", "17"]
+    services:
+      postgres:
+        image: postgres:${{ matrix.version }}
+        env:
+          POSTGRES_USER: quarry
+          POSTGRES_PASSWORD: disposable
+          POSTGRES_DB: quarry
+        ports: ["5432/tcp"]
+        options: >-
+          --health-cmd "pg_isready -U quarry -d quarry"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --locked -p dbcore-conformance --test postgres -- --test-threads=1
+        env:
+          QUARRY_REQUIRE_DATABASES: "1"
+          QUARRY_TEST_POSTGRES_URL: postgres://quarry:disposable@127.0.0.1:${{ job.services.postgres.ports[5432] }}/quarry
+
+  mysql:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        include:
+          - image: mysql:8.4
+            health: mysqladmin
+          - image: mariadb:11.4
+            health: mariadb-admin
+    services:
+      database:
+        image: ${{ matrix.image }}
+        env:
+          MYSQL_ROOT_PASSWORD: disposable-root
+          MYSQL_USER: quarry
+          MYSQL_PASSWORD: disposable
+          MYSQL_DATABASE: quarry
+        ports: ["3306/tcp"]
+        options: >-
+          --health-cmd "${{ matrix.health }} ping -h 127.0.0.1"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --locked -p dbcore-conformance --test mysql -- --test-threads=1
+        env:
+          QUARRY_REQUIRE_DATABASES: "1"
+          QUARRY_TEST_MYSQL_URL: mysql://quarry:disposable@127.0.0.1:${{ job.services.database.ports[3306] }}/quarry
+      - run: cargo test --locked -p dbcore-driver-mysql --test server -- --ignored
+        env:
+          QUARRY_MYSQL_PORT: ${{ job.services.database.ports[3306] }}
+          QUARRY_MYSQL_USER: quarry
+          QUARRY_MYSQL_PASSWORD: disposable
+          QUARRY_MYSQL_DATABASE: quarry

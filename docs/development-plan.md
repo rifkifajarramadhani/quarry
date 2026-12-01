@@ -206,7 +206,7 @@ Scale packaging and CI to every target platform supported in v1.
   - `darwin-x64` & `darwin-arm64` (macOS runners)
   - `win32-x64` & `win32-arm64` (Windows runners)
 - [ ] Enforce CI binary size budget check (~10–20 MB with three drivers; fail on large unexpected regressions) and per-VSIX `initialize` smoke test
-- [ ] Add service-container CI integration workflow covering Postgres 13–17, MySQL 8, MariaDB, and SQLite
+- [x] Add service-container CI integration workflow covering Postgres 13–17, MySQL 8, MariaDB, and SQLite
 - [ ] Verify end-to-end behavior in Remote-SSH, WSL, and Dev Containers (confirming `dbcored` runs remotely while `SecretStorage` stays on the UI side)
 
 ### Phase 1 exit gate
