@@ -30,3 +30,8 @@ node_modules/
 # Editors and OS
 .DS_Store
 .idea/
+# cargo-fuzz output
+/crates/dbcore-sql/fuzz/target/
+/crates/dbcore-sql/fuzz/corpus/
+/crates/dbcore-sql/fuzz/artifacts/
+/crates/dbcore-sql/fuzz/coverage/

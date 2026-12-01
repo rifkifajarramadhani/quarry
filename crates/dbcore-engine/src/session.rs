@@ -17,6 +17,7 @@ use dbcore_domain::{
     CancelHandle, Capabilities, ColumnMeta, ConnectConfig, Credentials, DbConnection, DbError,
     DriverKind, ErrorCode, Row, RowSink, SinkError, Statement,
 };
+use dbcore_sql::Dialect;
 use futures::FutureExt as _;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
@@ -127,6 +128,7 @@ struct Shared {
 struct SessionHandle {
     commands: mpsc::Sender<Command>,
     control: Arc<SessionControl>,
+    dialect: Dialect,
 }
 
 struct SessionControl {
@@ -233,6 +235,7 @@ impl SessionManager {
             SessionHandle {
                 commands,
                 control: control.clone(),
+                dialect: dialect_of(kind),
             },
         );
         tokio::spawn(run_session(
@@ -300,12 +303,12 @@ impl SessionManager {
         sql: &str,
         target: ExecTarget,
     ) -> Result<PreparedExecution, EngineError> {
-        let range = resolve_statement(sql, target)?;
-        let statement = Statement::new(&sql[range.clone()]);
         let handle = lock(&self.shared.sessions)
             .get(session_id)
             .cloned()
             .ok_or_else(|| EngineError::SessionNotFound(session_id.to_string()))?;
+        let range = resolve_statement(sql, target, handle.dialect)?;
+        let statement = Statement::new(&sql[range.clone()]);
 
         let permit = handle
             .commands
@@ -368,10 +371,24 @@ impl std::fmt::Debug for SessionManager {
     }
 }
 
+/// The lexical rules for a driver's SQL.
+#[must_use]
+pub const fn dialect_of(kind: DriverKind) -> Dialect {
+    match kind {
+        DriverKind::Sqlite => Dialect::Sqlite,
+        DriverKind::Postgres => Dialect::Postgres,
+        DriverKind::Mysql => Dialect::Mysql,
+    }
+}
+
 /// Picks the statement to run from the submitted text.
-fn resolve_statement(sql: &str, target: ExecTarget) -> Result<Range<usize>, EngineError> {
+fn resolve_statement(
+    sql: &str,
+    target: ExecTarget,
+    dialect: Dialect,
+) -> Result<Range<usize>, EngineError> {
     match target {
-        ExecTarget::Verbatim => match dbcore_sql::split_statements(sql).len() {
+        ExecTarget::Verbatim => match dbcore_sql::split_statements(sql, dialect).len() {
             0 => Err(EngineError::InvalidRequest(
                 "the selection contains no statement".into(),
             )),
@@ -386,7 +403,7 @@ fn resolve_statement(sql: &str, target: ExecTarget) -> Result<Range<usize>, Engi
                     "the cursor offset is outside the text".into(),
                 ));
             }
-            dbcore_sql::statement_at(sql, byte_offset)
+            dbcore_sql::statement_at(sql, byte_offset, dialect)
                 .map(|span| span.range)
                 .ok_or_else(|| EngineError::InvalidRequest("there is no statement to run".into()))
         }
@@ -722,23 +739,29 @@ mod tests {
     #[test]
     fn verbatim_selection_must_hold_one_statement() {
         assert_eq!(
-            resolve_statement(" SELECT 1; ", ExecTarget::Verbatim).unwrap(),
+            resolve_statement(" SELECT 1; ", ExecTarget::Verbatim, Dialect::Sqlite).unwrap(),
             0..11
         );
         assert!(matches!(
-            resolve_statement("SELECT 1; SELECT 2", ExecTarget::Verbatim),
+            resolve_statement("SELECT 1; SELECT 2", ExecTarget::Verbatim, Dialect::Sqlite),
             Err(EngineError::InvalidRequest(m)) if m.contains("2 statements")
         ));
-        assert!(resolve_statement("-- only a comment", ExecTarget::Verbatim).is_err());
+        assert!(
+            resolve_statement("-- only a comment", ExecTarget::Verbatim, Dialect::Sqlite).is_err()
+        );
     }
 
     #[test]
     fn cursor_selects_the_surrounding_statement() {
         let sql = "SELECT 1;\nSELECT 2";
         assert_eq!(
-            resolve_statement(sql, ExecTarget::Cursor { byte_offset: 12 }).unwrap(),
+            resolve_statement(sql, ExecTarget::Cursor { byte_offset: 12 }, Dialect::Sqlite)
+                .unwrap(),
             10..18
         );
-        assert!(resolve_statement(sql, ExecTarget::Cursor { byte_offset: 99 }).is_err());
+        assert!(
+            resolve_statement(sql, ExecTarget::Cursor { byte_offset: 99 }, Dialect::Sqlite)
+                .is_err()
+        );
     }
 }

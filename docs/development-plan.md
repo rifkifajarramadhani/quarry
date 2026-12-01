@@ -146,11 +146,11 @@ Harden data storage before connecting high-throughput network databases.
 
 Make running whole files and complex scripts trustworthy across Postgres, MySQL, and SQLite.
 
-- [ ] Build a lexer-based, dialect-aware statement splitter in `dbcore-sql` handling single/double-quoted strings, escaped quotes, `--` and `/* ... */` (nested for Postgres) comments, Postgres `$$` / `$tag$` dollar quoting, MySQL `DELIMITER`, and T-SQL `GO`
-- [ ] Add `sqlparser-rs` best-effort statement classification (`SELECT`, `DML`, `DDL`, `TX`, `UNKNOWN`) that gracefully falls back to `UNKNOWN` on vendor syntax without ever blocking execution
-- [ ] Support cursor-to-statement resolution (`range` / cursor offset in `db/execute`) while preserving verbatim execution when a user selects text
+- [x] Build a lexer-based, dialect-aware statement splitter in `dbcore-sql` handling single/double-quoted strings, escaped quotes, `--` and `/* ... */` (nested for Postgres) comments, Postgres `$$` / `$tag$` dollar quoting, MySQL `DELIMITER`, and T-SQL `GO`
+- [x] Add `sqlparser-rs` best-effort statement classification (`SELECT`, `DML`, `DDL`, `TX`, `UNKNOWN`) that gracefully falls back to `UNKNOWN` on vendor syntax without ever blocking execution
+- [x] Support cursor-to-statement resolution (`range` / cursor offset in `db/execute`) while preserving verbatim execution when a user selects text
 - [ ] Update `QueryExecutor` and `db/queryEvent` to execute multi-statement scripts sequentially, creating a distinct `resultId` per row-returning statement and emitting `statementDone`, server notices, affected row counts, and per-statement errors
-- [ ] Add `proptest` property tests and a `cargo-fuzz` target proving the splitter never panics and preserves exact byte spans across dialects
+- [x] Add `proptest` property tests and a `cargo-fuzz` target proving the splitter never panics and preserves exact byte spans across dialects
 
 ### Milestone 1.3: Driver conformance suite, PostgreSQL, and MySQL/MariaDB drivers
 

@@ -1,0 +1,22 @@
+[package]
+name = "dbcore-sql-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Kept out of the main workspace: it needs a nightly toolchain and cargo-fuzz.
+[workspace]
+
+[dependencies]
+dbcore-sql = { path = ".." }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "split"
+path = "fuzz_targets/split.rs"
+test = false
+doc = false
+bench = false
