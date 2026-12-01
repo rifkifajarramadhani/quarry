@@ -3,6 +3,11 @@ import type { TextRange } from "./TextRange";
 
 export type ExecuteResult = { queryId: string,
 /**
- * The statement that runs, as UTF-16 offsets into the submitted `sql`.
+ * From the first statement's start to the last one's end, as UTF-16
+ * offsets into the submitted `sql`.
  */
-statementRange: TextRange, };
+statementRange: TextRange,
+/**
+ * Each statement that runs, in order. Events refer to them by index.
+ */
+statements: Array<TextRange>, };

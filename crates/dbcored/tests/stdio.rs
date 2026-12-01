@@ -320,12 +320,35 @@ fn round_trips_a_query_with_pure_stdout_and_redacted_logs() {
         ),
         "INVALID_PARAMS"
     );
+    // Without a cursor, every statement runs in order with its own result.
+    let script = core.result(
+        "db/execute",
+        json!({"sessionId": session, "sql": "SELECT 1; SELECT 'é', 2"}),
+    );
     assert_eq!(
-        core.error_code(
-            "db/execute",
-            json!({"sessionId": session, "sql": "SELECT 1; SELECT 2"})
-        ),
-        "INVALID_PARAMS"
+        script["statements"],
+        json!([{"start": 0, "end": 8}, {"start": 10, "end": 23}])
+    );
+    let script_id = script["queryId"].as_str().expect("query id").to_owned();
+    let outcome = core.outcome(&script_id);
+    assert_eq!(outcome["kind"], "finished", "{outcome}");
+    let done: Vec<Value> = core
+        .pending
+        .iter()
+        .filter(|m| {
+            m["params"]["queryId"] == script_id.as_str() && m["params"]["kind"] == "statementDone"
+        })
+        .map(|m| m["params"].clone())
+        .collect();
+    assert_eq!(done.len(), 2, "{done:?}");
+    assert_eq!(done[1]["statementIndex"], 1);
+    assert_ne!(done[0]["resultId"], done[1]["resultId"]);
+    assert!(
+        core.pending
+            .iter()
+            .any(|m| m["params"]["queryId"] == script_id.as_str()
+                && m["params"]["kind"] == "statementStarted"
+                && m["params"]["statementKind"] == "select")
     );
     assert_eq!(
         core.error_code(

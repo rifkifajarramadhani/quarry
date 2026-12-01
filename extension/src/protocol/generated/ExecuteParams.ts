@@ -8,6 +8,7 @@ sql: string,
 /**
  * When present, run the statement under this cursor offset in `sql`,
  * counted in UTF-16 code units as VS Code reports it. When absent, run
- * `sql` verbatim; it must contain exactly one statement.
+ * every statement in `sql` in order, each exactly as written; the
+ * script stops at the first failing statement.
  */
 cursorOffset?: number, };

@@ -2,6 +2,16 @@
   "queryId": "q-1",
   "statementRange": {
     "end": 18,
-    "start": 10
-  }
+    "start": 0
+  },
+  "statements": [
+    {
+      "end": 8,
+      "start": 0
+    },
+    {
+      "end": 18,
+      "start": 10
+    }
+  ]
 }

@@ -12,14 +12,16 @@
     ],
     "kind": "columns",
     "queryId": "q-1",
-    "resultId": "r-1"
+    "resultId": "r-1",
+    "statementIndex": 0
   },
   {
     "elapsedMs": 100,
     "kind": "progress",
     "queryId": "q-1",
     "resultId": "r-1",
-    "rowCount": 1024
+    "rowCount": 1024,
+    "statementIndex": 0
   },
   {
     "elapsedMs": 140,
@@ -39,6 +41,34 @@
       "sqlstate": null
     },
     "kind": "failed",
-    "queryId": "q-2"
+    "queryId": "q-2",
+    "statementIndex": 1
+  },
+  {
+    "kind": "statementStarted",
+    "queryId": "q-2",
+    "statementIndex": 1,
+    "statementKind": "dml"
+  },
+  {
+    "kind": "notice",
+    "notice": {
+      "message": "table \"t\" does not exist, skipping",
+      "severity": "warning",
+      "sqlstate": "00000"
+    },
+    "queryId": "q-2",
+    "statementIndex": 1
+  },
+  {
+    "elapsedMs": 4,
+    "error": null,
+    "kind": "statementDone",
+    "queryId": "q-2",
+    "resultId": null,
+    "rowCount": 0,
+    "rowsAffected": 3,
+    "statementIndex": 1,
+    "truncated": false
   }
 ]

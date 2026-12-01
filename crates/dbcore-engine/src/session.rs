@@ -15,9 +15,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use dbcore_domain::{
     CancelHandle, Capabilities, ColumnMeta, ConnectConfig, Credentials, DbConnection, DbError,
-    DriverKind, ErrorCode, Row, RowSink, SinkError, Statement,
+    DriverKind, ErrorCode, Notice, Row, RowSink, SinkError, Statement,
 };
-use dbcore_sql::Dialect;
+use dbcore_sql::{Dialect, StatementKind};
 use futures::FutureExt as _;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
@@ -56,9 +56,9 @@ impl Default for EngineConfig {
 /// What to run from the submitted text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecTarget {
-    /// Run the text exactly as given (an editor selection). It must hold
-    /// exactly one statement.
-    Verbatim,
+    /// Run every statement in the text, in order (an editor selection or a
+    /// whole file). Each statement runs exactly as written.
+    Script,
     /// Run the statement under the cursor at this byte offset.
     Cursor { byte_offset: usize },
 }
@@ -66,8 +66,10 @@ pub enum ExecTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecuteAccepted {
     pub query_id: QueryId,
-    /// Byte range of the statement that runs, within the submitted text.
+    /// Byte range from the first statement's start to the last one's end.
     pub statement: Range<usize>,
+    /// Byte range of each statement, in run order.
+    pub statements: Vec<Range<usize>>,
 }
 
 /// A reserved place in the session queue. The caller can acknowledge the
@@ -155,7 +157,8 @@ enum Command {
 
 struct Job {
     query_id: QueryId,
-    statement: Statement,
+    statements: Vec<Statement>,
+    dialect: Dialect,
     control: Arc<QueryControl>,
 }
 
@@ -307,8 +310,11 @@ impl SessionManager {
             .get(session_id)
             .cloned()
             .ok_or_else(|| EngineError::SessionNotFound(session_id.to_string()))?;
-        let range = resolve_statement(sql, target, handle.dialect)?;
-        let statement = Statement::new(&sql[range.clone()]);
+        let ranges = resolve_statements(sql, target, handle.dialect)?;
+        let statements = ranges
+            .iter()
+            .map(|r| Statement::new(&sql[r.clone()]))
+            .collect();
 
         let permit = handle
             .commands
@@ -329,13 +335,16 @@ impl SessionManager {
         });
         let job = Job {
             query_id: query_id.clone(),
-            statement,
+            statements,
+            dialect: handle.dialect,
             control,
         };
+        let covering = ranges.first().map_or(0, |r| r.start)..ranges.last().map_or(0, |r| r.end);
         Ok(PreparedExecution {
             accepted: ExecuteAccepted {
                 query_id,
-                statement: range,
+                statement: covering,
+                statements: ranges,
             },
             job,
             permit,
@@ -381,22 +390,25 @@ pub const fn dialect_of(kind: DriverKind) -> Dialect {
     }
 }
 
-/// Picks the statement to run from the submitted text.
-fn resolve_statement(
+/// Picks the statements to run from the submitted text.
+fn resolve_statements(
     sql: &str,
     target: ExecTarget,
     dialect: Dialect,
-) -> Result<Range<usize>, EngineError> {
+) -> Result<Vec<Range<usize>>, EngineError> {
     match target {
-        ExecTarget::Verbatim => match dbcore_sql::split_statements(sql, dialect).len() {
-            0 => Err(EngineError::InvalidRequest(
-                "the selection contains no statement".into(),
-            )),
-            1 => Ok(0..sql.len()),
-            n => Err(EngineError::InvalidRequest(format!(
-                "the selection contains {n} statements; select one statement to run it"
-            ))),
-        },
+        ExecTarget::Script => {
+            let ranges: Vec<_> = dbcore_sql::split_statements(sql, dialect)
+                .into_iter()
+                .map(|span| span.range)
+                .collect();
+            if ranges.is_empty() {
+                return Err(EngineError::InvalidRequest(
+                    "the text contains no statement".into(),
+                ));
+            }
+            Ok(ranges)
+        }
         ExecTarget::Cursor { byte_offset } => {
             if !sql.is_char_boundary(byte_offset) {
                 return Err(EngineError::InvalidRequest(
@@ -404,7 +416,7 @@ fn resolve_statement(
                 ));
             }
             dbcore_sql::statement_at(sql, byte_offset, dialect)
-                .map(|span| span.range)
+                .map(|span| vec![span.range])
                 .ok_or_else(|| EngineError::InvalidRequest("there is no statement to run".into()))
         }
     }
@@ -441,6 +453,7 @@ async fn run_session(
                                 "the session failed unexpectedly and was closed; reconnect to continue",
                             ),
                             elapsed: started.elapsed(),
+                            statement: None,
                         },
                     );
                     break None;
@@ -461,6 +474,7 @@ async fn run_session(
                     QueryEventKind::Failed {
                         error: DbError::session_lost("the session was closed"),
                         elapsed: Duration::ZERO,
+                        statement: None,
                     },
                 );
             }
@@ -478,6 +492,19 @@ async fn run_session(
     }
 }
 
+/// Statements longer than this are not classified: parsing them would
+/// delay the script for a label nobody needs.
+const MAX_CLASSIFY_BYTES: usize = 64 * 1024;
+
+/// How one statement of a script ended.
+struct StatementOutcome {
+    result_id: Option<ResultId>,
+    rows: u64,
+    rows_affected: Option<u64>,
+    truncated: bool,
+    error: Option<DbError>,
+}
+
 async fn run_job(
     conn: &mut dyn DbConnection,
     job: &Job,
@@ -486,100 +513,190 @@ async fn run_job(
     shared: &Shared,
 ) {
     let started = Instant::now();
-    let cancelled = || job.control.cancelled.load(Ordering::SeqCst);
-    let admitted = {
-        let mut running = control.running.lock().await;
-        if control.closing.load(Ordering::SeqCst) {
-            Err(QueryEventKind::Failed {
-                error: DbError::session_lost("the session was closed"),
-                elapsed: Duration::ZERO,
-            })
-        } else if cancelled() {
-            Err(failed_cancelled(started))
-        } else {
-            let cancel = conn.cancel_handle();
-            *running = Some(RunningQuery {
-                id: job.query_id.clone(),
-                cancel: cancel.clone(),
-            });
-            Ok(cancel)
+    let mut last_result = None;
+    let mut last_rows = 0;
+    let mut affected: Option<u64> = None;
+    let mut truncated = false;
+
+    for (index, statement) in job.statements.iter().enumerate() {
+        let cancel = match admit(conn, job, control).await {
+            Ok(cancel) => cancel,
+            Err(error) => {
+                shared.emit(
+                    &job.query_id,
+                    QueryEventKind::Failed {
+                        elapsed: if index == 0 {
+                            Duration::ZERO
+                        } else {
+                            started.elapsed()
+                        },
+                        error,
+                        statement: None,
+                    },
+                );
+                return;
+            }
+        };
+        if index == 0 {
+            shared.emit(&job.query_id, QueryEventKind::Started);
         }
-    };
-    let cancel = match admitted {
-        Ok(cancel) => cancel,
-        Err(event) => {
-            shared.emit(&job.query_id, event);
+        let kind = if statement.sql.len() <= MAX_CLASSIFY_BYTES {
+            dbcore_sql::classify(&statement.sql, job.dialect)
+        } else {
+            StatementKind::Unknown
+        };
+        shared.emit(
+            &job.query_id,
+            QueryEventKind::StatementStarted {
+                statement: index,
+                kind,
+            },
+        );
+
+        let statement_started = Instant::now();
+        let outcome = run_statement(
+            conn, job, index, statement, session_id, control, shared, cancel,
+        )
+        .await;
+        shared.emit(
+            &job.query_id,
+            QueryEventKind::StatementDone {
+                statement: index,
+                result_id: outcome.result_id.clone(),
+                rows: outcome.rows,
+                rows_affected: outcome.rows_affected,
+                elapsed: statement_started.elapsed(),
+                truncated: outcome.truncated,
+                error: outcome.error.clone(),
+            },
+        );
+        if let Some(error) = outcome.error {
+            shared.emit(
+                &job.query_id,
+                QueryEventKind::Failed {
+                    error,
+                    elapsed: started.elapsed(),
+                    statement: Some(index),
+                },
+            );
             return;
         }
-    };
-    shared.emit(&job.query_id, QueryEventKind::Started);
+        if outcome.result_id.is_some() {
+            last_result = outcome.result_id;
+            last_rows = outcome.rows;
+        }
+        if let Some(n) = outcome.rows_affected {
+            affected = Some(affected.unwrap_or(0).saturating_add(n));
+        }
+        truncated |= outcome.truncated;
+    }
 
-    let mut sink = StoreSink::new(job, session_id, shared, started, cancel);
-    let outcome = conn.execute(&job.statement, &mut sink).await;
+    shared.emit(
+        &job.query_id,
+        QueryEventKind::Finished {
+            result_id: last_result,
+            rows: last_rows,
+            rows_affected: affected,
+            elapsed: started.elapsed(),
+            truncated,
+        },
+    );
+}
+
+/// Marks the next statement as running and returns its cancel handle, or
+/// the reason it must not start.
+async fn admit(
+    conn: &mut dyn DbConnection,
+    job: &Job,
+    control: &SessionControl,
+) -> Result<Arc<dyn CancelHandle>, DbError> {
+    let mut running = control.running.lock().await;
+    if control.closing.load(Ordering::SeqCst) {
+        return Err(DbError::session_lost("the session was closed"));
+    }
+    if job.control.cancelled.load(Ordering::SeqCst) {
+        return Err(DbError::cancelled());
+    }
+    let cancel = conn.cancel_handle();
+    *running = Some(RunningQuery {
+        id: job.query_id.clone(),
+        cancel: cancel.clone(),
+    });
+    Ok(cancel)
+}
+
+#[allow(clippy::too_many_arguments)] // Borrowed actor state; bundling it adds nothing.
+async fn run_statement(
+    conn: &mut dyn DbConnection,
+    job: &Job,
+    index: usize,
+    statement: &Statement,
+    session_id: &SessionId,
+    control: &SessionControl,
+    shared: &Shared,
+    cancel: Arc<dyn CancelHandle>,
+) -> StatementOutcome {
+    let started = Instant::now();
+    let mut sink = StoreSink::new(job, index, session_id, shared, started, cancel);
+    let outcome = conn.execute(statement, &mut sink).await;
     *control.running.lock().await = None;
     // A failed final flush is recorded in the sink and reported below.
     let _ = sink.flush().await;
 
-    let elapsed = started.elapsed();
     let rows = sink.rows;
     let result_id = sink.result_id.take();
-    let kind = match (outcome, sink.stop) {
-        _ if sink.store_error.is_some() => {
-            if let Some(id) = &result_id {
-                shared.results.dispose(id);
-            }
-            let message = sink
-                .store_error
-                .take()
-                .map_or_else(String::new, |err| err.to_string());
-            QueryEventKind::Failed {
-                error: DbError::internal(message),
-                elapsed,
-            }
+    let failed = |result_id: Option<ResultId>, error: DbError| {
+        if let Some(id) = &result_id {
+            shared.results.dispose(id);
         }
+        StatementOutcome {
+            result_id: None,
+            rows,
+            rows_affected: None,
+            truncated: false,
+            error: Some(error),
+        }
+    };
+    if let Some(err) = sink.store_error.take() {
+        return failed(result_id, DbError::internal(err.to_string()));
+    }
+    match (outcome, sink.stop) {
         (_, Some(SinkError::CapReached)) => {
             if let Some(id) = &result_id {
                 shared.results.finish(id, true);
             }
-            QueryEventKind::Finished {
+            StatementOutcome {
                 result_id,
                 rows,
                 rows_affected: None,
-                elapsed,
                 truncated: true,
+                error: None,
             }
         }
         (Ok(summary), _) => {
             if let Some(id) = &result_id {
                 shared.results.finish(id, false);
             }
-            QueryEventKind::Finished {
+            StatementOutcome {
                 result_id,
                 rows,
                 rows_affected: summary.rows_affected,
-                elapsed,
                 truncated: false,
+                error: None,
             }
         }
         (Err(error), stop) => {
-            if let Some(id) = &result_id {
-                shared.results.dispose(id);
-            }
-            let error = if stop == Some(SinkError::Cancelled) || cancelled() {
-                DbError::cancelled()
-            } else {
-                error
-            };
-            QueryEventKind::Failed { error, elapsed }
+            let cancelled =
+                stop == Some(SinkError::Cancelled) || job.control.cancelled.load(Ordering::SeqCst);
+            failed(
+                result_id,
+                if cancelled {
+                    DbError::cancelled()
+                } else {
+                    error
+                },
+            )
         }
-    };
-    shared.emit(&job.query_id, kind);
-}
-
-fn failed_cancelled(started: Instant) -> QueryEventKind {
-    QueryEventKind::Failed {
-        error: DbError::cancelled(),
-        elapsed: started.elapsed(),
     }
 }
 
@@ -596,6 +713,8 @@ impl Shared {
 /// cancellation, and throttling progress events.
 struct StoreSink<'a> {
     job: &'a Job,
+    /// Index of the statement within the script.
+    statement: usize,
     /// Stops server-side work when the row cap ends the read early.
     cancel: Arc<dyn CancelHandle>,
     session_id: &'a SessionId,
@@ -613,6 +732,7 @@ struct StoreSink<'a> {
 impl<'a> StoreSink<'a> {
     fn new(
         job: &'a Job,
+        statement: usize,
         session_id: &'a SessionId,
         shared: &'a Shared,
         started: Instant,
@@ -620,6 +740,7 @@ impl<'a> StoreSink<'a> {
     ) -> Self {
         Self {
             job,
+            statement,
             cancel,
             session_id,
             shared,
@@ -678,12 +799,23 @@ impl RowSink for StoreSink<'_> {
         self.shared.emit(
             &self.job.query_id,
             QueryEventKind::Columns {
+                statement: self.statement,
                 result_id: result_id.clone(),
                 columns,
             },
         );
         self.result_id = Some(result_id);
         Ok(())
+    }
+
+    fn notice(&mut self, notice: Notice) {
+        self.shared.emit(
+            &self.job.query_id,
+            QueryEventKind::Notice {
+                statement: self.statement,
+                notice,
+            },
+        );
     }
 
     async fn row(&mut self, row: Row) -> Result<(), SinkError> {
@@ -716,6 +848,7 @@ impl RowSink for StoreSink<'_> {
             self.shared.emit(
                 &self.job.query_id,
                 QueryEventKind::Progress {
+                    statement: self.statement,
                     result_id,
                     rows: self.rows,
                     elapsed: now.duration_since(self.started),
@@ -737,17 +870,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn verbatim_selection_must_hold_one_statement() {
+    fn scripts_run_every_statement() {
         assert_eq!(
-            resolve_statement(" SELECT 1; ", ExecTarget::Verbatim, Dialect::Sqlite).unwrap(),
-            0..11
+            resolve_statements(" SELECT 1; ", ExecTarget::Script, Dialect::Sqlite).unwrap(),
+            vec![Range { start: 1, end: 9 }]
         );
-        assert!(matches!(
-            resolve_statement("SELECT 1; SELECT 2", ExecTarget::Verbatim, Dialect::Sqlite),
-            Err(EngineError::InvalidRequest(m)) if m.contains("2 statements")
-        ));
+        assert_eq!(
+            resolve_statements("SELECT 1; SELECT 2", ExecTarget::Script, Dialect::Sqlite).unwrap(),
+            [0..8, 10..18]
+        );
         assert!(
-            resolve_statement("-- only a comment", ExecTarget::Verbatim, Dialect::Sqlite).is_err()
+            resolve_statements("-- only a comment", ExecTarget::Script, Dialect::Sqlite).is_err()
         );
     }
 
@@ -755,12 +888,12 @@ mod tests {
     fn cursor_selects_the_surrounding_statement() {
         let sql = "SELECT 1;\nSELECT 2";
         assert_eq!(
-            resolve_statement(sql, ExecTarget::Cursor { byte_offset: 12 }, Dialect::Sqlite)
+            resolve_statements(sql, ExecTarget::Cursor { byte_offset: 12 }, Dialect::Sqlite)
                 .unwrap(),
-            10..18
+            vec![Range { start: 10, end: 18 }]
         );
         assert!(
-            resolve_statement(sql, ExecTarget::Cursor { byte_offset: 99 }, Dialect::Sqlite)
+            resolve_statements(sql, ExecTarget::Cursor { byte_offset: 99 }, Dialect::Sqlite)
                 .is_err()
         );
     }

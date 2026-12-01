@@ -13,6 +13,7 @@ mod result_store;
 mod session;
 mod spill;
 
+pub use dbcore_sql::StatementKind;
 pub use error::EngineError;
 pub use events::{PROGRESS_INTERVAL, QueryEvent, QueryEventKind, QueryEventSink};
 pub use ids::{QueryId, ResultId, SessionId};
@@ -23,5 +24,6 @@ pub use result_store::{
 };
 pub use session::{
     EngineConfig, ExecTarget, ExecuteAccepted, PreparedExecution, SessionInfo, SessionManager,
+    dialect_of,
 };
 pub use spill::remove_stale as remove_stale_spill;

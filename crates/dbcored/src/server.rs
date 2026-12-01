@@ -16,7 +16,7 @@ use dbcore_engine::{
 use dbcore_protocol::{
     self as wire, Cell, ErrorCode, MAX_PAGE_LIMIT, PROTOCOL_VERSION, methods, rpc_codes,
 };
-use dbcore_sql::offsets::{byte_to_utf16, utf16_to_byte};
+use dbcore_sql::offsets::{bytes_to_utf16_sorted, utf16_to_byte};
 use futures::FutureExt as _;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -414,7 +414,7 @@ impl Server {
     ) -> Result<(Value, PreparedExecution), RpcError> {
         let p: wire::ExecuteParams = parse(params)?;
         let target = match p.cursor_offset {
-            None => ExecTarget::Verbatim,
+            None => ExecTarget::Script,
             Some(offset) => ExecTarget::Cursor {
                 byte_offset: usize::try_from(offset)
                     .ok()
@@ -427,17 +427,34 @@ impl Server {
                 .engine
                 .prepare_execute(&SessionId::from(p.session_id), &p.sql, target)?;
         let accepted = execution.accepted();
-        let to_utf16 = |byte: usize| {
-            byte_to_utf16(&p.sql, byte)
-                .and_then(|o| u32::try_from(o).ok())
-                .ok_or_else(|| RpcError::internal("statement range is not on a character boundary"))
+        // Statement ranges are ascending, so one pass converts them all.
+        let bytes: Vec<usize> = accepted
+            .statements
+            .iter()
+            .flat_map(|r| [r.start, r.end])
+            .collect();
+        let units = bytes_to_utf16_sorted(&p.sql, &bytes)
+            .and_then(|units| {
+                units
+                    .into_iter()
+                    .map(|u| u32::try_from(u).ok())
+                    .collect::<Option<Vec<u32>>>()
+            })
+            .ok_or_else(|| RpcError::internal("statement range is not on a character boundary"))?;
+        let statements: Vec<wire::TextRange> = units
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[start, end]| wire::TextRange { start, end })
+            .collect();
+        let statement_range = wire::TextRange {
+            start: statements.first().map_or(0, |r| r.start),
+            end: statements.last().map_or(0, |r| r.end),
         };
         let response = to_value(&wire::ExecuteResult {
             query_id: accepted.query_id.to_string(),
-            statement_range: wire::TextRange {
-                start: to_utf16(accepted.statement.start)?,
-                end: to_utf16(accepted.statement.end)?,
-            },
+            statement_range,
+            statements,
         })?;
         Ok((response, execution))
     }

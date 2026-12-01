@@ -23,7 +23,7 @@ async fn connect(h: &Harness) -> SessionId {
 
 fn run(manager: &SessionManager, session: &SessionId, sql: &str) -> dbcore_engine::QueryId {
     manager
-        .execute(session, sql, ExecTarget::Verbatim)
+        .execute(session, sql, ExecTarget::Script)
         .expect("query accepted")
         .query_id
 }
@@ -71,7 +71,11 @@ async fn pages_a_finished_result_across_chunks() {
     assert!(matches!(events.first(), Some(QueryEventKind::Started)));
     assert!(matches!(
         events.get(1),
-        Some(QueryEventKind::Columns { .. })
+        Some(QueryEventKind::StatementStarted { statement: 0, .. })
+    ));
+    assert!(matches!(
+        events.get(2),
+        Some(QueryEventKind::Columns { statement: 0, .. })
     ));
 
     assert!(h.results.dispose(&result_id));
@@ -143,8 +147,11 @@ async fn cancelling_a_queued_query_leaves_the_running_one_alone() {
     let session = connect(&h).await;
     let running = run(&h.manager, &session, "block");
     let queued = run(&h.manager, &session, "rows 3");
-    h.wait_for(&running, |k| matches!(k, QueryEventKind::Started))
-        .await;
+    h.wait_for(&running, |k| {
+        matches!(k, QueryEventKind::StatementStarted { .. })
+    })
+    .await;
+    h.drain_for(&running);
 
     h.manager.cancel(&queued).await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -396,7 +403,7 @@ async fn a_panic_fails_only_its_own_session() {
     );
 
     assert!(matches!(
-        h.manager.execute(&doomed, "rows 1", ExecTarget::Verbatim),
+        h.manager.execute(&doomed, "rows 1", ExecTarget::Script),
         Err(EngineError::SessionNotFound(_))
     ));
     assert!(matches!(
@@ -435,7 +442,7 @@ async fn disconnect_cancels_work_and_frees_results() {
     );
     assert!(h.results.fetch_rows(&result_id, 0, 1).is_err());
     assert!(matches!(
-        h.manager.execute(&session, "rows 1", ExecTarget::Verbatim),
+        h.manager.execute(&session, "rows 1", ExecTarget::Script),
         Err(EngineError::SessionNotFound(_))
     ));
     h.manager.disconnect(&session).await.unwrap();
@@ -462,7 +469,7 @@ async fn unknown_drivers_and_sessions_are_typed_errors() {
     let h = support::harness(EngineConfig::default());
     let missing = SessionId::generate();
     assert!(matches!(
-        h.manager.execute(&missing, "rows 1", ExecTarget::Verbatim),
+        h.manager.execute(&missing, "rows 1", ExecTarget::Script),
         Err(EngineError::SessionNotFound(_))
     ));
 
@@ -478,4 +485,137 @@ async fn unknown_drivers_and_sessions_are_typed_errors() {
         empty.connect(fake_config(), Default::default()).await,
         Err(EngineError::DriverUnavailable("sqlite"))
     ));
+}
+
+/// Every `StatementDone` of a query, as (statement, result, rows, error code).
+fn statement_outcomes(events: &[QueryEventKind]) -> Vec<(usize, bool, u64, Option<ErrorCode>)> {
+    events
+        .iter()
+        .filter_map(|k| match k {
+            QueryEventKind::StatementDone {
+                statement,
+                result_id,
+                rows,
+                error,
+                ..
+            } => Some((
+                *statement,
+                result_id.is_some(),
+                *rows,
+                error.as_ref().map(|e| e.code),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn scripts_run_statements_in_order_with_a_result_each() {
+    let mut h = harness(EngineConfig::default());
+    let session = connect(&h).await;
+    let accepted = h
+        .manager
+        .execute(&session, "rows 2; dml;\nrows 3", ExecTarget::Script)
+        .unwrap();
+    assert_eq!(accepted.statements, [0..6, 8..11, 13..19]);
+    assert_eq!(accepted.statement, 0..19);
+    let QueryEventKind::Finished {
+        result_id: Some(last),
+        rows,
+        rows_affected,
+        truncated,
+        ..
+    } = h.outcome(&accepted.query_id).await
+    else {
+        panic!("expected the script to finish");
+    };
+    assert_eq!((rows, rows_affected, truncated), (3, Some(3), false));
+    assert_eq!(h.results.fetch_rows(&last, 0, 10).unwrap().rows.len(), 3);
+
+    let events = h.drain_for(&accepted.query_id);
+    assert_eq!(
+        statement_outcomes(&events),
+        [(0, true, 2, None), (1, false, 0, None), (2, true, 3, None)]
+    );
+    let results: Vec<_> = events
+        .iter()
+        .filter_map(|k| match k {
+            QueryEventKind::Columns { statement, .. } => Some(*statement),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results, [0, 2], "one result per row-returning statement");
+    assert_eq!(h.results.len(), 2);
+}
+
+#[tokio::test]
+async fn a_failing_statement_stops_the_script() {
+    let mut h = harness(EngineConfig::default());
+    let session = connect(&h).await;
+    let query = run(&h.manager, &session, "rows 1; fail; rows 2");
+    let QueryEventKind::Failed {
+        error, statement, ..
+    } = h.outcome(&query).await
+    else {
+        panic!("expected failure");
+    };
+    assert_eq!((error.code, statement), (ErrorCode::SqlError, Some(1)));
+    let events = h.drain_for(&query);
+    assert_eq!(
+        statement_outcomes(&events),
+        [(0, true, 1, None), (1, false, 0, Some(ErrorCode::SqlError))]
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|k| matches!(k, QueryEventKind::StatementStarted { statement: 2, .. })),
+        "statements after the failure never start"
+    );
+}
+
+#[tokio::test]
+async fn cancel_stops_the_script_and_skips_the_rest() {
+    let mut h = harness(EngineConfig::default());
+    let session = connect(&h).await;
+    let query = run(&h.manager, &session, "rows 1; block; rows 2");
+    h.wait_for(&query, |k| {
+        matches!(k, QueryEventKind::StatementStarted { statement: 1, .. })
+    })
+    .await;
+    h.manager.cancel(&query).await.unwrap();
+    let QueryEventKind::Failed {
+        error, statement, ..
+    } = h.outcome(&query).await
+    else {
+        panic!("expected cancellation");
+    };
+    assert_eq!((error.code, statement), (ErrorCode::Cancelled, Some(1)));
+    let events = h.drain_for(&query);
+    assert!(
+        !events
+            .iter()
+            .any(|k| matches!(k, QueryEventKind::StatementStarted { statement: 2, .. }))
+    );
+}
+
+#[tokio::test]
+async fn a_truncated_statement_does_not_stop_the_script() {
+    let mut h = harness(EngineConfig {
+        max_rows: 5,
+        ..EngineConfig::default()
+    });
+    let session = connect(&h).await;
+    let query = run(&h.manager, &session, "endless; rows 2");
+    let QueryEventKind::Finished {
+        rows, truncated, ..
+    } = h.outcome(&query).await
+    else {
+        panic!("expected the script to finish");
+    };
+    assert_eq!((rows, truncated), (2, true));
+    let events = h.drain_for(&query);
+    assert_eq!(
+        statement_outcomes(&events),
+        [(0, true, 5, None), (1, true, 2, None)]
+    );
 }

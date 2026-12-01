@@ -147,7 +147,8 @@ pub struct ExecuteParams {
     pub sql: String,
     /// When present, run the statement under this cursor offset in `sql`,
     /// counted in UTF-16 code units as VS Code reports it. When absent, run
-    /// `sql` verbatim; it must contain exactly one statement.
+    /// every statement in `sql` in order, each exactly as written; the
+    /// script stops at the first failing statement.
     #[serde(default)]
     #[ts(optional)]
     pub cursor_offset: Option<u32>,
@@ -157,8 +158,12 @@ pub struct ExecuteParams {
 #[serde(rename_all = "camelCase")]
 pub struct ExecuteResult {
     pub query_id: String,
-    /// The statement that runs, as UTF-16 offsets into the submitted `sql`.
+    /// From the first statement's start to the last one's end, as UTF-16
+    /// offsets into the submitted `sql`.
     pub statement_range: TextRange,
+    /// Each statement that runs, in order. Events refer to them by index.
+    #[serde(default)]
+    pub statements: Vec<TextRange>,
 }
 
 /// A half-open range of UTF-16 code-unit offsets.
@@ -186,6 +191,9 @@ pub struct QueryEventParams {
     pub event: QueryEvent,
 }
 
+/// Query lifecycle events. A query runs one or more statements in order;
+/// `statementIndex` refers to [`ExecuteResult::statements`]. Cores before
+/// multi-statement support omit it, which reads as statement 0.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(
     tag = "kind",
@@ -194,29 +202,86 @@ pub struct QueryEventParams {
 )]
 pub enum QueryEvent {
     Started {},
+    StatementStarted {
+        statement_index: u32,
+        /// Best-effort classification; `unknown` when the SQL did not parse.
+        statement_kind: StatementKind,
+    },
     Columns {
         result_id: String,
         columns: Vec<Column>,
+        #[serde(default)]
+        statement_index: u32,
     },
     /// Sent at most every 100 ms while rows arrive.
     Progress {
         result_id: String,
         row_count: u64,
         elapsed_ms: u64,
+        #[serde(default)]
+        statement_index: u32,
     },
-    Finished {
+    /// A server notice or warning raised by a statement.
+    Notice {
+        statement_index: u32,
+        notice: Notice,
+    },
+    /// One statement ended. When `error` is set, the script stopped there
+    /// and a `failed` event follows.
+    StatementDone {
+        statement_index: u32,
         /// Present when the statement returned rows.
         result_id: Option<String>,
         row_count: u64,
         rows_affected: Option<u64>,
         elapsed_ms: u64,
-        /// The row cap stopped the read early.
+        truncated: bool,
+        error: Option<QueryError>,
+    },
+    /// Every statement ran. Summarizes the query: the last result, the
+    /// total affected rows, and whether any result was truncated.
+    Finished {
+        /// Present when the last row-returning statement returned rows.
+        result_id: Option<String>,
+        row_count: u64,
+        rows_affected: Option<u64>,
+        elapsed_ms: u64,
+        /// The row cap stopped a read early.
         truncated: bool,
     },
     Failed {
         error: QueryError,
         elapsed_ms: u64,
+        /// The statement that failed, when one had started.
+        #[serde(default)]
+        statement_index: Option<u32>,
     },
+}
+
+/// What kind of statement ran, for labels in the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum StatementKind {
+    Select,
+    Dml,
+    Ddl,
+    Tx,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Notice {
+    pub severity: NoticeSeverity,
+    pub message: String,
+    pub sqlstate: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum NoticeSeverity {
+    Info,
+    Warning,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

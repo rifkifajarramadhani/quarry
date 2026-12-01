@@ -1,0 +1,44 @@
+[
+  {
+    "kind": "started",
+    "queryId": "q-1"
+  },
+  {
+    "columns": [
+      {
+        "name": "id",
+        "typeName": "INTEGER"
+      }
+    ],
+    "kind": "columns",
+    "queryId": "q-1",
+    "resultId": "r-1"
+  },
+  {
+    "elapsedMs": 100,
+    "kind": "progress",
+    "queryId": "q-1",
+    "resultId": "r-1",
+    "rowCount": 1024
+  },
+  {
+    "elapsedMs": 140,
+    "kind": "finished",
+    "queryId": "q-1",
+    "resultId": "r-1",
+    "rowCount": 2000,
+    "rowsAffected": null,
+    "truncated": false
+  },
+  {
+    "elapsedMs": 2,
+    "error": {
+      "code": "SQL_ERROR",
+      "message": "near \"SELEC\": syntax error",
+      "position": 1,
+      "sqlstate": null
+    },
+    "kind": "failed",
+    "queryId": "q-2"
+  }
+]

@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use dbcore_domain::{Capabilities, ConnectConfig, DriverKind, SqliteConfig};
-use dbcore_engine::{QueryEvent, QueryEventKind};
+use dbcore_domain::{Capabilities, ConnectConfig, DriverKind, NoticeSeverity, SqliteConfig};
+use dbcore_engine::{QueryEvent, QueryEventKind, StatementKind};
 use dbcore_protocol as wire;
 
 pub fn connect_config(config: wire::ConnectConfig) -> ConnectConfig {
@@ -37,7 +37,17 @@ pub const fn capabilities(caps: Capabilities) -> wire::Capabilities {
 pub fn query_event(event: QueryEvent) -> wire::QueryEventParams {
     let event_dto = match event.kind {
         QueryEventKind::Started => wire::QueryEvent::Started {},
-        QueryEventKind::Columns { result_id, columns } => wire::QueryEvent::Columns {
+        QueryEventKind::StatementStarted { statement, kind } => {
+            wire::QueryEvent::StatementStarted {
+                statement_index: index(statement),
+                statement_kind: statement_kind(kind),
+            }
+        }
+        QueryEventKind::Columns {
+            statement,
+            result_id,
+            columns,
+        } => wire::QueryEvent::Columns {
             result_id: result_id.to_string(),
             columns: columns
                 .into_iter()
@@ -46,8 +56,10 @@ pub fn query_event(event: QueryEvent) -> wire::QueryEventParams {
                     type_name: c.type_name,
                 })
                 .collect(),
+            statement_index: index(statement),
         },
         QueryEventKind::Progress {
+            statement,
             result_id,
             rows,
             elapsed,
@@ -55,6 +67,35 @@ pub fn query_event(event: QueryEvent) -> wire::QueryEventParams {
             result_id: result_id.to_string(),
             row_count: rows,
             elapsed_ms: millis(elapsed),
+            statement_index: index(statement),
+        },
+        QueryEventKind::Notice { statement, notice } => wire::QueryEvent::Notice {
+            statement_index: index(statement),
+            notice: wire::Notice {
+                severity: match notice.severity {
+                    NoticeSeverity::Info => wire::NoticeSeverity::Info,
+                    NoticeSeverity::Warning => wire::NoticeSeverity::Warning,
+                },
+                message: notice.message,
+                sqlstate: notice.sqlstate,
+            },
+        },
+        QueryEventKind::StatementDone {
+            statement,
+            result_id,
+            rows,
+            rows_affected,
+            elapsed,
+            truncated,
+            error,
+        } => wire::QueryEvent::StatementDone {
+            statement_index: index(statement),
+            result_id: result_id.map(|id| id.to_string()),
+            row_count: rows,
+            rows_affected,
+            elapsed_ms: millis(elapsed),
+            truncated,
+            error: error.as_ref().map(wire::QueryError::from),
         },
         QueryEventKind::Finished {
             result_id,
@@ -69,15 +110,36 @@ pub fn query_event(event: QueryEvent) -> wire::QueryEventParams {
             elapsed_ms: millis(elapsed),
             truncated,
         },
-        QueryEventKind::Failed { error, elapsed } => wire::QueryEvent::Failed {
+        QueryEventKind::Failed {
+            error,
+            elapsed,
+            statement,
+        } => wire::QueryEvent::Failed {
             error: wire::QueryError::from(&error),
             elapsed_ms: millis(elapsed),
+            statement_index: statement.map(index),
         },
     };
     wire::QueryEventParams {
         query_id: event.query_id.to_string(),
         event: event_dto,
     }
+}
+
+const fn statement_kind(kind: StatementKind) -> wire::StatementKind {
+    match kind {
+        StatementKind::Select => wire::StatementKind::Select,
+        StatementKind::Dml => wire::StatementKind::Dml,
+        StatementKind::Ddl => wire::StatementKind::Ddl,
+        StatementKind::Tx => wire::StatementKind::Tx,
+        StatementKind::Unknown => wire::StatementKind::Unknown,
+    }
+}
+
+/// Statement indexes fit in `u32`: a script cannot hold four billion
+/// statements in a JSON message.
+fn index(statement: usize) -> u32 {
+    u32::try_from(statement).unwrap_or(u32::MAX)
 }
 
 fn millis(duration: Duration) -> u64 {

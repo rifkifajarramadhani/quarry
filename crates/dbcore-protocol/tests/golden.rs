@@ -1,7 +1,8 @@
 //! Golden JSON fixtures pin the wire shapes. A failing test here means the
 //! protocol changed: keep changes additive, then refresh the fixtures with
 //! `UPDATE_FIXTURES=1 cargo test -p dbcore-protocol --test golden` and review
-//! the diff.
+//! the diff. Fixtures named `*_phase0` are frozen to prove old payloads
+//! still parse; never regenerate them.
 
 use std::path::PathBuf;
 
@@ -9,8 +10,8 @@ use dbcore_protocol::{
     BinaryPreview, CancelParams, Capabilities, Cell, Column, ConnectParams, ConnectResult,
     DriverName, ErrorCode, ErrorData, ExecuteParams, ExecuteResult, FetchCellParams,
     FetchCellResult, FetchRowsParams, FetchRowsResult, FullCell, InitializeParams,
-    InitializeResult, LspServerCapabilities, QueryError, QueryEvent, QueryEventParams, ServerInfo,
-    TextRange, TruncatedText,
+    InitializeResult, LspServerCapabilities, Notice, NoticeSeverity, QueryError, QueryEvent,
+    QueryEventParams, ServerInfo, StatementKind, TextRange, TruncatedText,
 };
 use secrecy::ExposeSecret;
 use serde::Serialize;
@@ -129,7 +130,11 @@ fn execute_and_cancel() {
         "execute_result",
         &ExecuteResult {
             query_id: "q-1".into(),
-            statement_range: TextRange { start: 10, end: 18 },
+            statement_range: TextRange { start: 0, end: 18 },
+            statements: vec![
+                TextRange { start: 0, end: 8 },
+                TextRange { start: 10, end: 18 },
+            ],
         },
     );
     assert_golden(
@@ -155,6 +160,7 @@ fn query_events() {
                     name: "id".into(),
                     type_name: Some("INTEGER".into()),
                 }],
+                statement_index: 0,
             },
         },
         QueryEventParams {
@@ -163,6 +169,7 @@ fn query_events() {
                 result_id: "r-1".into(),
                 row_count: 1024,
                 elapsed_ms: 100,
+                statement_index: 0,
             },
         },
         QueryEventParams {
@@ -185,10 +192,65 @@ fn query_events() {
                     position: Some(1),
                 },
                 elapsed_ms: 2,
+                statement_index: Some(1),
+            },
+        },
+        QueryEventParams {
+            query_id: "q-2".into(),
+            event: QueryEvent::StatementStarted {
+                statement_index: 1,
+                statement_kind: StatementKind::Dml,
+            },
+        },
+        QueryEventParams {
+            query_id: "q-2".into(),
+            event: QueryEvent::Notice {
+                statement_index: 1,
+                notice: Notice {
+                    severity: NoticeSeverity::Warning,
+                    message: "table \"t\" does not exist, skipping".into(),
+                    sqlstate: Some("00000".into()),
+                },
+            },
+        },
+        QueryEventParams {
+            query_id: "q-2".into(),
+            event: QueryEvent::StatementDone {
+                statement_index: 1,
+                result_id: None,
+                row_count: 0,
+                rows_affected: Some(3),
+                elapsed_ms: 4,
+                truncated: false,
+                error: None,
             },
         },
     ];
     assert_golden("query_events", &events);
+}
+
+#[test]
+fn phase_zero_payloads_still_parse() {
+    // Frozen copies of the Phase 0 fixtures; never regenerate these.
+    let events: Vec<QueryEventParams> =
+        serde_json::from_value(read_fixture("query_events_phase0")).unwrap();
+    assert!(matches!(
+        events[1].event,
+        QueryEvent::Columns {
+            statement_index: 0,
+            ..
+        }
+    ));
+    assert!(matches!(
+        events[4].event,
+        QueryEvent::Failed {
+            statement_index: None,
+            ..
+        }
+    ));
+    let result: ExecuteResult =
+        serde_json::from_value(read_fixture("execute_result_phase0")).unwrap();
+    assert!(result.statements.is_empty());
 }
 
 #[test]

@@ -26,6 +26,28 @@ pub fn byte_to_utf16(text: &str, byte_offset: usize) -> Option<usize> {
     Some(prefix.chars().map(char::len_utf16).sum())
 }
 
+/// Converts ascending byte offsets into UTF-16 offsets in one pass over
+/// `text`. Returns `None` when an offset is not a character boundary or the
+/// offsets are not sorted.
+#[must_use]
+pub fn bytes_to_utf16_sorted(text: &str, byte_offsets: &[usize]) -> Option<Vec<usize>> {
+    let mut out = Vec::with_capacity(byte_offsets.len());
+    let mut byte = 0;
+    let mut units = 0;
+    for &target in byte_offsets {
+        if target < byte || !text.is_char_boundary(target) {
+            return None;
+        }
+        units += text[byte..target]
+            .chars()
+            .map(char::len_utf16)
+            .sum::<usize>();
+        byte = target;
+        out.push(units);
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -45,5 +67,11 @@ mod tests {
             assert_eq!(byte_to_utf16(text, bytes), Some(units));
         }
         assert_eq!(byte_to_utf16(text, 2), None, "not a char boundary");
+        assert_eq!(
+            bytes_to_utf16_sorted(text, &[0, 1, 3, 3, 7, 8]),
+            Some(vec![0, 1, 2, 2, 4, 5])
+        );
+        assert_eq!(bytes_to_utf16_sorted(text, &[3, 1]), None, "unsorted");
+        assert_eq!(bytes_to_utf16_sorted(text, &[2]), None, "not a boundary");
     }
 }
