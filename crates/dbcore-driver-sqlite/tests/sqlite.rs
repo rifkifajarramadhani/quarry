@@ -308,7 +308,10 @@ async fn introspects_tables_views_and_columns() {
         .collect();
     assert_eq!(
         details,
-        [("id", Some("INTEGER")), ("name", Some("TEXT NOT NULL"))]
+        [
+            ("id", Some("INTEGER PRIMARY KEY")),
+            ("name", Some("TEXT NOT NULL"))
+        ]
     );
     conn.ping().await.unwrap();
 }

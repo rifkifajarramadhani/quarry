@@ -289,15 +289,18 @@ fn introspect(conn: &Connection, path: &[String]) -> Result<Vec<SchemaNode>, DbE
         }
         [table] => {
             let mut stmt = conn
-                .prepare("SELECT name, type, \"notnull\" FROM pragma_table_info(?1) ORDER BY cid")
+                .prepare(
+                    "SELECT name, type, \"notnull\", pk FROM pragma_table_info(?1) ORDER BY cid",
+                )
                 .map_err(map_error)?;
-            let nodes = stmt
+            let mut nodes = stmt
                 .query_map([table], |row| {
-                    let type_name: String = row.get(1)?;
-                    let not_null: bool = row.get(2)?;
-                    let mut detail = type_name;
-                    if not_null {
+                    let mut detail: String = row.get(1)?;
+                    if row.get::<_, bool>(2)? {
                         detail.push_str(" NOT NULL");
+                    }
+                    if row.get::<_, i64>(3)? > 0 {
+                        detail.push_str(" PRIMARY KEY");
                     }
                     Ok(SchemaNode {
                         kind: SchemaNodeKind::Column,
@@ -309,6 +312,65 @@ fn introspect(conn: &Connection, path: &[String]) -> Result<Vec<SchemaNode>, DbE
                 .map_err(map_error)?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(map_error)?;
+
+            // Indexes, with the indexed columns as detail. Automatic indexes
+            // for PRIMARY KEY/UNIQUE constraints are included: they matter
+            // when reading a query plan.
+            let mut stmt = conn
+                .prepare(
+                    "SELECT il.name, il.\"unique\", \
+                            (SELECT group_concat(ii.name, ', ') FROM pragma_index_info(il.name) ii) \
+                     FROM pragma_index_list(?1) il ORDER BY il.name",
+                )
+                .map_err(map_error)?;
+            let indexes = stmt
+                .query_map([table], |row| {
+                    let unique: bool = row.get(1)?;
+                    let columns: Option<String> = row.get(2)?;
+                    let columns = columns.unwrap_or_default();
+                    Ok(SchemaNode {
+                        kind: SchemaNodeKind::Index,
+                        name: row.get(0)?,
+                        detail: Some(if unique {
+                            format!("UNIQUE ({columns})")
+                        } else {
+                            format!("({columns})")
+                        }),
+                        has_children: false,
+                    })
+                })
+                .map_err(map_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(map_error)?;
+            nodes.extend(indexes);
+
+            // Foreign keys are unnamed in SQLite; name them by id and target.
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, \"table\", group_concat(\"from\", ', '), group_concat(\"to\", ', ') \
+                     FROM pragma_foreign_key_list(?1) GROUP BY id, \"table\" ORDER BY id",
+                )
+                .map_err(map_error)?;
+            let foreign_keys = stmt
+                .query_map([table], |row| {
+                    let id: i64 = row.get(0)?;
+                    let target: String = row.get(1)?;
+                    let from: String = row.get(2)?;
+                    let to: Option<String> = row.get(3)?;
+                    Ok(SchemaNode {
+                        kind: SchemaNodeKind::ForeignKey,
+                        name: format!("fk_{id}_{target}"),
+                        detail: Some(format!(
+                            "FOREIGN KEY ({from}) REFERENCES {target}({})",
+                            to.unwrap_or_default()
+                        )),
+                        has_children: false,
+                    })
+                })
+                .map_err(map_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(map_error)?;
+            nodes.extend(foreign_keys);
             Ok(nodes)
         }
         _ => Ok(Vec::new()),
