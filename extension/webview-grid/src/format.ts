@@ -13,7 +13,18 @@ export interface FormattedCell {
 /** Characters shown per cell before the text is cut. */
 export const MAX_CELL_CHARS = 1000;
 
-const NUMERIC_TEXT = /^-?\d+(\.\d+)?$/;
+const NUMERIC_TEXT = /^[+-]?\d+(\.\d+)?([eE][+-]?\d+)?$/;
+const NON_FINITE_TEXT = new Set(["NaN", "Infinity", "-Infinity"]);
+const NUMERIC_TYPE =
+  /(^|[^a-z])(int|int2|int4|int8|tinyint|smallint|mediumint|bigint|integer|numeric|decimal|real|float|float4|float8|double|money|oid|serial|bigserial|smallserial|longlong|long|short|tiny|int24|year)([^a-z]|$)/i;
+
+/** Whether a database column type represents numeric values (for alignment). */
+export function isNumericTypeName(typeName: string | null | undefined): boolean | undefined {
+  if (!typeName) {
+    return undefined;
+  }
+  return NUMERIC_TYPE.test(typeName);
+}
 
 function formatBytes(len: number): string {
   if (len < 1024) {
@@ -22,14 +33,18 @@ function formatBytes(len: number): string {
   if (len < 1024 * 1024) {
     return `${(len / 1024).toFixed(1)} KB`;
   }
-  return `${(len / (1024 * 1024)).toFixed(1)} MB`;
+  if (len < 1024 * 1024 * 1024) {
+    return `${(len / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${(len / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
 
 /**
  * Turns a wire cell into display text. Large integers and decimals arrive as
- * strings and stay exact; they still align as numbers.
+ * strings and stay exact; they align as numbers based on the column type when
+ * available, or by value shape when the column has no declared type.
  */
-export function formatCell(cell: Cell): FormattedCell {
+export function formatCell(cell: Cell, columnNumeric?: boolean): FormattedCell {
   if (cell === null) {
     return { text: "NULL", kind: "null" };
   }
@@ -40,7 +55,11 @@ export function formatCell(cell: Cell): FormattedCell {
       return { text: String(cell), kind: "number" };
     case "string": {
       const text = cell.length > MAX_CELL_CHARS ? `${cell.slice(0, MAX_CELL_CHARS)}…` : cell;
-      return { text, kind: NUMERIC_TEXT.test(cell) ? "number" : "text" };
+      const numeric =
+        columnNumeric !== undefined
+          ? columnNumeric
+          : cell.length <= 64 && (NUMERIC_TEXT.test(cell) || NON_FINITE_TEXT.has(cell));
+      return { text, kind: numeric ? "number" : "text" };
     }
     default:
       if ("truncated" in cell) {

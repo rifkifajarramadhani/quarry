@@ -1,6 +1,15 @@
 /* Only --vscode-* theme variables, so light, dark, and high-contrast themes work. */
-:root {
-  color-scheme: light dark;
+body.vscode-light {
+  color-scheme: light;
+}
+
+body.vscode-dark,
+body.vscode-high-contrast {
+  color-scheme: dark;
+}
+
+body.vscode-high-contrast-light {
+  color-scheme: light;
 }
 
 body {
@@ -30,16 +39,12 @@ kbd {
   height: 100vh;
 }
 
-.header,
-.pager {
+.header {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 4px 8px;
   min-height: 24px;
-}
-
-.header {
   border-bottom: 1px solid var(--vscode-panel-border);
 }
 
@@ -62,6 +67,7 @@ kbd {
 }
 
 .badge {
+  flex-shrink: 0;
   padding: 0 6px;
   border-radius: 8px;
   background: var(--vscode-badge-background);
@@ -92,8 +98,7 @@ button:focus-visible {
   outline-offset: 1px;
 }
 
-.error,
-.notice {
+.error {
   margin: 6px 8px;
   padding: 6px 8px;
   border-left: 3px solid var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground));
@@ -124,7 +129,7 @@ button:focus-visible {
 .result-tabs button {
   white-space: nowrap;
 }
-.result-tabs button[aria-pressed="true"] {
+.result-tabs button[aria-selected="true"] {
   border-bottom-color: var(--vscode-focusBorder);
   background: var(--vscode-list-activeSelectionBackground);
   color: var(--vscode-list-activeSelectionForeground);

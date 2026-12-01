@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { formatCell, formatCount, formatDuration, MAX_CELL_CHARS } from "./format";
+import {
+  formatCell,
+  formatCount,
+  formatDuration,
+  isNumericTypeName,
+  MAX_CELL_CHARS,
+} from "./format";
 
 describe("formatCell", () => {
   it("keeps NULL distinct from an empty string", () => {
@@ -11,8 +17,25 @@ describe("formatCell", () => {
   it("keeps large integers and decimals exact and numeric", () => {
     expect(formatCell("9007199254740993")).toEqual({ text: "9007199254740993", kind: "number" });
     expect(formatCell("-12.3400")).toEqual({ text: "-12.3400", kind: "number" });
+    expect(formatCell("1.23e+10")).toEqual({ text: "1.23e+10", kind: "number" });
+    expect(formatCell("NaN")).toEqual({ text: "NaN", kind: "number" });
     expect(formatCell(42)).toEqual({ text: "42", kind: "number" });
     expect(formatCell(2.5)).toEqual({ text: "2.5", kind: "number" });
+  });
+
+  it("uses declared column types to avoid right-aligning numeric-looking text", () => {
+    expect(isNumericTypeName("varchar")).toBe(false);
+    expect(isNumericTypeName("numeric")).toBe(true);
+    expect(isNumericTypeName("LONGLONG")).toBe(true);
+    expect(isNumericTypeName(null)).toBeUndefined();
+    expect(formatCell("02138", isNumericTypeName("varchar"))).toEqual({
+      text: "02138",
+      kind: "text",
+    });
+    expect(formatCell("9007199254740993", isNumericTypeName("bigint"))).toEqual({
+      text: "9007199254740993",
+      kind: "number",
+    });
   });
 
   it("renders markup as plain text", () => {

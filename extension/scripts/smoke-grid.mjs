@@ -17,8 +17,9 @@ try {
     harness,
     `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src file:; script-src file:; img-src file: data:; font-src file:;">
 <link rel="stylesheet" href="${new URL("grid.css", bundle)}">
-</head><body><div id="root"></div>
+</head><body class="vscode-dark"><div id="root"></div>
 <script src="${new URL("grid.js", bundle)}"></script></body></html>`,
   );
   const page = await browser.newPage({ viewport: { width: 900, height: 500 } });
@@ -87,7 +88,7 @@ try {
             { length: Math.min(message.limit, totalKnown - message.offset) },
             (_, i) => [
               message.offset + i + 1,
-              { preview: "long payload", len: 100_000, truncated: true },
+              { preview: "<script>long payload</script>", len: 100_000, truncated: true },
             ],
           );
           send({ ...message, type: "rows", rows, totalKnown, complete: true });
@@ -96,7 +97,7 @@ try {
     });
   });
   await page.goto(pathToFileURL(harness).href);
-  await page.getByRole("button", { name: "Result 1" }).click();
+  await page.getByRole("tab", { name: "Result 1" }).click();
   await page.waitForFunction(() =>
     window.quarryTestOutbox.some(
       (message) =>
@@ -108,13 +109,22 @@ try {
   const box = await canvas.boundingBox();
   assert(box && box.height > 100, "grid has a usable viewport");
   await page.locator('[role="gridcell"]').filter({ hasText: /^1$/ }).waitFor({ state: "attached" });
+  await page
+    .locator('[role="gridcell"]')
+    .filter({ hasText: "<script>long payload</script>" })
+    .first()
+    .waitFor({ state: "attached" });
   await page.evaluate(() => {
     window.addEventListener("copy", (event) => {
       const copied = event.clipboardData?.getData("text/plain");
+      const html = event.clipboardData?.getData("text/html");
       if (copied) window.quarryTestCopied = copied;
+      window.quarryTestCopiedHtml = html ?? "";
     });
   });
-  await page.mouse.click(box.x + 100, box.y + 48);
+  // Select column 1 (Payload) and copy; verify plain text intact and HTML stripped.
+  await page.mouse.click(box.x + 240, box.y + 48);
+  await page.locator('[role="gridcell"][aria-selected="true"]').waitFor({ state: "attached" });
   await page.keyboard.press("Control+c");
   await page
     .waitForFunction(() => window.quarryTestCopied !== undefined, undefined, { timeout: 2000 })
@@ -126,15 +136,16 @@ try {
       }));
       assert.fail(`Grid copy did not produce text: ${JSON.stringify(state)}`);
     });
-  assert.equal(await page.evaluate(() => window.quarryTestCopied), "1");
+  assert.equal(await page.evaluate(() => window.quarryTestCopied), "<script>long payload</script>");
+  assert.equal(await page.evaluate(() => window.quarryTestCopiedHtml), "");
   await page.getByRole("button", { name: "Inspect cell" }).click();
   await page.waitForFunction(() =>
-    window.quarryTestOutbox.some((message) => message.type === "inspect"),
+    window.quarryTestOutbox.some((message) => message.type === "inspect" && message.column === 1),
   );
   await page.getByRole("button", { name: "Widen selected column" }).click();
   await page.waitForFunction(() => {
     const state = JSON.parse(sessionStorage.getItem("grid") ?? "{}");
-    return state.positions?.first?.widths?.[0] > 160;
+    return state.positions?.first?.widths?.[1] > 100;
   });
   await page.locator(".dvn-scroller").evaluate((node) => {
     node.scrollTop = node.scrollHeight;
@@ -144,10 +155,19 @@ try {
       (message) => message.type === "fetchRows" && message.offset >= 999_000,
     ),
   );
+  await page
+    .locator('[role="gridcell"]')
+    .filter({ hasText: /^1000000$/ })
+    .waitFor({ state: "attached" });
+  // Allow debounced scroll persistence to flush before reload.
+  await page.waitForFunction(() => {
+    const state = JSON.parse(sessionStorage.getItem("grid") ?? "{}");
+    return state.positions?.first?.row >= 999_000;
+  });
   assert(await page.getByText("Showing first 1,000,000 rows").isVisible());
-  await page.getByRole("button", { name: "Messages" }).click();
+  await page.getByRole("tab", { name: "Messages" }).click();
   assert(await page.getByText("Statement 1 · 1,000,000 rows · 12 ms").isVisible());
-  await page.getByRole("button", { name: "Result 1" }).click();
+  await page.getByRole("tab", { name: "Result 1" }).click();
   await page.reload();
   await page.waitForFunction(() =>
     window.quarryTestOutbox.some(
@@ -155,6 +175,10 @@ try {
         message.type === "fetchRows" && message.resultId === "first" && message.offset >= 999_000,
     ),
   );
+  await page.waitForFunction(() => {
+    const scroller = document.querySelector(".dvn-scroller");
+    return scroller && scroller.scrollTop > 1000;
+  });
   for (const theme of ["vscode-light", "vscode-dark", "vscode-high-contrast"]) {
     await page.evaluate((themeClass) => {
       const foreground = themeClass === "vscode-light" ? "#202020" : "#ffffff";
@@ -165,6 +189,8 @@ try {
         themeClass === "vscode-light" ? "#ffffff" : "#202020",
       );
     }, theme);
+    const scheme = await page.evaluate(() => getComputedStyle(document.body).colorScheme);
+    assert.equal(scheme, theme === "vscode-light" ? "light" : "dark");
     assert(await canvas.isVisible(), `canvas stays visible in ${theme}`);
   }
   assert.deepEqual(failures, []);

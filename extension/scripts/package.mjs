@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,8 +49,15 @@ if (!source) {
   );
   source = join(targetDirectory, rustTarget, "release", executable);
 }
-const binary = join(extensionDir, "bin", executable);
-mkdirSync(dirname(binary), { recursive: true });
+const binDir = join(extensionDir, "bin");
+const binary = join(binDir, executable);
+mkdirSync(binDir, { recursive: true });
+// Remove any leftover binary for another OS before staging this target.
+for (const stale of ["dbcored", "dbcored.exe"]) {
+  if (stale !== executable) {
+    rmSync(join(binDir, stale), { force: true });
+  }
+}
 if (source !== binary) {
   copyFileSync(source, binary);
 }
