@@ -1,0 +1,50 @@
+Quarry Phase 1 remote QA
+Git revision: f12030877f4c047b371ba326ff331726765ea741
+VS Code 1.148.0 (Linux x64 desktop)
+Remote - SSH 0.124.0 with Ubuntu 24.04
+Dev Containers 0.459.1 with Debian Bookworm
+PostgreSQL 17.12 (Debian 17.12-1.pgdg13+1)
+Package SHA-256: 17c0456807042d3dcf2adbec7bfc2b18e09555a07dd6715e618c11342b813240
+
+[fixture-auth]
+PASS fixture rejects passwordless PostgreSQL clients over the workspace network
+
+[ssh-first]
+PASS editor-to-grid marker, authenticated role and container-side client IP 172.20.0.3
+PASS remote process /proc/562 /root/.vscode-server/extensions/quarry-dev.quarry-0.1.0/bin/dbcored
+
+[ssh-reload]
+PASS editor-to-grid marker, authenticated role and container-side client IP 172.20.0.3
+PASS remote process /proc/829 /root/.vscode-server/extensions/quarry-dev.quarry-0.1.0/bin/dbcored
+PASS post-reload query used the saved password
+
+[dev-first]
+PASS connection wizard masked the disposable password
+PASS editor-to-grid marker, authenticated role and container-side client IP 172.20.0.4
+PASS remote process /proc/1402 /root/.vscode-server/extensions/quarry-dev.quarry-0.1.0/bin/dbcored
+
+[dev-reload]
+PASS editor-to-grid marker, authenticated role and container-side client IP 172.20.0.4
+PASS remote process /proc/1941 /root/.vscode-server/extensions/quarry-dev.quarry-0.1.0/bin/dbcored
+PASS post-reload query used the saved password
+
+[credentials]
+PASS ssh saved its own encrypted SecretStorage entry in the desktop profile
+PASS dev saved its own encrypted SecretStorage entry in the desktop profile
+PASS ssh scanned 40 remote VS Code state, log and workspace files, plus sidecar args and environment
+PASS dev scanned 56 remote VS Code state, log and workspace files, plus sidecar args and environment
+PASS synthetic password absent from inspected desktop logs
+
+[pickers]
+FAIL ssh CSV at /workspace/quarry-qa-output.csv: Error: Choose a path on the remote workspace filesystem: the Quarry core runs remotely and cannot write to a local file path.
+CHECK no CSV file written on either side
+FAIL ssh SQLite at /workspace/remote-fixture.sqlite: Error: Choose a database path on the remote workspace filesystem: the Quarry core runs remotely.
+FAIL dev CSV at /workspace/quarry-qa-output.csv: Error: Choose a path on the remote workspace filesystem: the Quarry core runs remotely and cannot write to a local file path.
+CHECK no CSV file written on either side
+FAIL dev SQLite at /workspace/remote-fixture.sqlite: Error: Choose a database path on the remote workspace filesystem: the Quarry core runs remotely.
+
+[window-close]
+PASS both remote windows closed, both workspace-side sidecars exited, and PostgreSQL reported zero remaining TCP sessions for the fixture role
+
+[WSL]
+BLOCKED: No Windows/WSL host was available.
