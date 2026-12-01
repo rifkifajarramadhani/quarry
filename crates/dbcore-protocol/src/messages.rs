@@ -337,6 +337,13 @@ pub enum NoticeSeverity {
 pub struct Column {
     pub name: String,
     pub type_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub nullable: Option<bool>,
+    /// Reserved for grid editing and schema hints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub is_primary_key: Option<bool>,
 }
 
 // ---------------------------------------------------------------------------

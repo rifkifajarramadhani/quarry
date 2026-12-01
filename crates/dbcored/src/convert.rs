@@ -82,6 +82,8 @@ pub fn query_event(event: QueryEvent) -> wire::QueryEventParams {
                 .map(|c| wire::Column {
                     name: c.name,
                     type_name: c.type_name,
+                    nullable: c.nullable,
+                    is_primary_key: c.is_primary_key,
                 })
                 .collect(),
             statement_index: index(statement),

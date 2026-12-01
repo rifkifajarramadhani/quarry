@@ -189,6 +189,8 @@ fn query_events() {
                 columns: vec![Column {
                     name: "id".into(),
                     type_name: Some("INTEGER".into()),
+                    nullable: None,
+                    is_primary_key: None,
                 }],
                 statement_index: 0,
             },

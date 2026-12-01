@@ -71,6 +71,9 @@ const TIMESTAMP: &[FormatItem<'_>] =
 const TIMESTAMP_TZ: &[FormatItem<'_>] = format_description!(
     "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond][offset_hour sign:mandatory]:[offset_minute]"
 );
+const TIMESTAMP_TZ_WITH_SECONDS: &[FormatItem<'_>] = format_description!(
+    "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond][offset_hour sign:mandatory]:[offset_minute]:[offset_second]"
+);
 
 impl From<&CellValue> for Cell {
     fn from(value: &CellValue) -> Self {
@@ -146,20 +149,16 @@ impl From<&CellValue> for FullCell {
                 truncated: false,
             },
             CellValue::Bytes(bytes) => {
-                use std::fmt::Write as _;
                 let shown = &bytes[..bytes.len().min(MAX_INSPECT_BINARY_BYTES)];
-                let mut hex = String::with_capacity(shown.len() * 2);
-                for b in shown {
-                    let _ = write!(hex, "{b:02x}");
-                }
                 Self {
-                    text: Some(hex),
+                    text: Some(encode_hex(shown)),
                     binary: true,
                     len: bytes.len() as u64,
                     truncated: shown.len() < bytes.len(),
                 }
             }
             CellValue::Decimal(s) | CellValue::Text(s) | CellValue::Json(s) => full_text(s),
+            CellValue::Array(items) => full_text(&array_text(items)),
             CellValue::Other(other) => full_text(&other.text),
             other => match Cell::from(other) {
                 Cell::Text(text) => full_text(&text),
@@ -192,15 +191,21 @@ fn non_finite(f: f64) -> &'static str {
     }
 }
 
-fn binary_preview(bytes: &[u8]) -> BinaryPreview {
-    use std::fmt::Write as _;
-    let mut preview_hex = String::with_capacity(BINARY_PREVIEW_BYTES * 2);
-    for b in bytes.iter().take(BINARY_PREVIEW_BYTES) {
-        let _ = write!(preview_hex, "{b:02x}");
+fn encode_hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(DIGITS[usize::from(b >> 4)] as char);
+        out.push(DIGITS[usize::from(b & 0x0f)] as char);
     }
+    out
+}
+
+fn binary_preview(bytes: &[u8]) -> BinaryPreview {
+    let shown = &bytes[..bytes.len().min(BINARY_PREVIEW_BYTES)];
     BinaryPreview {
         len: bytes.len() as u64,
-        preview_hex,
+        preview_hex: encode_hex(shown),
     }
 }
 
@@ -220,13 +225,42 @@ fn format_timestamp(ts: PrimitiveDateTime) -> String {
 }
 
 fn format_timestamp_tz(ts: OffsetDateTime) -> String {
-    ts.format(TIMESTAMP_TZ).unwrap_or_else(|_| ts.to_string())
+    let fmt = if ts.offset().seconds_past_minute() == 0 {
+        TIMESTAMP_TZ
+    } else {
+        TIMESTAMP_TZ_WITH_SECONDS
+    };
+    ts.format(fmt).unwrap_or_else(|_| ts.to_string())
 }
 
-/// Renders an array as JSON text, using the same cell rules for elements.
+/// Renders an array as JSON text, preserving nested arrays as arrays rather
+/// than double-encoded strings and keeping full element text.
 fn array_text(items: &[CellValue]) -> String {
-    let cells: Vec<Cell> = items.iter().map(Cell::from).collect();
-    serde_json::to_string(&cells).unwrap_or_else(|_| String::from("[]"))
+    let values: Vec<serde_json::Value> = items.iter().map(array_element_json).collect();
+    serde_json::to_string(&values).unwrap_or_else(|_| String::from("[]"))
+}
+
+fn array_element_json(value: &CellValue) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        CellValue::Null => Value::Null,
+        CellValue::Bool(b) => Value::Bool(*b),
+        CellValue::Int(i) if (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(i) => {
+            Value::Number((*i).into())
+        }
+        CellValue::Int(i) => Value::String(i.to_string()),
+        CellValue::Float(f) => serde_json::Number::from_f64(*f)
+            .map_or_else(|| Value::String(non_finite(*f).to_owned()), Value::Number),
+        CellValue::Decimal(s) | CellValue::Text(s) | CellValue::Json(s) => Value::String(s.clone()),
+        CellValue::Bytes(bytes) => Value::String(format!("\\x{}", encode_hex(bytes))),
+        CellValue::Uuid(u) => Value::String(u.hyphenated().to_string()),
+        CellValue::Date(d) => Value::String(format_date(*d)),
+        CellValue::Time(t) => Value::String(format_time(*t)),
+        CellValue::Timestamp(ts) => Value::String(format_timestamp(*ts)),
+        CellValue::TimestampTz(ts) => Value::String(format_timestamp_tz(*ts)),
+        CellValue::Array(items) => Value::Array(items.iter().map(array_element_json).collect()),
+        CellValue::Other(other) => Value::String(other.text.clone()),
+    }
 }
 
 #[cfg(test)]
@@ -354,6 +388,28 @@ mod tests {
         assert_eq!(
             FullCell::from(&CellValue::Bool(true)).text.as_deref(),
             Some("true")
+        );
+
+        // Large arrays exceeding MAX_CELL_BYTES must retain their full JSON
+        // text in FullCell instead of falling through to "".
+        let large_array = CellValue::Array(vec![CellValue::Text("a".repeat(MAX_CELL_BYTES + 10))]);
+        let full_arr = FullCell::from(&large_array);
+        assert!(!full_arr.binary && !full_arr.truncated);
+        assert!(full_arr.len as usize > MAX_CELL_BYTES);
+        assert!(full_arr.text.unwrap().starts_with("[\"aaaa"));
+
+        // Nested arrays render as nested JSON arrays, not double-encoded strings.
+        let nested = CellValue::Array(vec![CellValue::Array(vec![
+            CellValue::Int(1),
+            CellValue::Null,
+        ])]);
+        assert_eq!(json(&nested), "\"[[1,null]]\"");
+
+        // Sub-minute timezone offsets are preserved.
+        let lmt = datetime!(1900-01-01 12:00:00 +00:09:21);
+        assert_eq!(
+            json(&CellValue::TimestampTz(lmt)),
+            "\"1900-01-01T12:00:00.0+00:09:21\""
         );
     }
 
