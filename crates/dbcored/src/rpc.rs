@@ -101,6 +101,7 @@ impl From<EngineError> for RpcError {
                 ErrorCode::NotFound,
                 err.to_string(),
             ),
+            EngineError::Storage(_) => Self::internal(err.to_string()),
             EngineError::DriverUnavailable(_) | EngineError::InvalidRequest(_) => {
                 Self::invalid_params(err.to_string())
             }

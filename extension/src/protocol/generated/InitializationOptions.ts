@@ -5,6 +5,16 @@
  */
 export type InitializationOptions = { protocolVersion: number,
 /**
- * Where the core may keep temporary files (result spill, Phase 1).
+ * Where the core keeps temporary files: result spill goes under
+ * `<globalStoragePath>/spill`.
  */
-globalStoragePath?: string, };
+globalStoragePath?: string,
+/**
+ * Rows stored per result before it is truncated. Default 1,000,000.
+ */
+maxRows?: number,
+/**
+ * Memory budget for stored rows across all results, in MiB, before
+ * they spill to disk. Default 256.
+ */
+maxMemoryMb?: number, };

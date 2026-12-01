@@ -134,11 +134,11 @@ Phase 0 is complete only when all of the following pass on a clean CI run:
 
 Harden data storage before connecting high-throughput network databases.
 
-- [ ] Upgrade `ResultStore` to 1,024-row chunks held in memory up to `dbclient.results.maxMemoryMB` (default 256 MB)
-- [ ] Spill overflow chunks to temp files under `globalStorageUri` (received during `initialize`) using length-prefixed `postcard`/`bincode` encoding with an in-memory `chunk_no -> file offset` O(1) seek index
-- [ ] Enforce `dbclient.results.maxRows` (default 1,000,000): sink returns `Err(CapReached)`, driver stops reading and triggers `CancelHandle`, result is marked `truncated: true`
-- [ ] Preserve async backpressure in `RowSink::row` so slow disk spill slows DB reads instead of growing unbounded buffers
-- [ ] Implement global result LRU eviction (default 20 results), automatic cleanup of temp spill files on `disposeResult`, session disconnect, sidecar startup (stale temp cleanup), and graceful shutdown
+- [x] Upgrade `ResultStore` to 1,024-row chunks held in memory up to `dbclient.results.maxMemoryMB` (default 256 MB)
+- [x] Spill overflow chunks to temp files under `globalStorageUri` (received during `initialize`) using a length-prefixed binary chunk encoding with an in-memory `chunk_no -> file offset` O(1) seek index (a small tag-plus-payload codec in `dbcore-engine` replaced `postcard`/`bincode`, so the domain `Value` needs no `serde`)
+- [x] Enforce `dbclient.results.maxRows` (default 1,000,000): sink returns `Err(CapReached)`, driver stops reading and triggers `CancelHandle`, result is marked `truncated: true`
+- [x] Preserve async backpressure in `RowSink::row` so slow disk spill slows DB reads instead of growing unbounded buffers
+- [x] Implement global result LRU eviction (default 20 results), automatic cleanup of temp spill files on `disposeResult`, session disconnect, sidecar startup (stale temp cleanup), and graceful shutdown
 - [ ] Implement large-cell truncation (`> 64 KB`) and binary preview (`{ len, preview_hex }` for first 64 bytes) in page payloads, plus an on-demand `db/fetchCell` RPC for full cell inspection
 - [ ] Prove spill, cap, truncation, backpressure, and LRU eviction deterministically with `FakeDriver` unit tests
 

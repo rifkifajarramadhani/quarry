@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use dbcore_domain::{ConnectConfig, Credentials, SqliteConfig};
 use dbcore_engine::{
-    DEFAULT_CHUNK_ROWS, DriverRegistry, EngineConfig, ExecTarget, QueryEvent, QueryEventKind,
-    QueryEventSink, ResultStore, SessionId, SessionManager,
+    DriverRegistry, EngineConfig, ExecTarget, QueryEvent, QueryEventKind, QueryEventSink,
+    ResultStore, SessionId, SessionManager, StoreConfig,
 };
 use dbcore_protocol::Cell;
 use tokio::sync::mpsc;
@@ -34,7 +34,7 @@ impl QueryEventSink for ChannelEvents {
 }
 
 pub async fn run(registry: DriverRegistry) -> io::Result<()> {
-    let results = Arc::new(ResultStore::new(DEFAULT_CHUNK_ROWS));
+    let results = Arc::new(ResultStore::new(StoreConfig::default()));
     let (tx, mut events) = mpsc::unbounded_channel();
     let engine = SessionManager::new(
         registry,

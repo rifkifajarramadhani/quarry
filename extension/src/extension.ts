@@ -18,9 +18,14 @@ function config(): vscode.WorkspaceConfiguration {
   return vscode.workspace.getConfiguration("dbclient");
 }
 
+/** Reads a positive integer setting, clamped to `[min, max]`. */
+function intSetting(key: string, fallback: number, min: number, max: number): number {
+  const value = config().get<number>(key, fallback);
+  return Number.isInteger(value) ? Math.min(Math.max(value, min), max) : fallback;
+}
+
 function pageSize(): number {
-  const value = config().get<number>("results.pageSize", 200);
-  return Number.isInteger(value) ? Math.min(Math.max(value, 1), MAX_PAGE_LIMIT) : 200;
+  return intSetting("results.pageSize", 200, 1, MAX_PAGE_LIMIT);
 }
 
 export function activate(context: vscode.ExtensionContext): TestApi | undefined {
@@ -29,12 +34,15 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   let sessions: Sessions | undefined;
   const core = new CoreClient(
     context.extensionPath,
+    context.globalStorageUri.fsPath,
     output,
     () => {
       const level = config().get<string>("core.logLevel", "info");
       return {
         path: config().get<string>("core.path", ""),
         logLevel: LOG_LEVELS.has(level) ? level : "info",
+        maxRows: intSetting("results.maxRows", 1_000_000, 1, Number.MAX_SAFE_INTEGER),
+        maxMemoryMb: intSetting("results.maxMemoryMB", 256, 16, 65_536),
       };
     },
     () => sessions?.hasSessions() ?? false,

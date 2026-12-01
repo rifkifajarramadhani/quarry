@@ -104,6 +104,19 @@
           "minimum": 1,
           "maximum": 2000,
           "description": "Rows per page in the results panel."
+        },
+        "dbclient.results.maxRows": {
+          "type": "integer",
+          "default": 1000000,
+          "minimum": 1,
+          "markdownDescription": "Rows stored per result. A query that returns more is cut at this many rows and marked truncated. Takes effect after **DB Client: Restart Core**."
+        },
+        "dbclient.results.maxMemoryMB": {
+          "type": "integer",
+          "default": 256,
+          "minimum": 16,
+          "maximum": 65536,
+          "markdownDescription": "Memory the core uses for stored rows, across all results, before it spills them to temporary files in the extension's storage folder. Takes effect after **DB Client: Restart Core**."
         }
       }
     }

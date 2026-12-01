@@ -3,14 +3,15 @@
 //! single writer task so frames never interleave.
 
 use std::panic::AssertUnwindSafe;
-use std::sync::Arc;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use dbcore_domain::{Credentials, SecretString};
 use dbcore_engine::{
-    DEFAULT_CHUNK_ROWS, DriverRegistry, EngineConfig, ExecTarget, PreparedExecution, QueryEvent,
-    QueryEventSink, QueryId, ResultId, ResultStore, SessionId, SessionManager,
+    DriverRegistry, EngineConfig, ExecTarget, PreparedExecution, QueryEvent, QueryEventSink,
+    QueryId, ResultId, ResultStore, SessionId, SessionManager, StoreConfig,
 };
 use dbcore_protocol::{
     self as wire, Cell, ErrorCode, MAX_PAGE_LIMIT, PROTOCOL_VERSION, methods, rpc_codes,
@@ -73,11 +74,18 @@ impl QueryEventSink for EventForwarder {
 
 #[derive(Debug)]
 struct Server {
+    /// Built by `initialize`, which carries the storage location and limits.
+    core: OnceLock<Core>,
+    /// Moved into the engine by `initialize`.
+    registry: Mutex<Option<DriverRegistry>>,
+    out: Outbox,
+    shutdown_requested: AtomicBool,
+}
+
+#[derive(Debug)]
+struct Core {
     engine: SessionManager,
     results: Arc<ResultStore>,
-    out: Outbox,
-    initialized: AtomicBool,
-    shutdown_requested: AtomicBool,
 }
 
 enum Flow {
@@ -104,18 +112,10 @@ where
     });
 
     let out = Outbox(tx);
-    let results = Arc::new(ResultStore::new(DEFAULT_CHUNK_ROWS));
-    let engine = SessionManager::new(
-        registry,
-        results.clone(),
-        Arc::new(EventForwarder(out.clone())),
-        EngineConfig::default(),
-    );
     let server = Arc::new(Server {
-        engine,
-        results,
+        core: OnceLock::new(),
+        registry: Mutex::new(Some(registry)),
         out: out.clone(),
-        initialized: AtomicBool::new(false),
         shutdown_requested: AtomicBool::new(false),
     });
 
@@ -138,7 +138,10 @@ where
         }
     };
 
-    server.engine.disconnect_all().await;
+    if let Some(core) = server.core.get() {
+        core.engine.disconnect_all().await;
+        core.results.clear();
+    }
     let _ = out.0.send(Outgoing::Close);
     let _ = writer_task.await;
     code
@@ -194,13 +197,15 @@ impl Server {
             }
             methods::SHUTDOWN => {
                 self.shutdown_requested.store(true, Ordering::SeqCst);
-                self.engine.disconnect_all().await;
+                if let Some(core) = self.core.get() {
+                    core.engine.disconnect_all().await;
+                }
                 self.out.respond(id, Ok(Value::Null));
                 return Flow::Continue;
             }
             _ => {}
         }
-        if !self.initialized.load(Ordering::SeqCst) {
+        if self.core.get().is_none() {
             self.out.respond(
                 id,
                 Err(RpcError::new(
@@ -262,8 +267,10 @@ impl Server {
                 return Flow::Exit(u8::from(!self.shutdown_requested.load(Ordering::SeqCst)));
             }
             methods::DISPOSE_RESULT => {
-                if let Ok(p) = parse::<wire::DisposeResultParams>(params) {
-                    self.results.dispose(&ResultId::from(p.result_id));
+                if let (Ok(p), Some(core)) =
+                    (parse::<wire::DisposeResultParams>(params), self.core.get())
+                {
+                    core.results.dispose(&ResultId::from(p.result_id));
                 }
             }
             // `initialized` needs no action; `$/cancelRequest` is advisory
@@ -275,17 +282,19 @@ impl Server {
     }
 
     fn initialize(&self, params: Option<Value>) -> Result<Value, RpcError> {
-        if self.initialized.load(Ordering::SeqCst) {
-            return Err(RpcError::new(
+        let already = || {
+            RpcError::new(
                 rpc_codes::INVALID_REQUEST,
                 ErrorCode::InvalidParams,
                 "initialize was already called",
-            ));
+            )
+        };
+        if self.core.get().is_some() {
+            return Err(already());
         }
         let params: wire::InitializeParams = parse(params)?;
-        if let Some(options) = &params.initialization_options
-            && options.protocol_version != PROTOCOL_VERSION
-        {
+        let options = params.initialization_options.unwrap_or_default();
+        if options.protocol_version != PROTOCOL_VERSION && options.protocol_version != 0 {
             return Err(RpcError::new(
                 rpc_codes::INVALID_REQUEST,
                 ErrorCode::UnsupportedProtocol,
@@ -295,7 +304,32 @@ impl Server {
                 ),
             ));
         }
-        self.initialized.store(true, Ordering::SeqCst);
+        let registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .ok_or_else(already)?;
+        let (engine_config, store_config) = configs(&options);
+        let spill_root = store_config.spill_root.clone();
+        let results = Arc::new(ResultStore::new(store_config));
+        let engine = SessionManager::new(
+            registry,
+            results.clone(),
+            Arc::new(EventForwarder(self.out.clone())),
+            engine_config,
+        );
+        let drivers = engine.drivers();
+        self.core
+            .set(Core { engine, results })
+            .map_err(|_| already())?;
+        // Remove spill files left by crashed cores, off the startup path.
+        tokio::task::spawn_blocking(move || {
+            let removed = dbcore_engine::remove_stale_spill(&spill_root);
+            if removed > 0 {
+                tracing::info!(removed, "removed stale result spill directories");
+            }
+        });
         tracing::info!(protocol_version = PROTOCOL_VERSION, "initialized");
         to_value(&wire::InitializeResult {
             capabilities: wire::LspServerCapabilities {},
@@ -304,12 +338,18 @@ impl Server {
                 version: env!("CARGO_PKG_VERSION").into(),
             },
             protocol_version: PROTOCOL_VERSION,
-            drivers: self
-                .engine
-                .drivers()
-                .into_iter()
-                .map(convert::driver_name)
-                .collect(),
+            drivers: drivers.into_iter().map(convert::driver_name).collect(),
+        })
+    }
+
+    /// The engine. Callers run only after the `initialize` check.
+    fn core(&self) -> Result<&Core, RpcError> {
+        self.core.get().ok_or_else(|| {
+            RpcError::new(
+                rpc_codes::SERVER_NOT_INITIALIZED,
+                ErrorCode::InvalidParams,
+                "the core has not been initialized",
+            )
         })
     }
 
@@ -318,15 +358,19 @@ impl Server {
             methods::CONNECT => self.connect(params).await,
             methods::DISCONNECT => {
                 let p: wire::DisconnectParams = parse(params)?;
-                self.engine
+                self.core()?
+                    .engine
                     .disconnect(&SessionId::from(p.session_id))
                     .await?;
                 to_value(&wire::EmptyResult {})
             }
-            methods::FETCH_ROWS => self.fetch_rows(params),
+            methods::FETCH_ROWS => self.fetch_rows(params).await,
             methods::CANCEL => {
                 let p: wire::CancelParams = parse(params)?;
-                self.engine.cancel(&QueryId::from(p.query_id)).await?;
+                self.core()?
+                    .engine
+                    .cancel(&QueryId::from(p.query_id))
+                    .await?;
                 to_value(&wire::EmptyResult {})
             }
             methods::PING => to_value(&wire::EmptyResult {}),
@@ -351,6 +395,7 @@ impl Server {
                 Credentials::with_password(secret)
             });
         let info = self
+            .core()?
             .engine
             .connect(convert::connect_config(p.config), credentials)
             .await?;
@@ -377,7 +422,8 @@ impl Server {
             },
         };
         let execution =
-            self.engine
+            self.core()?
+                .engine
                 .prepare_execute(&SessionId::from(p.session_id), &p.sql, target)?;
         let accepted = execution.accepted();
         let to_utf16 = |byte: usize| {
@@ -395,7 +441,7 @@ impl Server {
         Ok((response, execution))
     }
 
-    fn fetch_rows(&self, params: Option<Value>) -> Result<Value, RpcError> {
+    async fn fetch_rows(&self, params: Option<Value>) -> Result<Value, RpcError> {
         let p: wire::FetchRowsParams = parse(params)?;
         if p.limit > MAX_PAGE_LIMIT {
             return Err(RpcError::invalid_params(format!(
@@ -404,9 +450,12 @@ impl Server {
             )));
         }
         let limit = usize::try_from(p.limit).unwrap_or(0);
-        let page = self
-            .results
-            .fetch_rows(&ResultId::from(p.result_id), p.offset, limit)?;
+        let results = self.core()?.results.clone();
+        let id = ResultId::from(p.result_id);
+        // Spilled chunks are read from disk; keep that off the async workers.
+        let page = tokio::task::spawn_blocking(move || results.fetch_rows(&id, p.offset, limit))
+            .await
+            .map_err(|_| RpcError::internal("reading rows failed"))??;
         to_value(&wire::FetchRowsResult {
             rows: page
                 .rows
@@ -427,4 +476,30 @@ fn parse<T: DeserializeOwned>(params: Option<Value>) -> Result<T, RpcError> {
 
 fn to_value<T: Serialize>(value: &T) -> Result<Value, RpcError> {
     serde_json::to_value(value).map_err(|_| RpcError::internal("failed to encode the result"))
+}
+
+/// Engine and store settings from the client's initialization options.
+fn configs(options: &wire::InitializationOptions) -> (EngineConfig, StoreConfig) {
+    let mut engine = EngineConfig::default();
+    if let Some(max_rows) = options.max_rows.filter(|n| *n > 0) {
+        engine.max_rows = max_rows;
+    }
+    let mut store = StoreConfig {
+        chunk_rows: engine.chunk_rows,
+        ..StoreConfig::default()
+    };
+    if let Some(mb) = options.max_memory_mb.filter(|n| *n > 0) {
+        store.max_memory_bytes = usize::try_from(mb)
+            .ok()
+            .and_then(|mb| mb.checked_mul(1024 * 1024))
+            .unwrap_or(usize::MAX);
+    }
+    if let Some(path) = options
+        .global_storage_path
+        .as_deref()
+        .filter(|p| !p.is_empty())
+    {
+        store.spill_root = PathBuf::from(path).join("spill");
+    }
+    (engine, store)
 }

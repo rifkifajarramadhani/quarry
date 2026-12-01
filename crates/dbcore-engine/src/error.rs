@@ -14,6 +14,9 @@ pub enum EngineError {
     ResultNotFound(String),
     #[error("no driver is registered for {0}")]
     DriverUnavailable(&'static str),
+    /// Result storage failed, for example a full disk while spilling.
+    #[error("{0}")]
+    Storage(String),
     /// The request is well-formed but cannot be served as asked.
     #[error("{0}")]
     InvalidRequest(String),

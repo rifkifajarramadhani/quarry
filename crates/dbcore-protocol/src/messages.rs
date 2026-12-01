@@ -12,14 +12,24 @@ use crate::error::QueryError;
 // ---------------------------------------------------------------------------
 
 /// Sent by the extension as LSP `initializationOptions`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct InitializationOptions {
     pub protocol_version: u32,
-    /// Where the core may keep temporary files (result spill, Phase 1).
+    /// Where the core keeps temporary files: result spill goes under
+    /// `<globalStoragePath>/spill`.
     #[serde(default)]
     #[ts(optional)]
     pub global_storage_path: Option<String>,
+    /// Rows stored per result before it is truncated. Default 1,000,000.
+    #[serde(default)]
+    #[ts(optional)]
+    pub max_rows: Option<u64>,
+    /// Memory budget for stored rows across all results, in MiB, before
+    /// they spill to disk. Default 256.
+    #[serde(default)]
+    #[ts(optional)]
+    pub max_memory_mb: Option<u32>,
 }
 
 /// The subset of LSP `InitializeParams` the core reads. Unknown fields are

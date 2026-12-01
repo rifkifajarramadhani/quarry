@@ -13,7 +13,7 @@
 #![allow(dead_code)] // Each test binary uses a different subset.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -24,12 +24,15 @@ use dbcore_domain::{
 };
 use dbcore_engine::{
     DriverRegistry, EngineConfig, QueryEvent, QueryEventKind, QueryEventSink, QueryId, ResultStore,
-    SessionManager,
+    SessionManager, StoreConfig,
 };
 use tokio::sync::mpsc;
 
 #[derive(Debug, Default)]
-pub struct FakeDriver;
+pub struct FakeDriver {
+    /// Cancellations requested through any connection's handle.
+    pub cancels: Arc<AtomicUsize>,
+}
 
 #[async_trait]
 impl Driver for FakeDriver {
@@ -50,7 +53,8 @@ impl Driver for FakeDriver {
         _credentials: Credentials,
     ) -> Result<Box<dyn DbConnection>, DbError> {
         Ok(Box::new(FakeConnection {
-            interrupted: Arc::new(FakeCancel(AtomicBool::new(false))),
+            interrupted: Arc::new(FakeCancel(AtomicBool::new(false), self.cancels.clone())),
+            cancels: self.cancels.clone(),
         }))
     }
 }
@@ -58,17 +62,19 @@ impl Driver for FakeDriver {
 #[derive(Debug)]
 struct FakeConnection {
     interrupted: Arc<FakeCancel>,
+    cancels: Arc<AtomicUsize>,
 }
 
 /// Behaves like `sqlite3_interrupt`: the flag only affects a statement that
 /// is running, because each statement clears it when it starts.
 #[derive(Debug)]
-struct FakeCancel(AtomicBool);
+struct FakeCancel(AtomicBool, Arc<AtomicUsize>);
 
 #[async_trait]
 impl CancelHandle for FakeCancel {
     async fn cancel(&self) -> Result<(), DbError> {
         self.0.store(true, Ordering::SeqCst);
+        self.1.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 }
@@ -82,7 +88,7 @@ impl FakeConnection {
 #[async_trait]
 impl DbConnection for FakeConnection {
     fn cancel_handle(&mut self) -> Arc<dyn CancelHandle> {
-        self.interrupted = Arc::new(FakeCancel(AtomicBool::new(false)));
+        self.interrupted = Arc::new(FakeCancel(AtomicBool::new(false), self.cancels.clone()));
         self.interrupted.clone()
     }
 
@@ -162,6 +168,7 @@ impl QueryEventSink for ChannelEvents {
 
 pub struct Harness {
     pub manager: SessionManager,
+    pub driver: Arc<FakeDriver>,
     pub results: Arc<ResultStore>,
     pub events: mpsc::UnboundedReceiver<QueryEvent>,
     /// Events read while waiting for a different query.
@@ -169,9 +176,21 @@ pub struct Harness {
 }
 
 pub fn harness(config: EngineConfig) -> Harness {
+    harness_with_store(
+        config.clone(),
+        StoreConfig {
+            chunk_rows: config.chunk_rows,
+            ..StoreConfig::default()
+        },
+    )
+}
+
+/// A harness whose result store uses `store` (for spill and LRU tests).
+pub fn harness_with_store(config: EngineConfig, store: StoreConfig) -> Harness {
+    let driver = Arc::new(FakeDriver::default());
     let mut registry = DriverRegistry::new();
-    registry.register(Arc::new(FakeDriver));
-    let results = Arc::new(ResultStore::new(config.chunk_rows));
+    registry.register(driver.clone());
+    let results = Arc::new(ResultStore::new(store));
     let (tx, events) = mpsc::unbounded_channel();
     let manager = SessionManager::new(
         registry,
@@ -181,6 +200,7 @@ pub fn harness(config: EngineConfig) -> Harness {
     );
     Harness {
         manager,
+        driver,
         results,
         events,
         seen: Vec::new(),

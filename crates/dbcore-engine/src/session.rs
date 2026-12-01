@@ -470,38 +470,56 @@ async fn run_job(
 ) {
     let started = Instant::now();
     let cancelled = || job.control.cancelled.load(Ordering::SeqCst);
-    let rejected = {
+    let admitted = {
         let mut running = control.running.lock().await;
         if control.closing.load(Ordering::SeqCst) {
-            Some(QueryEventKind::Failed {
+            Err(QueryEventKind::Failed {
                 error: DbError::session_lost("the session was closed"),
                 elapsed: Duration::ZERO,
             })
         } else if cancelled() {
-            Some(failed_cancelled(started))
+            Err(failed_cancelled(started))
         } else {
+            let cancel = conn.cancel_handle();
             *running = Some(RunningQuery {
                 id: job.query_id.clone(),
-                cancel: conn.cancel_handle(),
+                cancel: cancel.clone(),
             });
-            None
+            Ok(cancel)
         }
     };
-    if let Some(event) = rejected {
-        shared.emit(&job.query_id, event);
-        return;
-    }
+    let cancel = match admitted {
+        Ok(cancel) => cancel,
+        Err(event) => {
+            shared.emit(&job.query_id, event);
+            return;
+        }
+    };
     shared.emit(&job.query_id, QueryEventKind::Started);
 
-    let mut sink = StoreSink::new(job, session_id, shared, started);
+    let mut sink = StoreSink::new(job, session_id, shared, started, cancel);
     let outcome = conn.execute(&job.statement, &mut sink).await;
     *control.running.lock().await = None;
-    sink.flush();
+    // A failed final flush is recorded in the sink and reported below.
+    let _ = sink.flush().await;
 
     let elapsed = started.elapsed();
     let rows = sink.rows;
     let result_id = sink.result_id.take();
     let kind = match (outcome, sink.stop) {
+        _ if sink.store_error.is_some() => {
+            if let Some(id) = &result_id {
+                shared.results.dispose(id);
+            }
+            let message = sink
+                .store_error
+                .take()
+                .map_or_else(String::new, |err| err.to_string());
+            QueryEventKind::Failed {
+                error: DbError::internal(message),
+                elapsed,
+            }
+        }
         (_, Some(SinkError::CapReached)) => {
             if let Some(id) = &result_id {
                 shared.results.finish(id, true);
@@ -561,6 +579,8 @@ impl Shared {
 /// cancellation, and throttling progress events.
 struct StoreSink<'a> {
     job: &'a Job,
+    /// Stops server-side work when the row cap ends the read early.
+    cancel: Arc<dyn CancelHandle>,
     session_id: &'a SessionId,
     shared: &'a Shared,
     result_id: Option<ResultId>,
@@ -569,12 +589,21 @@ struct StoreSink<'a> {
     started: Instant,
     last_progress: Instant,
     stop: Option<SinkError>,
+    /// Storing rows failed; the query fails with this error.
+    store_error: Option<EngineError>,
 }
 
 impl<'a> StoreSink<'a> {
-    fn new(job: &'a Job, session_id: &'a SessionId, shared: &'a Shared, started: Instant) -> Self {
+    fn new(
+        job: &'a Job,
+        session_id: &'a SessionId,
+        shared: &'a Shared,
+        started: Instant,
+        cancel: Arc<dyn CancelHandle>,
+    ) -> Self {
         Self {
             job,
+            cancel,
             session_id,
             shared,
             result_id: None,
@@ -583,6 +612,7 @@ impl<'a> StoreSink<'a> {
             started,
             last_progress: started,
             stop: None,
+            store_error: None,
         }
     }
 
@@ -591,14 +621,28 @@ impl<'a> StoreSink<'a> {
         Err(reason)
     }
 
-    /// Makes buffered rows visible to `fetch_rows`.
-    fn flush(&mut self) {
-        if let Some(id) = &self.result_id
-            && !self.pending.is_empty()
-        {
-            self.shared
-                .results
-                .append(id, std::mem::take(&mut self.pending));
+    /// Makes buffered rows visible to `fetch_rows`. Storing may write to the
+    /// spill file, so it runs on the blocking pool; awaiting it is what
+    /// slows the driver down when the disk is slow.
+    async fn flush(&mut self) -> Result<(), SinkError> {
+        let Some(id) = self.result_id.clone() else {
+            return Ok(());
+        };
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let rows = std::mem::take(&mut self.pending);
+        let store = self.shared.results.clone();
+        let stored = tokio::task::spawn_blocking(move || store.append(&id, rows))
+            .await
+            .unwrap_or_else(|_| Err(EngineError::Storage("storing rows failed".into())));
+        match stored {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                tracing::error!(query_id = %self.job.query_id, error = %err, "storing rows failed");
+                self.store_error = Some(err);
+                self.halt(SinkError::Closed)
+            }
         }
     }
 }
@@ -613,6 +657,7 @@ impl RowSink for StoreSink<'_> {
         self.shared
             .results
             .create(result_id.clone(), self.session_id.clone(), columns.clone());
+        // Evicted results simply answer NOT_FOUND on their next fetch.
         self.shared.emit(
             &self.job.query_id,
             QueryEventKind::Columns {
@@ -629,6 +674,12 @@ impl RowSink for StoreSink<'_> {
             return self.halt(SinkError::Cancelled);
         }
         if self.rows >= self.shared.max_rows {
+            // Dropping a network driver's row stream does not stop the
+            // server from producing rows; cancel while the statement still
+            // runs. Drivers treat cancellation as idempotent.
+            if let Err(err) = self.cancel.cancel().await {
+                tracing::warn!(query_id = %self.job.query_id, error = %err, "cancelling at the row cap failed");
+            }
             return self.halt(SinkError::CapReached);
         }
         let Some(result_id) = self.result_id.clone() else {
@@ -639,11 +690,11 @@ impl RowSink for StoreSink<'_> {
         self.pending.push(row);
         self.rows += 1;
         if self.pending.len() >= self.shared.chunk_rows {
-            self.flush();
+            self.flush().await?;
         }
         let now = Instant::now();
         if self.rows == 1 || now.duration_since(self.last_progress) >= PROGRESS_INTERVAL {
-            self.flush();
+            self.flush().await?;
             self.last_progress = now;
             self.shared.emit(
                 &self.job.query_id,

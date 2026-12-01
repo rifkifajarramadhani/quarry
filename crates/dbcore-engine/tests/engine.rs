@@ -1,15 +1,17 @@
 //! Engine behaviour with an in-memory `FakeDriver`: paging, cancellation,
-//! the row cap, progress throttling, and session panic isolation.
+//! the row cap, disk spill, LRU eviction, progress throttling, and session
+//! panic isolation.
 
 mod support;
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use dbcore_domain::{ErrorCode, Value};
 use dbcore_engine::{
-    EngineConfig, EngineError, ExecTarget, QueryEventKind, SessionId, SessionManager,
+    EngineConfig, EngineError, ExecTarget, QueryEventKind, SessionId, SessionManager, StoreConfig,
 };
-use support::{Harness, fake_config, harness};
+use support::{Harness, fake_config, harness, harness_with_store};
 
 async fn connect(h: &Harness) -> SessionId {
     h.manager
@@ -185,6 +187,132 @@ async fn the_row_cap_truncates_instead_of_growing_without_bound() {
     let page = h.results.fetch_rows(&result_id, 90, 50).unwrap();
     assert_eq!(ints(&page.rows), (90..100).collect::<Vec<_>>());
     assert!(page.complete && page.truncated);
+    assert_eq!(
+        h.driver.cancels.load(Ordering::SeqCst),
+        1,
+        "reaching the cap cancels the statement on the server"
+    );
+}
+
+fn spill_store(root: &std::path::Path, chunk_rows: usize, max_memory_bytes: usize) -> StoreConfig {
+    StoreConfig {
+        chunk_rows,
+        max_memory_bytes,
+        max_results: 20,
+        spill_root: root.to_owned(),
+    }
+}
+
+/// Files in this process's spill directory, excluding its lock file.
+fn spill_files(root: &std::path::Path) -> usize {
+    root.read_dir()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|dir| dir.path().read_dir().into_iter().flatten().flatten())
+        .filter(|f| f.file_name() != "lock")
+        .count()
+}
+
+#[tokio::test]
+async fn large_results_spill_to_disk_within_the_memory_budget() {
+    let root = tempfile::tempdir().unwrap();
+    let budget = 64 * 1024;
+    let mut h = harness_with_store(
+        EngineConfig {
+            chunk_rows: 256,
+            ..EngineConfig::default()
+        },
+        spill_store(root.path(), 256, budget),
+    );
+    let session = connect(&h).await;
+    let query = run(&h.manager, &session, "rows 50000");
+    let QueryEventKind::Finished {
+        result_id: Some(result_id),
+        rows,
+        ..
+    } = h.outcome(&query).await
+    else {
+        panic!("expected rows");
+    };
+    assert_eq!(rows, 50_000);
+
+    let stats = h.results.stats(&result_id).unwrap();
+    assert!(stats.disk_chunks > 100, "{stats:?}");
+    assert!(stats.memory_chunks > 0, "the first chunks stay in memory");
+    assert!(h.results.memory_bytes() <= budget, "memory stays in budget");
+
+    // Pages from the memory prefix, the spilled middle, and the tail.
+    for offset in [0_u64, 30_000, 49_900] {
+        let page = h.results.fetch_rows(&result_id, offset, 200).unwrap();
+        let start = i64::try_from(offset).unwrap();
+        let expected: Vec<i64> = (start..(start + 200).min(50_000)).collect();
+        assert_eq!(ints(&page.rows), expected);
+    }
+
+    assert_eq!(spill_files(root.path()), 1);
+    h.manager.disconnect(&session).await.unwrap();
+    assert_eq!(
+        spill_files(root.path()),
+        0,
+        "disconnect removes spill files"
+    );
+    assert_eq!(h.results.memory_bytes(), 0);
+}
+
+#[tokio::test]
+async fn a_spill_failure_fails_the_query_and_stops_the_driver() {
+    let root = tempfile::tempdir().unwrap();
+    // A regular file where the spill directory should go.
+    let blocked = root.path().join("not-a-dir");
+    std::fs::write(&blocked, b"").unwrap();
+    let mut h = harness_with_store(
+        EngineConfig {
+            chunk_rows: 16,
+            ..EngineConfig::default()
+        },
+        spill_store(&blocked, 16, 0),
+    );
+    let session = connect(&h).await;
+    let query = run(&h.manager, &session, "endless");
+    let outcome = h.outcome(&query).await;
+    assert_eq!(error_code(&outcome), ErrorCode::Internal);
+    let QueryEventKind::Failed { error, .. } = outcome else {
+        unreachable!()
+    };
+    assert!(error.message.contains("spill"), "{}", error.message);
+    assert!(h.results.is_empty(), "the partial result is discarded");
+}
+
+#[tokio::test]
+async fn old_results_are_evicted_beyond_the_result_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = harness_with_store(
+        EngineConfig::default(),
+        StoreConfig {
+            max_results: 2,
+            ..spill_store(root.path(), 1024, usize::MAX)
+        },
+    );
+    let session = connect(&h).await;
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let query = run(&h.manager, &session, "rows 3");
+        let QueryEventKind::Finished {
+            result_id: Some(id),
+            ..
+        } = h.outcome(&query).await
+        else {
+            panic!("expected rows");
+        };
+        ids.push(id);
+    }
+    assert!(matches!(
+        h.results.fetch_rows(&ids[0], 0, 1),
+        Err(EngineError::ResultNotFound(_))
+    ));
+    assert!(h.results.fetch_rows(&ids[1], 0, 1).is_ok());
+    assert!(h.results.fetch_rows(&ids[2], 0, 1).is_ok());
 }
 
 #[tokio::test(start_paused = true)]

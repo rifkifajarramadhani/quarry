@@ -30,6 +30,10 @@ export type CoreStopReason = "crash" | "hang" | "restart";
 export interface CoreSettings {
   path: string;
   logLevel: string;
+  /** Rows stored per result before truncation. */
+  maxRows: number;
+  /** Memory budget for stored rows, in MiB, before they spill to disk. */
+  maxMemoryMb: number;
 }
 
 interface CoreProcess {
@@ -63,6 +67,8 @@ export class CoreClient implements vscode.Disposable {
 
   constructor(
     private readonly extensionPath: string,
+    /** The extension's `globalStorageUri` path; result spill files go here. */
+    private readonly storagePath: string,
     private readonly output: vscode.LogOutputChannel,
     private readonly settings: () => CoreSettings,
     private readonly hasSessions: () => boolean,
@@ -143,7 +149,12 @@ export class CoreClient implements vscode.Disposable {
     this.checkActive();
     const settings = this.settings();
     const binary = await resolveCoreBinary(this.extensionPath, settings.path);
-    const initializationOptions: InitializationOptions = { protocolVersion: PROTOCOL_VERSION };
+    const initializationOptions: InitializationOptions = {
+      protocolVersion: PROTOCOL_VERSION,
+      globalStoragePath: this.storagePath,
+      maxRows: settings.maxRows,
+      maxMemoryMb: settings.maxMemoryMb,
+    };
 
     let instance: CoreProcess;
     const serverOptions: ServerOptions = async () => {
