@@ -95,8 +95,8 @@ impl Driver for PostgresDriver {
         let (client, connection) = pg
             .connect(tls.clone())
             .await
-            .map_err(|err| map_error(&err))?;
-        let conn = PgConnection::start(client, connection, tls).await?;
+            .map_err(|err| map_error(&err, credentials.password()))?;
+        let conn = PgConnection::start(client, connection, tls, credentials).await?;
         tracing::debug!(
             driver = "postgres",
             tls = cfg.tls.mode.as_str(),

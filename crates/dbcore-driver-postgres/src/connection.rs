@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use dbcore_domain::{
-    CancelHandle, ColumnMeta, DbConnection, DbError, ExecSummary, IntrospectQuery, Notice,
-    NoticeSeverity, Row, RowSink, SchemaNode, SchemaNodeKind, SinkError, Statement,
+    CancelHandle, ColumnMeta, Credentials, DbConnection, DbError, ExecSummary, IntrospectQuery,
+    Notice, NoticeSeverity, Row, RowSink, SchemaNode, SchemaNodeKind, SinkError, Statement,
 };
 use futures::{StreamExt as _, pin_mut};
 use tokio::sync::mpsc;
@@ -15,7 +15,7 @@ use tokio_postgres::types::{FromSql, ToSql, Type};
 use tokio_postgres::{AsyncMessage, CancelToken, Client, SimpleQueryMessage};
 
 use crate::decode::{binary_supported, binary_value, text_value};
-use crate::error::map_error;
+use crate::error::{map_error, redact};
 use crate::tls::RustlsConnect;
 
 /// Notices buffered between statements; a flood beyond this is counted and
@@ -27,6 +27,7 @@ pub(crate) struct PgConnection {
     cancel_token: CancelToken,
     tls: RustlsConnect,
     notices: mpsc::Receiver<Notice>,
+    credentials: Credentials,
     dropped_notices: Arc<AtomicUsize>,
     driver_task: JoinHandle<()>,
     version: String,
@@ -40,6 +41,7 @@ impl PgConnection {
         client: Client,
         mut connection: tokio_postgres::Connection<S, T>,
         tls: RustlsConnect,
+        credentials: Credentials,
     ) -> Result<Self, DbError>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -48,6 +50,7 @@ impl PgConnection {
         let (tx, notices) = mpsc::channel(NOTICE_BUFFER);
         let dropped_notices = Arc::new(AtomicUsize::new(0));
         let dropped = dropped_notices.clone();
+        let notice_credentials = credentials.clone();
         let driver_task = tokio::spawn(async move {
             let messages = futures::stream::poll_fn(move |cx| connection.poll_message(cx));
             pin_mut!(messages);
@@ -60,7 +63,10 @@ impl PgConnection {
                             } else {
                                 NoticeSeverity::Info
                             },
-                            message: notice.message().to_owned(),
+                            message: redact(
+                                notice.message().to_owned(),
+                                notice_credentials.password(),
+                            ),
                             sqlstate: Some(notice.code().code().to_owned()),
                         };
                         if tx.try_send(notice).is_err() {
@@ -69,7 +75,8 @@ impl PgConnection {
                     }
                     Ok(_) => {}
                     Err(err) => {
-                        tracing::debug!(error = %err, "postgres connection ended");
+                        let code = map_error(&err, notice_credentials.password()).code;
+                        tracing::debug!(%code, "postgres connection ended");
                         break;
                     }
                 }
@@ -79,7 +86,7 @@ impl PgConnection {
         let version = client
             .simple_query("SHOW server_version")
             .await
-            .map_err(|err| map_error(&err))?
+            .map_err(|err| map_error(&err, credentials.password()))?
             .into_iter()
             .find_map(|message| match message {
                 SimpleQueryMessage::Row(row) => row.get(0).map(str::to_owned),
@@ -91,6 +98,7 @@ impl PgConnection {
             client,
             tls,
             notices,
+            credentials,
             dropped_notices,
             driver_task,
             version: format!("PostgreSQL {version}"),
@@ -154,7 +162,7 @@ impl PgConnection {
             Err(err) if err.as_db_error().is_some() => {
                 self.run_simple(sql, None, sink, cancel).await
             }
-            Err(err) => Err(map_error(&err)),
+            Err(err) => Err(map_error(&err, self.credentials.password())),
         }
     }
 
@@ -184,7 +192,7 @@ impl PgConnection {
             .client
             .query_raw(prepared, no_params)
             .await
-            .map_err(|err| map_error(&err))?;
+            .map_err(|err| map_error(&err, self.credentials.password()))?;
         pin_mut!(stream);
 
         let mut stopped = None;
@@ -195,7 +203,7 @@ impl PgConnection {
                 // After an early stop the server reports the cancel; the
                 // sink's reason is the real outcome.
                 Err(_) if stopped.is_some() => break,
-                Err(err) => return Err(map_error(&err)),
+                Err(err) => return Err(map_error(&err, self.credentials.password())),
             };
             if stopped.is_some() {
                 continue; // Draining until the server ends the statement.
@@ -235,7 +243,7 @@ impl PgConnection {
             .client
             .simple_query_raw(sql)
             .await
-            .map_err(|err| map_error(&err))?;
+            .map_err(|err| map_error(&err, self.credentials.password()))?;
         pin_mut!(stream);
 
         let mut stopped = None;
@@ -247,7 +255,7 @@ impl PgConnection {
             let message = match message {
                 Ok(message) => message,
                 Err(_) if stopped.is_some() => break,
-                Err(err) => return Err(map_error(&err)),
+                Err(err) => return Err(map_error(&err, self.credentials.password())),
             };
             if stopped.is_some() {
                 continue;
@@ -312,7 +320,7 @@ impl PgConnection {
             .query(sql, params)
             .await
             .and_then(|rows| rows.iter().map(T::try_from).collect())
-            .map_err(|err| map_error(&err))
+            .map_err(|err| map_error(&err, self.credentials.password()))
     }
 }
 
@@ -320,7 +328,7 @@ impl PgConnection {
 async fn stop(cancel: &PgCancelHandle, stopped: &mut Option<SinkError>, err: SinkError) {
     *stopped = Some(err);
     if let Err(cancel_err) = cancel.cancel().await {
-        tracing::warn!(error = %cancel_err, "cancelling after the sink stopped failed");
+        tracing::warn!(code = %cancel_err.code, "cancelling after the sink stopped failed");
     }
 }
 
@@ -476,7 +484,7 @@ impl DbConnection for PgConnection {
             .simple_query("SELECT 1")
             .await
             .map(drop)
-            .map_err(|err| map_error(&err))
+            .map_err(|err| map_error(&err, self.credentials.password()))
     }
 }
 
@@ -576,6 +584,6 @@ impl CancelHandle for PgCancelHandle {
         self.token
             .cancel_query(self.tls.clone())
             .await
-            .map_err(|err| map_error(&err))
+            .map_err(|err| map_error(&err, None))
     }
 }
