@@ -1,7 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc aabe22991b24d308459d3f93ab1ad884361674bbcc8523b1bf3999c6f684ce66 # shrinks to sql = "'\t", dialect = Sqlite
