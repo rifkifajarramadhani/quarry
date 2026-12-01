@@ -60,7 +60,12 @@ async function run() {
     const editor = await vscode.window.showTextDocument(document);
     const database = { path: join(workspace, "smoke.sqlite") };
     assert(await vscode.commands.executeCommand("dbclient.openSqlite", database));
-    await runStatement();
+    const lenses = await vscode.commands.executeCommand(
+      "vscode.executeCodeLensProvider",
+      document.uri,
+    );
+    assert.equal(lenses.length, 2, "there is a Run lens for each statement");
+    await vscode.commands.executeCommand(lenses[0].command.command, ...lenses[0].command.arguments);
 
     await grid.getByTestId("data-grid-canvas").waitFor();
     await cell("<script>literal</script>").waitFor({ state: "attached" });

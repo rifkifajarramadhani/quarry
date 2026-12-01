@@ -290,6 +290,16 @@ fn round_trips_a_query_with_pure_stdout_and_redacted_logs() {
     // Cursor execution picks the statement under the cursor. "é" before the
     // cursor makes UTF-16 and byte offsets differ.
     let script = "INSERT INTO t VALUES (1), (2), (3);\n-- é\nSELECT x, 'é' AS e FROM t ORDER BY x;";
+    let spans = core.result("db/split", json!({"driver": "sqlite", "sql": script}));
+    let spans = spans.as_array().expect("split ranges");
+    assert_eq!(spans.len(), 2);
+    let start = spans[1]["start"].as_u64().expect("start") as usize;
+    let end = spans[1]["end"].as_u64().expect("end") as usize;
+    let source: Vec<_> = script.encode_utf16().collect();
+    assert!(
+        String::from_utf16_lossy(&source[start..end])
+            .ends_with("SELECT x, 'é' AS e FROM t ORDER BY x")
+    );
     let insert_end = u32::try_from(script.find(';').expect("semicolon")).expect("fits");
     let insert = core.result(
         "db/execute",

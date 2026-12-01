@@ -12,6 +12,8 @@ import type { ResultsPanel } from "../results/results-panel";
 import { buildExecuteParams, statementPreview } from "./execute-params";
 import type { HistoryEntry, HistoryStore } from "./history-store";
 
+export const RUN_LENS_COMMAND = "dbclient.runCodeLens";
+
 export interface OpenSqliteArgs {
   path: string;
   createIfMissing?: boolean;
@@ -115,7 +117,7 @@ export class QueryRunner implements vscode.Disposable {
   }
 
   /** `DB Client: Run Statement / Selection` (Ctrl+Enter). */
-  async runStatement(): Promise<void> {
+  async runStatement(cursorOffset?: number): Promise<void> {
     const editor = vscode.window.activeTextEditor;
     if (!editor) {
       void vscode.window.showInformationMessage("Open a SQL editor to run a statement.");
@@ -127,9 +129,9 @@ export class QueryRunner implements vscode.Disposable {
     const text = document.getText();
     const editorState = {
       text,
-      selectionStart: document.offsetAt(selection.start),
-      selectionEnd: document.offsetAt(selection.end),
-      cursor: document.offsetAt(selection.active),
+      selectionStart: cursorOffset ?? document.offsetAt(selection.start),
+      selectionEnd: cursorOffset ?? document.offsetAt(selection.end),
+      cursor: cursorOffset ?? document.offsetAt(selection.active),
     };
     const profile = await this.profileFor(document);
     if (!profile) {

@@ -5,6 +5,7 @@ import { ConnectionsView } from "./connections/connections-view";
 import { Sessions } from "./connections/sessions";
 import { CoreClient } from "./core/core-client";
 import { MAX_PAGE_LIMIT } from "./protocol/generated";
+import { queryStatus, statementLenses } from "./query/editor-actions";
 import { HistoryStore } from "./query/history-store";
 import { type OpenSqliteArgs, QueryRunner } from "./query/query-runner";
 import { RESULTS_VIEW_ID, ResultsPanel } from "./results/results-panel";
@@ -68,6 +69,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     output,
     results,
     runner,
+    liveSessions,
+    queryStatus(liveSessions, results, runner),
+    statementLenses(core, liveSessions),
     connectionsView,
     vscode.window.registerTreeDataProvider("dbclient.connections", connectionsView),
     ...registerConnectionCommands(connections, sessions, connectionsView),

@@ -440,3 +440,11 @@ pub struct ExportParams {
 pub struct ExportResult {
     pub rows_written: u64,
 }
+
+/// Splits editor text without creating a database session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitParams {
+    pub driver: DriverName,
+    pub sql: String,
+}

@@ -192,6 +192,7 @@ The protocol is **command plus pull**. `db/execute` returns at once with a `quer
 | `db/connect` | request | `{profile, secret}` → `{sessionId, serverVersion, capabilities}` |
 | `db/disconnect` | request | `{sessionId}` → `{}` |
 | `db/execute` | request | `{sessionId, sql, range?, options}` → `{queryId}` (returns immediately) |
+| `db/split` | request | `{driver, sql}` → `TextRange[]` (UTF-16 offsets for editor actions) |
 | `db/queryEvent` | notification (core → ext) | `{queryId, kind: started \| columns \| progress \| statementDone \| finished \| failed, ...}` |
 | `db/fetchRows` | request | `{resultId, offset, limit ≤ 2000}` → `{rows, totalKnown, complete}` |
 | `db/cancel` | request | `{queryId}` → `{}` (idempotent) |

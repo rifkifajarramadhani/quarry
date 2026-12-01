@@ -35,8 +35,9 @@ The **Quarry** panel fetches rows as you scroll. Each result set has its own
 tab. The Messages tab shows affected rows, timing, notices, and errors.
 `NULL` appears dimmed. Select a cell and use **Inspect cell** to open its
 value in a separate editor.
-Use **DB Client: Cancel Query** or the panel's **Cancel** button to stop a
-running query.
+Click **Run** above a statement to execute it. The status bar shows the
+active connection and the elapsed time of a running query. Click the
+spinner or the panel’s **Cancel** button to stop that query.
 
 If the core crashes or stops answering, Quarry restarts it and offers to
 reconnect. It never re-runs SQL on its own.

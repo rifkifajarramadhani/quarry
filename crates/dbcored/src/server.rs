@@ -3,6 +3,7 @@
 //! single writer task so frames never interleave.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -401,6 +402,19 @@ impl Server {
     async fn dispatch(&self, method: &str, params: Option<Value>) -> Result<Value, RpcError> {
         match method {
             methods::CONNECT => self.connect(params).await,
+            methods::SPLIT => {
+                let p: wire::SplitParams = parse(params)?;
+                let dialect = match p.driver {
+                    wire::DriverName::Sqlite => dbcore_sql::Dialect::Sqlite,
+                    wire::DriverName::Postgres => dbcore_sql::Dialect::Postgres,
+                    wire::DriverName::Mysql => dbcore_sql::Dialect::Mysql,
+                };
+                let spans = dbcore_sql::split_statements(&p.sql, dialect);
+                to_value(&text_ranges(
+                    &p.sql,
+                    spans.into_iter().map(|span| span.range),
+                )?)
+            }
             methods::DISCONNECT => {
                 let p: wire::DisconnectParams = parse(params)?;
                 self.core()?
@@ -504,26 +518,7 @@ impl Server {
                 .engine
                 .prepare_execute(&SessionId::from(p.session_id), &p.sql, target)?;
         let accepted = execution.accepted();
-        // Statement ranges are ascending, so one pass converts them all.
-        let bytes: Vec<usize> = accepted
-            .statements
-            .iter()
-            .flat_map(|r| [r.start, r.end])
-            .collect();
-        let units = bytes_to_utf16_sorted(&p.sql, &bytes)
-            .and_then(|units| {
-                units
-                    .into_iter()
-                    .map(|u| u32::try_from(u).ok())
-                    .collect::<Option<Vec<u32>>>()
-            })
-            .ok_or_else(|| RpcError::internal("statement range is not on a character boundary"))?;
-        let statements: Vec<wire::TextRange> = units
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&[start, end]| wire::TextRange { start, end })
-            .collect();
+        let statements = text_ranges(&p.sql, accepted.statements.iter().cloned())?;
         let statement_range = wire::TextRange {
             start: statements.first().map_or(0, |r| r.start),
             end: statements.last().map_or(0, |r| r.end),
@@ -571,6 +566,30 @@ impl Server {
             truncated: page.truncated,
         })
     }
+}
+
+fn text_ranges(
+    sql: &str,
+    ranges: impl Iterator<Item = Range<usize>>,
+) -> Result<Vec<wire::TextRange>, RpcError> {
+    // Statement ranges are ascending, so one pass converts them all.
+    let bytes: Vec<_> = ranges.flat_map(|range| [range.start, range.end]).collect();
+    let units = bytes_to_utf16_sorted(sql, &bytes)
+        .ok_or_else(|| RpcError::internal("statement range is not on a character boundary"))?;
+    units
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[start, end]| {
+            let offset = |value| {
+                u32::try_from(value).map_err(|_| RpcError::invalid_params("SQL is too long"))
+            };
+            Ok(wire::TextRange {
+                start: offset(start)?,
+                end: offset(end)?,
+            })
+        })
+        .collect()
 }
 
 impl Server {

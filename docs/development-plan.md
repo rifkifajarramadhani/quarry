@@ -181,7 +181,7 @@ Deliver the full VS Code navigation and execution UX.
 - [x] Add connection create/edit/delete/test UI (QuickInput wizard or dedicated settings webview) with TLS state icons/warnings in the tree
 - [x] Load one schema level through `db/introspect` on a **separate metadata connection** opened lazily for the profile’s live session. Use `$/cancelRequest` to cancel schema requests.
 - [x] Implement `ConnectionsView` (`TreeDataProvider`): connections -> databases -> schemas -> tables/views -> columns, indexes, foreign keys
-- [ ] Implement `StatusBar` (active bound connection, running query spinner + elapsed timer, click-to-cancel), `CodeLensProvider` (`▶ Run` above each statement using `dbcore-sql` offsets), and editor binding quick-pick when running an unbound `.sql` file
+- [x] Implement `StatusBar` (active bound connection, running query spinner + elapsed timer, click-to-cancel), `CodeLensProvider` (`▶ Run` above each statement using `dbcore-sql` offsets), and editor binding quick-pick when running an unbound `.sql` file
 
 ### Milestone 1.5: Canvas virtual grid, export, and query history
 

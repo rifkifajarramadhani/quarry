@@ -38,6 +38,7 @@ export type { QueryEventParams } from "./QueryEventParams";
 export type { SchemaNode } from "./SchemaNode";
 export type { SchemaNodeKind } from "./SchemaNodeKind";
 export type { ServerInfo } from "./ServerInfo";
+export type { SplitParams } from "./SplitParams";
 export type { SqliteConnectConfig } from "./SqliteConnectConfig";
 export type { StatementKind } from "./StatementKind";
 export type { TextRange } from "./TextRange";

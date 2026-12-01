@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import type * as vscode from "vscode";
+import * as vscode from "vscode";
 import type { CoreClient } from "../core/core-client";
 import { CoreError } from "../core/core-error";
 import type { ConnectParams, ConnectResult, DisconnectParams } from "../protocol/generated";
@@ -13,7 +13,9 @@ const BINDINGS_KEY = "dbclient.bindings";
  * Profiles, editor bindings (`document.uri -> profileId`, persisted in
  * `workspaceState`), and the live session for each profile.
  */
-export class Sessions {
+export class Sessions implements vscode.Disposable {
+  private readonly bound = new vscode.EventEmitter<void>();
+  readonly onDidBind = this.bound.event;
   private readonly live = new Map<string, string>();
   private readonly connecting = new Map<string, Promise<string>>();
 
@@ -22,6 +24,10 @@ export class Sessions {
     private readonly core: CoreClient,
     private readonly store: ConnectionStore,
   ) {}
+
+  dispose(): void {
+    this.bound.dispose();
+  }
 
   hasSessions(): boolean {
     return this.live.size > 0;
@@ -54,6 +60,7 @@ export class Sessions {
   async bind(uri: vscode.Uri, profileId: string): Promise<void> {
     const all = this.state.get<Record<string, string>>(BINDINGS_KEY, {});
     await this.state.update(BINDINGS_KEY, { ...all, [uri.toString()]: profileId });
+    this.bound.fire();
   }
 
   /** Returns the live session for a profile, connecting when needed. */

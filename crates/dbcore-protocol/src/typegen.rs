@@ -12,7 +12,7 @@ use crate::{
     ErrorData, ExecuteParams, ExecuteResult, ExportParams, ExportResult, FetchCellParams,
     FetchCellResult, FetchRowsParams, FetchRowsResult, InitializationOptions, InitializeResult,
     IntrospectParams, MAX_CELL_BYTES, MAX_PAGE_LIMIT, PROTOCOL_VERSION, QueryError, QueryEvent,
-    QueryEventParams, SchemaNode, methods,
+    QueryEventParams, SchemaNode, SplitParams, methods,
 };
 
 const HEADER: &str =
@@ -83,6 +83,7 @@ fn export_all(cfg: &Config) -> Result<(), ts_rs::ExportError> {
     EmptyResult::export_all(cfg)?;
     ExecuteParams::export_all(cfg)?;
     ExecuteResult::export_all(cfg)?;
+    SplitParams::export_all(cfg)?;
     CancelParams::export_all(cfg)?;
     QueryEventParams::export_all(cfg)?;
     QueryEvent::export_all(cfg)?;
@@ -111,6 +112,7 @@ fn constants_ts() -> String {
         ("disconnect", methods::DISCONNECT),
         ("introspect", methods::INTROSPECT),
         ("execute", methods::EXECUTE),
+        ("split", methods::SPLIT),
         ("queryEvent", methods::QUERY_EVENT),
         ("fetchRows", methods::FETCH_ROWS),
         ("fetchCell", methods::FETCH_CELL),

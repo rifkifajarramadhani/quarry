@@ -34,6 +34,8 @@ export const RESULTS_VIEW_ID = "dbclient.results";
 export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposable {
   private view: vscode.WebviewView | undefined;
   private state: QueryViewState | null = null;
+  private readonly queryChanged = new vscode.EventEmitter<void>();
+  readonly onDidChangeQuery = this.queryChanged.event;
   private selectedResult: string | undefined;
   private viewListeners: vscode.Disposable | undefined;
   private readonly disposables: vscode.Disposable[] = [];
@@ -131,6 +133,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
 
   dispose(): void {
     this.disposeCurrentResult();
+    this.queryChanged.dispose();
     this.viewListeners?.dispose();
     for (const d of this.disposables) {
       d.dispose();
@@ -418,6 +421,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
   }
 
   private pushState(): void {
+    this.queryChanged.fire();
     this.post({ type: "query", state: this.state });
   }
 
