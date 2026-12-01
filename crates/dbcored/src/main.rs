@@ -86,7 +86,10 @@ fn run(mode: Mode) -> ExitCode {
 
 /// Registers the drivers compiled into this build.
 fn registry() -> DriverRegistry {
-    #[cfg_attr(not(any(feature = "sqlite", feature = "postgres")), allow(unused_mut))]
+    #[cfg_attr(
+        not(any(feature = "sqlite", feature = "postgres", feature = "mysql")),
+        allow(unused_mut)
+    )]
     let mut registry = DriverRegistry::new();
     #[cfg(feature = "sqlite")]
     registry.register(std::sync::Arc::new(
@@ -96,6 +99,8 @@ fn registry() -> DriverRegistry {
     registry.register(std::sync::Arc::new(
         dbcore_driver_postgres::PostgresDriver::new(),
     ));
+    #[cfg(feature = "mysql")]
+    registry.register(std::sync::Arc::new(dbcore_driver_mysql::MysqlDriver));
     registry
 }
 

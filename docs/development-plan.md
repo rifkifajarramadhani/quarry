@@ -162,10 +162,12 @@ Build a shared contract test suite first so every driver proves identical reliab
   - [x] Side-channel cancellation via `tokio_postgres::CancelToken` on a separate socket
   - [x] TLS modes (`disable`, `prefer`, `require`, `verify-ca`, `verify-full`) plus custom CA, client cert, and client key files
   - [x] Server notices forwarding and catalog introspection (`pg_catalog` / `information_schema`)
-- [ ] Implement `crates/dbcore-driver-mysql` behind Cargo feature `mysql` using `mysql_async` and `rustls`:
-  - [ ] Track connection ID and implement `CancelHandle` via `KILL QUERY <id>` on a second connection
-  - [ ] TLS modes + custom CA / client certs
-  - [ ] Full type mapping (unsigned 64-bit integers, exact `DECIMAL`, `JSON`, `BLOB`, temporal types) and `information_schema` introspection
+- [x] Implement `crates/dbcore-driver-mysql` behind Cargo feature `mysql` using `mysql_async` and `rustls`:
+  - [x] Track connection ID and implement `CancelHandle` via `KILL QUERY <id>` on a second connection
+  - [x] TLS modes + custom CA / client certs
+  - [x] Full type mapping (unsigned 64-bit integers, exact `DECIMAL`, `JSON`, `BLOB`, temporal types) and `information_schema` introspection
+  - The live driver test uses a disposable server supplied through `QUARRY_MYSQL_PORT`, `QUARRY_MYSQL_USER`, `QUARRY_MYSQL_PASSWORD`, and `QUARRY_MYSQL_DATABASE`. Run `cargo test --locked -p dbcore-driver-mysql --test server -- --ignored` for each server.
+  - MariaDB exposes its JSON alias as text. MySQL's native JSON type maps to JSON values. Editor statements use the binary protocol and are limited to statements the server can prepare.
 - [ ] Enforce default 15 s deadlines on `connect` and `introspect` (no default timeout on user queries)
 - [ ] Pass the two Day-1 reliability assertions in CI:
   1. Start `SELECT pg_sleep(60)`, call `db/cancel`, assert the query vanishes from `pg_stat_activity` within `2 s` (and equivalent `SELECT SLEEP(60)` check on MySQL)

@@ -233,6 +233,9 @@ fn round_trips_a_query_with_pure_stdout_and_redacted_logs() {
     assert_eq!(init["protocolVersion"], 1);
     // The driver list follows the Cargo features this build enabled.
     let mut drivers = Vec::new();
+    if cfg!(feature = "mysql") {
+        drivers.push("mysql");
+    }
     if cfg!(feature = "postgres") {
         drivers.push("postgres");
     }

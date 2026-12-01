@@ -37,6 +37,7 @@ dbcore-sql = { path = "crates/dbcore-sql" }
 dbcore-protocol = { path = "crates/dbcore-protocol" }
 dbcore-driver-sqlite = { path = "crates/dbcore-driver-sqlite" }
 dbcore-driver-postgres = { path = "crates/dbcore-driver-postgres" }
+dbcore-driver-mysql = { path = "crates/dbcore-driver-mysql" }
 
 async-trait = "0.1.92"
 time = { version = "0.3.55", default-features = false, features = ["std", "formatting", "macros"] }
