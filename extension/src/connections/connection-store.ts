@@ -33,11 +33,20 @@ export class ConnectionStore {
     private readonly secrets: SecretStorage,
   ) {}
 
+  async migrateLegacyProfiles(): Promise<void> {
+    const legacy = this.workspaceState.get<Record<string, SqliteProfile>>(PROFILES_KEY);
+    if (legacy === undefined) {
+      return;
+    }
+    await this.globalState.update(PROFILES_KEY, this.all());
+    await this.workspaceState.update(PROFILES_KEY, undefined);
+  }
+
   all(): Record<string, Profile> {
-    return this.globalState.get<Record<string, Profile>>(
-      PROFILES_KEY,
-      this.workspaceState.get<Record<string, SqliteProfile>>(PROFILES_KEY, {}),
-    );
+    return {
+      ...this.workspaceState.get<Record<string, SqliteProfile>>(PROFILES_KEY, {}),
+      ...this.globalState.get<Record<string, Profile>>(PROFILES_KEY, {}),
+    };
   }
 
   save(profile: Profile, password?: string): Promise<void> {

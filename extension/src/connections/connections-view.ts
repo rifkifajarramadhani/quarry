@@ -12,6 +12,7 @@ interface Entry {
 }
 
 export class ConnectionsView implements vscode.TreeDataProvider<Entry>, vscode.Disposable {
+  private readonly loading = new Map<vscode.CancellationTokenSource, Entry>();
   private readonly changed = new vscode.EventEmitter<Entry | undefined>();
   readonly onDidChangeTreeData = this.changed.event;
 
@@ -21,10 +22,24 @@ export class ConnectionsView implements vscode.TreeDataProvider<Entry>, vscode.D
   ) {}
 
   refresh(): void {
+    this.cancel();
     this.changed.fire(undefined);
   }
 
+  cancel(entry?: Entry): void {
+    for (const [source, request] of this.loading) {
+      if (
+        !entry ||
+        (entry.profile.id === request.profile.id &&
+          entry.path.every((part, index) => request.path[index] === part))
+      ) {
+        source.cancel();
+      }
+    }
+  }
+
   dispose(): void {
+    this.cancel();
     this.changed.dispose();
   }
 
@@ -57,20 +72,30 @@ export class ConnectionsView implements vscode.TreeDataProvider<Entry>, vscode.D
     if (!entry) {
       return this.sessions.profiles().map((profile) => ({ profile, path: [] }));
     }
+    const source = new vscode.CancellationTokenSource();
+    this.loading.set(source, entry);
     try {
       const sessionId = await this.sessions.session(entry.profile);
+      if (source.token.isCancellationRequested) {
+        return [];
+      }
       const params: IntrospectParams = { sessionId, path: entry.path };
-      const nodes = await this.core.request<SchemaNode[]>(Methods.introspect, params);
+      const nodes = await this.core.request<SchemaNode[]>(Methods.introspect, params, source.token);
       return nodes.map((node) => ({
         profile: entry.profile,
         path: [...entry.path, node.name],
         node,
       }));
     } catch (error) {
-      void vscode.window.showErrorMessage(
-        `Could not load schema for ${entry.profile.label}: ${toCoreError(error).message}`,
-      );
+      if (!source.token.isCancellationRequested) {
+        void vscode.window.showErrorMessage(
+          `Could not load schema for ${entry.profile.label}: ${toCoreError(error).message}`,
+        );
+      }
       return [];
+    } finally {
+      this.loading.delete(source);
+      source.dispose();
     }
   }
 }

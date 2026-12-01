@@ -33,7 +33,7 @@ function pageSize(): number {
   return intSetting("results.pageSize", 200, 1, MAX_PAGE_LIMIT);
 }
 
-export function activate(context: vscode.ExtensionContext): TestApi | undefined {
+export async function activate(context: vscode.ExtensionContext): Promise<TestApi | undefined> {
   const output = vscode.window.createOutputChannel("DB Client: Core", { log: true });
 
   let sessions: Sessions | undefined;
@@ -58,8 +58,12 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     context.workspaceState,
     context.secrets,
   );
+  await connections.migrateLegacyProfiles();
   sessions = new Sessions(context.workspaceState, core, connections);
   const connectionsView = new ConnectionsView(sessions, core);
+  const tree = vscode.window.createTreeView("dbclient.connections", {
+    treeDataProvider: connectionsView,
+  });
   const results = new ResultsPanel(context.extensionUri, core, pageSize);
   const history = new HistoryStore(context.globalStorageUri.fsPath);
   const runner = new QueryRunner(core, sessions, results, output, history);
@@ -73,7 +77,13 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     queryStatus(liveSessions, results, runner),
     statementLenses(core, liveSessions),
     connectionsView,
-    vscode.window.registerTreeDataProvider("dbclient.connections", connectionsView),
+    tree,
+    tree.onDidCollapseElement(({ element }) => connectionsView.cancel(element)),
+    tree.onDidChangeVisibility(({ visible }) => {
+      if (!visible) {
+        connectionsView.cancel();
+      }
+    }),
     ...registerConnectionCommands(connections, sessions, connectionsView),
     vscode.window.registerWebviewViewProvider(RESULTS_VIEW_ID, results, {
       webviewOptions: { retainContextWhenHidden: false },
