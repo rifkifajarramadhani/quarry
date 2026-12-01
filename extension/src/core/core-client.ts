@@ -82,7 +82,9 @@ export class CoreClient implements vscode.Disposable {
   async request<R>(method: string, params: unknown, token?: vscode.CancellationToken): Promise<R> {
     const client = await this.ensureStarted();
     try {
-      return await client.sendRequest<R>(method, params, token);
+      return await (token
+        ? client.sendRequest<R>(method, params, token)
+        : client.sendRequest<R>(method, params));
     } catch (err) {
       throw toCoreError(err);
     }
