@@ -25,6 +25,27 @@ const STOP_TIMEOUT_MS = 2_000;
 const MAX_CRASHES = 5;
 const CRASH_WINDOW_MS = 3 * 60_000;
 
+// LanguageClient otherwise traces full JSON-RPC bodies to the core output
+// channel. Request bodies include passwords, SQL, and result values.
+const discard = () => {};
+const protocolTrace: vscode.LogOutputChannel = {
+  name: "Quarry protocol trace",
+  logLevel: vscode.LogLevel.Off,
+  onDidChangeLogLevel: () => ({ dispose: discard }),
+  append: discard,
+  appendLine: discard,
+  replace: discard,
+  clear: discard,
+  show: discard,
+  hide: discard,
+  dispose: discard,
+  trace: discard,
+  debug: discard,
+  info: discard,
+  warn: discard,
+  error: discard,
+};
+
 export type CoreStopReason = "crash" | "hang" | "restart";
 
 export interface CoreSettings {
@@ -192,6 +213,7 @@ export class CoreClient implements vscode.Disposable {
       // No document sync in Phase 0: SQL travels only with db/execute.
       documentSelector: [],
       outputChannel: this.output,
+      traceOutputChannel: protocolTrace,
       initializationOptions,
       initializationFailedHandler: (error) => {
         this.output.error(`Core initialization failed: ${toCoreError(error).message}`);
@@ -200,6 +222,7 @@ export class CoreClient implements vscode.Disposable {
       errorHandler: {
         error: (_error, _message, count) => ({
           action: (count ?? 0) <= 3 ? ErrorAction.Continue : ErrorAction.Shutdown,
+          handled: true,
         }),
         closed: () => {
           this.scheduleRecovery(instance, "crash");
