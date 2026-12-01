@@ -3,15 +3,20 @@ import * as vscode from "vscode";
 import { toCoreError } from "../core/core-error";
 import type { TlsMode, TlsSettings } from "../protocol/generated";
 import { type ConnectionStore, type Profile, profileDescription } from "./connection-store";
-import type { ConnectionsView } from "./connections-view";
+import type { ConnectionsView, Entry } from "./connections-view";
 import type { Sessions } from "./sessions";
 
 const TLS_MODES: TlsMode[] = ["verify-full", "verify-ca", "require", "prefer", "disable"];
 
-function defaultTls(host: string): TlsMode {
-  return ["localhost", "127.0.0.1", "::1", "[::1]"].includes(host.toLowerCase())
-    ? "prefer"
-    : "verify-full";
+export function defaultTls(host: string): TlsMode {
+  const normalized = host.trim().toLowerCase();
+  if (
+    normalized.startsWith("/") ||
+    ["localhost", "127.0.0.1", "::1", "[::1]"].includes(normalized)
+  ) {
+    return "prefer";
+  }
+  return "verify-full";
 }
 
 async function certificateSettings(
@@ -93,15 +98,21 @@ async function configure(
   if (label === undefined) {
     return;
   }
-  const id = existing?.id ?? randomUUID();
+  const trimmedLabel = label.trim();
   if (driver === "sqlite") {
     const path = await vscode.window.showInputBox({
       prompt: "Database path on the machine running Quarry",
       value: existing?.driver === "sqlite" ? existing.path : "",
       validateInput: (value) => (value.trim() ? undefined : "Enter a database path."),
     });
-    return path === undefined ? undefined : { profile: { id, driver, label, path } };
+    if (path === undefined) {
+      return undefined;
+    }
+    const trimmedPath = path.trim();
+    const id = existing?.id ?? `sqlite:${trimmedPath}`;
+    return { profile: { id, driver, label: trimmedLabel, path: trimmedPath } };
   }
+  const id = existing?.id ?? randomUUID();
 
   const previous = existing?.driver !== "sqlite" ? existing?.config : undefined;
   const host = await vscode.window.showInputBox({
@@ -162,19 +173,28 @@ async function configure(
   if (password === undefined) {
     return;
   }
+  const trimmedUser = user.trim();
+  const trimmedDatabase = database.trim();
   const profile: Profile = {
     id,
     driver,
-    label: label.trim(),
+    label: trimmedLabel,
     config: {
       host: host.trim(),
       port: Number(port),
-      user,
-      ...(database ? { database } : {}),
+      user: trimmedUser,
+      ...(trimmedDatabase ? { database: trimmedDatabase } : {}),
       tls: certificates,
     },
   };
   return password ? { profile, password } : { profile };
+}
+
+function profileFromArg(arg: unknown): Profile | undefined {
+  if (typeof arg === "object" && arg !== null && "profile" in arg) {
+    return (arg as Entry).profile;
+  }
+  return undefined;
 }
 
 export function registerConnectionCommands(
@@ -182,7 +202,8 @@ export function registerConnectionCommands(
   sessions: Sessions,
   view: ConnectionsView,
 ): vscode.Disposable[] {
-  const pick = async () =>
+  const pick = async (arg?: unknown) =>
+    profileFromArg(arg) ??
     (
       await vscode.window.showQuickPick(
         sessions.profiles().map((profile) => ({
@@ -193,10 +214,10 @@ export function registerConnectionCommands(
         { placeHolder: "Choose a connection" },
       )
     )?.profile;
-  const command = (id: string, action: () => Promise<void>) =>
-    vscode.commands.registerCommand(id, async () => {
+  const command = (id: string, action: (arg?: unknown) => Promise<void>) =>
+    vscode.commands.registerCommand(id, async (arg?: unknown) => {
       try {
-        await action();
+        await action(arg);
       } catch (error) {
         void vscode.window.showErrorMessage(toCoreError(error).message);
       }
@@ -206,19 +227,20 @@ export function registerConnectionCommands(
     if (result) {
       await sessions.closeProfile(result.profile.id);
       await store.save(result.profile, result.password);
+      sessions.notifyProfilesChanged();
       view.refresh();
     }
   };
   return [
     command("dbclient.addConnection", () => save()),
-    command("dbclient.editConnection", async () => {
-      const profile = await pick();
+    command("dbclient.editConnection", async (arg) => {
+      const profile = await pick(arg);
       if (profile) {
         await save(profile);
       }
     }),
-    command("dbclient.deleteConnection", async () => {
-      const profile = await pick();
+    command("dbclient.deleteConnection", async (arg) => {
+      const profile = await pick(arg);
       if (
         !profile ||
         (await vscode.window.showWarningMessage(
@@ -231,13 +253,22 @@ export function registerConnectionCommands(
       }
       await sessions.closeProfile(profile.id);
       await store.remove(profile.id);
+      await sessions.pruneBindings(profile.id);
       view.refresh();
     }),
-    command("dbclient.testConnection", async () => {
-      const profile = await pick();
+    command("dbclient.testConnection", async (arg) => {
+      const profile = await pick(arg);
       if (profile) {
         await sessions.testProfile(profile);
         void vscode.window.showInformationMessage(`Connected to ${profile.label}.`);
+      }
+    }),
+    command("dbclient.disconnectConnection", async (arg) => {
+      const profile = await pick(arg);
+      if (profile) {
+        await sessions.closeProfile(profile.id);
+        view.refresh();
+        void vscode.window.setStatusBarMessage(`Disconnected ${profile.label}`, 3000);
       }
     }),
     vscode.commands.registerCommand("dbclient.refreshConnections", () => view.refresh()),

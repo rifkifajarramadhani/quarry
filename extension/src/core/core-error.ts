@@ -23,6 +23,7 @@ export class CoreError extends Error {
     message: string,
     readonly code: CoreErrorCode,
     readonly position: number | null = null,
+    readonly sqlstate: string | null = null,
   ) {
     super(message);
     this.name = "CoreError";
@@ -47,7 +48,8 @@ export function toCoreError(err: unknown): CoreError {
     if (isRecord(data) && typeof data["code"] === "string") {
       const code = KNOWN_CODES.has(data["code"]) ? (data["code"] as ErrorCode) : "INTERNAL";
       const position = typeof data["position"] === "number" ? data["position"] : null;
-      return new CoreError(message, code, position);
+      const sqlstate = typeof data["sqlstate"] === "string" ? data["sqlstate"] : null;
+      return new CoreError(message, code, position, sqlstate);
     }
     return new CoreError(message, "CORE_UNAVAILABLE");
   }

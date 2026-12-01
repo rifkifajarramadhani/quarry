@@ -6,11 +6,12 @@ describe("toCoreError", () => {
     const err = toCoreError({
       code: -32000,
       message: 'near "SELEC": syntax error',
-      data: { code: "SQL_ERROR", sqlstate: null, position: 1 },
+      data: { code: "SQL_ERROR", sqlstate: "42601", position: 1 },
     });
     expect(err).toBeInstanceOf(CoreError);
     expect(err.code).toBe("SQL_ERROR");
     expect(err.position).toBe(1);
+    expect(err.sqlstate).toBe("42601");
     expect(err.message).toBe('near "SELEC": syntax error');
   });
 

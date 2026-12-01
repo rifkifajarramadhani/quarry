@@ -30,7 +30,7 @@ function intSetting(key: string, fallback: number, min: number, max: number): nu
 }
 
 function pageSize(): number {
-  return intSetting("results.pageSize", 200, 1, MAX_PAGE_LIMIT);
+  return intSetting("results.pageSize", 200, 25, MAX_PAGE_LIMIT);
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<TestApi | undefined> {
@@ -80,7 +80,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
     tree,
     tree.onDidCollapseElement(({ element }) => connectionsView.cancel(element)),
     tree.onDidChangeVisibility(({ visible }) => {
-      if (!visible) {
+      if (visible) {
+        connectionsView.retryCancelled();
+      } else {
         connectionsView.cancel();
       }
     }),
@@ -97,8 +99,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
       connectionsView.refresh();
       return profile;
     }),
+    vscode.commands.registerCommand("dbclient.selectConnection", () => runner.selectConnection()),
     vscode.commands.registerCommand("dbclient.runStatement", () => runner.runStatement()),
+    vscode.commands.registerCommand("dbclient.runFile", () => runner.runFile()),
     vscode.commands.registerCommand("dbclient.openHistory", () => runner.openHistory()),
+    vscode.commands.registerCommand("dbclient.clearHistory", () => runner.clearHistory()),
     vscode.commands.registerCommand("dbclient.exportResult", () => results.exportResult()),
     vscode.commands.registerCommand("dbclient.cancelQuery", () => runner.cancelQuery()),
     vscode.commands.registerCommand("dbclient.restartCore", async () => {

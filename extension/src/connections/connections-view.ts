@@ -1,18 +1,35 @@
 import * as vscode from "vscode";
 import type { CoreClient } from "../core/core-client";
 import { toCoreError } from "../core/core-error";
-import { type IntrospectParams, Methods, type SchemaNode } from "../protocol/generated";
+import {
+  type IntrospectParams,
+  Methods,
+  type SchemaNode,
+  type SchemaNodeKind,
+} from "../protocol/generated";
 import { type Profile, profileDescription } from "./connection-store";
 import type { Sessions } from "./sessions";
 
-interface Entry {
+export interface Entry {
   profile: Profile;
   path: string[];
   node?: SchemaNode;
 }
 
+const NODE_ICONS: Record<SchemaNodeKind, string> = {
+  database: "database",
+  schema: "symbol-namespace",
+  table: "table",
+  view: "eye",
+  column: "symbol-field",
+  index: "key",
+  foreignKey: "references",
+  trigger: "zap",
+};
+
 export class ConnectionsView implements vscode.TreeDataProvider<Entry>, vscode.Disposable {
   private readonly loading = new Map<vscode.CancellationTokenSource, Entry>();
+  private readonly cancelled = new Set<Entry>();
   private readonly changed = new vscode.EventEmitter<Entry | undefined>();
   readonly onDidChangeTreeData = this.changed.event;
 
@@ -21,9 +38,24 @@ export class ConnectionsView implements vscode.TreeDataProvider<Entry>, vscode.D
     private readonly core: CoreClient,
   ) {}
 
-  refresh(): void {
-    this.cancel();
-    this.changed.fire(undefined);
+  refresh(entry?: Entry): void {
+    this.cancel(entry);
+    if (!entry) {
+      this.cancelled.clear();
+    }
+    this.changed.fire(entry);
+  }
+
+  /** Re-triggers loads that were cancelled when the view was hidden. */
+  retryCancelled(): void {
+    if (this.cancelled.size === 0) {
+      return;
+    }
+    const entries = [...this.cancelled];
+    this.cancelled.clear();
+    for (const entry of entries) {
+      this.changed.fire(entry);
+    }
   }
 
   cancel(entry?: Entry): void {
@@ -33,6 +65,7 @@ export class ConnectionsView implements vscode.TreeDataProvider<Entry>, vscode.D
         (entry.profile.id === request.profile.id &&
           entry.path.every((part, index) => request.path[index] === part))
       ) {
+        this.cancelled.add(request);
         source.cancel();
       }
     }
@@ -40,6 +73,7 @@ export class ConnectionsView implements vscode.TreeDataProvider<Entry>, vscode.D
 
   dispose(): void {
     this.cancel();
+    this.cancelled.clear();
     this.changed.dispose();
   }
 
@@ -53,15 +87,26 @@ export class ConnectionsView implements vscode.TreeDataProvider<Entry>, vscode.D
     );
     item.id = JSON.stringify([profile.id, node?.kind, ...entry.path]);
     if (node) {
+      item.contextValue = node.kind;
       item.description = node.detail ?? "";
+      item.iconPath = new vscode.ThemeIcon(NODE_ICONS[node.kind]);
       return item;
     }
+    item.contextValue = "profile";
     item.description = profileDescription(profile);
     const tls =
       profile.driver === "sqlite" ? undefined : (profile.config.tls?.mode ?? "verify-full");
-    item.iconPath = new vscode.ThemeIcon(
-      tls === undefined ? "database" : tls === "verify-full" ? "shield" : "warning",
-    );
+    if (tls === undefined) {
+      item.iconPath = new vscode.ThemeIcon("database");
+    } else if (tls === "verify-full") {
+      item.iconPath = new vscode.ThemeIcon("shield");
+    } else if (tls === "verify-ca") {
+      item.iconPath = new vscode.ThemeIcon("lock");
+    } else if (tls === "disable") {
+      item.iconPath = new vscode.ThemeIcon("warning", new vscode.ThemeColor("charts.yellow"));
+    } else {
+      item.iconPath = new vscode.ThemeIcon("unlock");
+    }
     if (tls !== undefined) {
       item.tooltip = `TLS policy: ${tls}`;
     }
@@ -72,6 +117,7 @@ export class ConnectionsView implements vscode.TreeDataProvider<Entry>, vscode.D
     if (!entry) {
       return this.sessions.profiles().map((profile) => ({ profile, path: [] }));
     }
+    this.cancelled.delete(entry);
     const source = new vscode.CancellationTokenSource();
     this.loading.set(source, entry);
     try {

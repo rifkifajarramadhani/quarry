@@ -17,6 +17,20 @@ describe("parseWebviewToHost", () => {
       type: "cancel",
       queryId: "q-1",
     });
+    expect(parseWebviewToHost({ type: "selectResult", resultId: "r-1" })).toEqual({
+      type: "selectResult",
+      resultId: "r-1",
+    });
+    expect(parseWebviewToHost({ type: "selectResult", resultId: null })).toEqual({
+      type: "selectResult",
+      resultId: null,
+    });
+    expect(parseWebviewToHost({ type: "inspect", resultId: "r-1", row: 4, column: 2 })).toEqual({
+      type: "inspect",
+      resultId: "r-1",
+      row: 4,
+      column: 2,
+    });
   });
 
   it("drops unknown or malformed messages", () => {
@@ -26,9 +40,13 @@ describe("parseWebviewToHost", () => {
       [],
       { type: "exec", sql: "DROP TABLE t" },
       { type: "fetchRows", requestId: 1, resultId: "r", offset: -1, limit: 10 },
+      { type: "fetchRows", requestId: 1, resultId: "r", offset: 0, limit: 0 },
       { type: "fetchRows", requestId: 1, resultId: "r", offset: 0, limit: 1.5 },
       { type: "fetchRows", requestId: 1, resultId: "", offset: 0, limit: 10 },
       { type: "fetchRows", requestId: "1", resultId: "r", offset: 0, limit: 10 },
+      { type: "selectResult", resultId: "" },
+      { type: "inspect", resultId: "r-1", row: -1, column: 0 },
+      { type: "inspect", resultId: "r-1", row: 0, column: 0x1_0000_0000 },
       { type: "cancel", queryId: 7 },
       { type: "cancel", queryId: "q".repeat(500) },
     ]) {
@@ -48,8 +66,20 @@ describe("parseHostToWebview", () => {
       type: "query",
       state: null,
     });
-    expect(parseHostToWebview({ type: "rows", requestId: 1, rows: [] })).toBeDefined();
+    expect(
+      parseHostToWebview({
+        type: "rows",
+        requestId: 1,
+        resultId: "r-1",
+        offset: 0,
+        rows: [],
+        totalKnown: 0,
+        complete: true,
+      }),
+    ).toBeDefined();
+    expect(parseHostToWebview({ type: "rows", requestId: 1, rows: [] })).toBeUndefined();
     expect(parseHostToWebview({ type: "rows", requestId: 1 })).toBeUndefined();
+    expect(parseHostToWebview({ type: "query", state: {} })).toBeUndefined();
     expect(parseHostToWebview({ type: "nope" })).toBeUndefined();
   });
 });

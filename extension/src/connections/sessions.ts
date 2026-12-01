@@ -63,6 +63,29 @@ export class Sessions implements vscode.Disposable {
     this.bound.fire();
   }
 
+  /** Removes saved editor bindings pointing at a deleted profile and notifies listeners. */
+  async pruneBindings(profileId: string): Promise<void> {
+    const all = this.state.get<Record<string, string>>(BINDINGS_KEY, {});
+    let changed = false;
+    const next: Record<string, string> = {};
+    for (const [uri, id] of Object.entries(all)) {
+      if (id === profileId) {
+        changed = true;
+      } else {
+        next[uri] = id;
+      }
+    }
+    if (changed) {
+      await this.state.update(BINDINGS_KEY, next);
+    }
+    this.bound.fire();
+  }
+
+  /** Notifies status bar and CodeLens listeners when profile metadata changed. */
+  notifyProfilesChanged(): void {
+    this.bound.fire();
+  }
+
   /** Returns the live session for a profile, connecting when needed. */
   async session(profile: Profile, options: { createIfMissing?: boolean } = {}): Promise<string> {
     const existing = this.live.get(profile.id);
@@ -117,7 +140,11 @@ export class Sessions implements vscode.Disposable {
     if (id !== undefined) {
       this.live.delete(profileId);
       const params: DisconnectParams = { sessionId: id };
-      await this.core.request(Methods.disconnect, params);
+      try {
+        await this.core.request(Methods.disconnect, params);
+      } catch {
+        // Core may already be stopped or unreachable; still allow profile edits/deletes.
+      }
     }
   }
 

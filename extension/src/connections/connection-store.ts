@@ -26,6 +26,7 @@ export function profileDescription(profile: Profile): string {
 
 export class ConnectionStore {
   private writing = Promise.resolve();
+  private cached: Record<string, Profile> | undefined;
 
   constructor(
     private readonly globalState: Memento,
@@ -40,13 +41,17 @@ export class ConnectionStore {
     }
     await this.globalState.update(PROFILES_KEY, this.all());
     await this.workspaceState.update(PROFILES_KEY, undefined);
+    this.cached = undefined;
   }
 
   all(): Record<string, Profile> {
-    return {
-      ...this.workspaceState.get<Record<string, SqliteProfile>>(PROFILES_KEY, {}),
-      ...this.globalState.get<Record<string, Profile>>(PROFILES_KEY, {}),
-    };
+    if (!this.cached) {
+      this.cached = {
+        ...this.workspaceState.get<Record<string, SqliteProfile>>(PROFILES_KEY, {}),
+        ...this.globalState.get<Record<string, Profile>>(PROFILES_KEY, {}),
+      };
+    }
+    return this.cached;
   }
 
   save(profile: Profile, password?: string): Promise<void> {
@@ -54,16 +59,21 @@ export class ConnectionStore {
       if (password !== undefined) {
         await this.secrets.store(this.secretKey(profile.id), password);
       }
-      await this.globalState.update(PROFILES_KEY, { ...this.all(), [profile.id]: profile });
+      const next = { ...this.all(), [profile.id]: profile };
+      await this.globalState.update(PROFILES_KEY, next);
+      this.cached = next;
     });
   }
 
   remove(id: string): Promise<void> {
     return this.write(async () => {
-      const all = { ...this.all() };
-      delete all[id];
-      await this.globalState.update(PROFILES_KEY, all);
+      // Remove the credential from SecretStorage before dropping the profile
+      // so a keychain error cannot leave an orphaned secret behind.
       await this.secrets.delete(this.secretKey(id));
+      const next = { ...this.all() };
+      delete next[id];
+      await this.globalState.update(PROFILES_KEY, next);
+      this.cached = next;
     });
   }
 

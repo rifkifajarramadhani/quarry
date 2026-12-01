@@ -28,7 +28,12 @@ export interface QueryViewState {
   rowsAffected: number | null;
   elapsedMs: number;
   truncated: boolean;
-  error: { code: ErrorCode | "CORE_UNAVAILABLE"; message: string; position: number | null } | null;
+  error: {
+    code: ErrorCode | "CORE_UNAVAILABLE";
+    message: string;
+    position: number | null;
+    sqlstate?: string | null;
+  } | null;
   pageSize: number;
   results?: ResultTab[];
   messages?: string[];
@@ -51,8 +56,10 @@ export type WebviewToHost =
   | { type: "ready" }
   | { type: "fetchRows"; requestId: number; resultId: string; offset: number; limit: number }
   | { type: "cancel"; queryId: string }
-  | { type: "selectResult"; resultId: string }
+  | { type: "selectResult"; resultId: string | null }
   | { type: "inspect"; resultId: string; row: number; column: number };
+
+const MAX_U32 = 0xffff_ffff;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -60,6 +67,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 }
 
 function isId(value: unknown): value is string {
@@ -83,19 +94,25 @@ export function parseWebviewToHost(raw: unknown): WebviewToHost | undefined {
         isNonNegativeInteger(requestId) &&
         isId(resultId) &&
         isNonNegativeInteger(offset) &&
-        isNonNegativeInteger(limit)
+        isPositiveInteger(limit)
       ) {
         return { type: "fetchRows", requestId, resultId, offset, limit };
       }
       return undefined;
     }
-    case "selectResult":
-      return isId(raw["resultId"])
-        ? { type: "selectResult", resultId: raw["resultId"] }
-        : undefined;
+    case "selectResult": {
+      const resultId = raw["resultId"];
+      if (resultId === null || isId(resultId)) {
+        return { type: "selectResult", resultId };
+      }
+      return undefined;
+    }
     case "inspect": {
       const { resultId, row, column } = raw;
-      return isId(resultId) && isNonNegativeInteger(row) && isNonNegativeInteger(column)
+      return isId(resultId) &&
+        isNonNegativeInteger(row) &&
+        isNonNegativeInteger(column) &&
+        column <= MAX_U32
         ? { type: "inspect", resultId, row, column }
         : undefined;
     }
@@ -109,20 +126,38 @@ export function parseWebviewToHost(raw: unknown): WebviewToHost | undefined {
 }
 
 /**
- * Light structural check for host messages inside the webview. The host is
- * trusted, but a check keeps a protocol mismatch from crashing the UI.
+ * Structural check for host messages inside the webview. The host is trusted,
+ * but validating fields keeps a protocol mismatch from crashing the UI.
  */
 export function parseHostToWebview(raw: unknown): HostToWebview | undefined {
   if (!isRecord(raw)) {
     return undefined;
   }
   switch (raw["type"]) {
-    case "query":
-      return raw["state"] === null || isRecord(raw["state"])
-        ? (raw as unknown as HostToWebview)
-        : undefined;
+    case "query": {
+      const state = raw["state"];
+      if (state === null) {
+        return { type: "query", state: null };
+      }
+      if (
+        isRecord(state) &&
+        typeof state["queryId"] === "string" &&
+        typeof state["status"] === "string" &&
+        typeof state["statement"] === "string" &&
+        Array.isArray(state["columns"]) &&
+        isPositiveInteger(state["pageSize"])
+      ) {
+        return raw as unknown as HostToWebview;
+      }
+      return undefined;
+    }
     case "rows":
-      return isNonNegativeInteger(raw["requestId"]) && Array.isArray(raw["rows"])
+      return isNonNegativeInteger(raw["requestId"]) &&
+        isId(raw["resultId"]) &&
+        isNonNegativeInteger(raw["offset"]) &&
+        Array.isArray(raw["rows"]) &&
+        isNonNegativeInteger(raw["totalKnown"]) &&
+        typeof raw["complete"] === "boolean"
         ? (raw as unknown as HostToWebview)
         : undefined;
     case "rowsError":

@@ -100,6 +100,11 @@ export class CoreClient implements vscode.Disposable {
     return this.instance?.child?.pid;
   }
 
+  /** Whether a ready sidecar is currently running without spawning one. */
+  get isRunning(): boolean {
+    return Boolean(this.instance?.ready && this.instance.client.isRunning());
+  }
+
   async request<R>(method: string, params: unknown, token?: vscode.CancellationToken): Promise<R> {
     const client = await this.ensureStarted();
     try {
@@ -252,7 +257,10 @@ export class CoreClient implements vscode.Disposable {
           reject(new CoreError("The Quarry core timed out during initialization.", "TIMEOUT"));
         }, START_TIMEOUT_MS);
       });
-      await Promise.race([client.start(), deadline]);
+      const started = client.start();
+      // Prevent an unhandled rejection if `deadline` wins and `stop()` disposes the client.
+      started.catch(() => {});
+      await Promise.race([started, deadline]);
       const serverVersion = readProtocolVersion(client.initializeResult);
       if (serverVersion !== PROTOCOL_VERSION) {
         throw new CoreError(
@@ -302,8 +310,26 @@ export class CoreClient implements vscode.Disposable {
 
   private async terminate({ child, exited }: CoreProcess): Promise<void> {
     if (child?.pid && child.exitCode === null && child.signalCode === null) {
-      child.kill("SIGKILL");
-      await exited;
+      let killed = false;
+      try {
+        killed = child.kill("SIGKILL");
+      } catch {
+        return;
+      }
+      if (!killed || !exited) {
+        return;
+      }
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          exited,
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, STOP_TIMEOUT_MS);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
     }
   }
 
@@ -362,7 +388,10 @@ export class CoreClient implements vscode.Disposable {
       timer = setTimeout(() => resolve("timeout"), HEALTH_TIMEOUT_MS);
     });
     try {
-      const outcome = await Promise.race([client.sendRequest(Methods.ping, {}), timeout]);
+      const ping = client.sendRequest(Methods.ping, {});
+      // Prevent an unhandled rejection if timeout triggers recovery and disposes the client.
+      ping.catch(() => {});
+      const outcome = await Promise.race([ping, timeout]);
       if (outcome === "timeout") {
         this.scheduleRecovery(instance, "hang");
       }

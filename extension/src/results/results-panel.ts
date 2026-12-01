@@ -24,16 +24,21 @@ import { buildWebviewHtml, createNonce } from "./webview-html";
 
 export const RESULTS_VIEW_ID = "dbclient.results";
 
+/** Maximum JSON cell length pretty-printed synchronously in the extension host. */
+const MAX_PRETTY_JSON_BYTES = 2 * 1024 * 1024;
+/** Maximum buffered unknown queryIds while a `db/execute` reply is in flight. */
+const MAX_EARLY_QUERIES = 16;
+
 /**
  * Hosts the results webview and relays row pages between it and the core.
  * The webview never talks to the core directly.
- *
- * Phase 0 shows one query at a time; starting a query disposes the previous
- * result so the core frees its rows.
  */
 export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposable {
   private view: vscode.WebviewView | undefined;
   private state: QueryViewState | null = null;
+  private lastRunningId: string | undefined;
+  private pendingExecutes = 0;
+  private readonly earlyEvents = new Map<string, QueryEventParams[]>();
   private readonly queryChanged = new vscode.EventEmitter<void>();
   readonly onDidChangeQuery = this.queryChanged.event;
   private selectedResult: string | undefined;
@@ -53,6 +58,28 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
 
   get runningQueryId(): string | undefined {
     return this.state?.status === "running" ? this.state.queryId : undefined;
+  }
+
+  /**
+   * Marks that a `db/execute` request is in flight so fast `db/queryEvent`
+   * notifications arriving in the same stdout chunk as the execute reply are
+   * buffered rather than dropped or prematurely disposed.
+   */
+  beginExecute(): void {
+    this.pendingExecutes += 1;
+  }
+
+  /** Balances `beginExecute()` and disposes any orphaned early events. */
+  endExecute(): void {
+    this.pendingExecutes = Math.max(0, this.pendingExecutes - 1);
+    if (this.pendingExecutes === 0 && this.earlyEvents.size > 0) {
+      for (const events of this.earlyEvents.values()) {
+        for (const event of events) {
+          this.disposeEventResult(event);
+        }
+      }
+      this.earlyEvents.clear();
+    }
   }
 
   resolveWebviewView(view: vscode.WebviewView): void {
@@ -109,6 +136,13 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
       error: null,
       pageSize: this.pageSize(),
     };
+    const buffered = this.earlyEvents.get(queryId);
+    if (buffered) {
+      this.earlyEvents.delete(queryId);
+      for (const event of buffered) {
+        this.applyQueryEvent(this.state, event);
+      }
+    }
     this.pushState();
   }
 
@@ -127,12 +161,14 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
       truncated: false,
       error: code,
       pageSize: this.pageSize(),
+      messages: code ? [code.message] : [],
     };
     this.pushState();
   }
 
   dispose(): void {
     this.disposeCurrentResult();
+    this.earlyEvents.clear();
     this.queryChanged.dispose();
     this.viewListeners?.dispose();
     for (const d of this.disposables) {
@@ -143,11 +179,23 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
   private onQueryEvent(event: QueryEventParams): void {
     const state = this.state;
     if (!state || state.queryId !== event.queryId) {
-      if ((event.kind === "finished" || event.kind === "statementDone") && event.resultId) {
-        this.disposeResult(event.resultId);
+      if (this.pendingExecutes > 0) {
+        const list = this.earlyEvents.get(event.queryId);
+        if (list) {
+          list.push(event);
+        } else if (this.earlyEvents.size < MAX_EARLY_QUERIES) {
+          this.earlyEvents.set(event.queryId, [event]);
+        }
+        return;
       }
+      this.disposeEventResult(event);
       return;
     }
+    this.applyQueryEvent(state, event);
+    this.pushState();
+  }
+
+  private applyQueryEvent(state: QueryViewState, event: QueryEventParams): void {
     switch (event.kind) {
       case "columns":
         state.results?.push({
@@ -174,13 +222,20 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
         this.appendMessage(`Statement ${event.statementIndex + 1} · ${event.notice.message}`);
         break;
       case "statementDone": {
-        const result = state.results?.find((tab) => tab.statementIndex === event.statementIndex);
+        const result =
+          (event.resultId
+            ? state.results?.find((tab) => tab.resultId === event.resultId)
+            : undefined) ??
+          state.results?.find((tab) => tab.statementIndex === event.statementIndex);
         if (result && event.error) {
+          this.disposeResult(result.resultId);
           state.results = state.results?.filter((tab) => tab !== result) ?? [];
           if (this.selectedResult === result.resultId) {
             this.selectedResult = undefined;
           }
-          state.resultId = state.results.at(-1)?.resultId ?? null;
+          const fallback = state.results.at(-1);
+          state.resultId = fallback?.resultId ?? null;
+          state.columns = fallback?.columns ?? [];
         } else if (result) {
           result.rowCount = event.rowCount;
           result.complete = true;
@@ -188,8 +243,8 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
         }
         const count =
           event.rowsAffected === null
-            ? `${event.rowCount.toLocaleString()} rows`
-            : `${event.rowsAffected.toLocaleString()} rows affected`;
+            ? `${event.rowCount.toLocaleString()} ${event.rowCount === 1 ? "row" : "rows"}`
+            : `${event.rowsAffected.toLocaleString()} ${event.rowsAffected === 1 ? "row" : "rows"} affected`;
         this.appendMessage(
           `Statement ${event.statementIndex + 1} · ${event.error?.message ?? count} · ${event.elapsedMs} ms`,
         );
@@ -214,12 +269,16 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
         state.status = "failed";
         state.elapsedMs = event.elapsedMs;
         state.error = event.error;
+        if (!state.messages?.some((line) => line.includes(event.error.message))) {
+          this.appendMessage(`Error (${event.error.code}) · ${event.error.message}`);
+        }
         break;
     }
-    this.pushState();
   }
 
   private onCoreLost(): void {
+    this.earlyEvents.clear();
+    this.selectedResult = undefined;
     if (this.state) {
       this.state = {
         ...this.state,
@@ -251,7 +310,9 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
         }
         return;
       case "selectResult":
-        if (this.hasResult(message.resultId)) {
+        if (message.resultId === null) {
+          this.selectedResult = undefined;
+        } else if (this.hasResult(message.resultId)) {
           this.selectedResult = message.resultId;
         }
         return;
@@ -271,6 +332,10 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
     row,
     column,
   }: Extract<WebviewToHost, { type: "inspect" }>): Promise<void> {
+    const tab = this.state?.results?.find((entry) => entry.resultId === resultId);
+    if (!tab || column >= tab.columns.length || (tab.complete && row >= tab.rowCount)) {
+      return;
+    }
     try {
       const { cell } = await this.core.request<FetchCellResult>(Methods.fetchCell, {
         resultId,
@@ -282,9 +347,14 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
       }
       let content = cell.text ?? "NULL";
       let language = "plaintext";
-      if (!cell.binary && !cell.truncated && /^[\s]*[{[]/.test(content)) {
+      if (
+        !cell.binary &&
+        !cell.truncated &&
+        content.length <= MAX_PRETTY_JSON_BYTES &&
+        /^[\s]*[{[]/.test(content)
+      ) {
         try {
-          JSON.parse(content);
+          content = JSON.stringify(JSON.parse(content), null, 2);
           language = "json";
         } catch {
           // A string can start with a bracket without being JSON.
@@ -318,7 +388,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
     const formats: { label: string; format: ExportFormat }[] = [
       { label: "CSV", format: "csv" },
       { label: "JSON", format: "json" },
-      { label: "SQLite INSERT statements", format: "sql" },
+      { label: "SQL INSERT statements", format: "sql" },
     ];
     const selected = await vscode.window.showQuickPick(formats, { placeHolder: "Export format" });
     if (!selected) {
@@ -330,13 +400,26 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
     if (!target) {
       return;
     }
+    if (vscode.env.remoteName && target.scheme === "file") {
+      void vscode.window.showErrorMessage(
+        "Choose a path on the remote workspace filesystem: the Quarry core runs remotely and cannot write to a local file path.",
+      );
+      return;
+    }
+    if (!this.hasResult(resultId)) {
+      void vscode.window.showInformationMessage("That result is no longer available to export.");
+      return;
+    }
     const params: ExportParams = {
       resultId,
       targetPath: target.fsPath,
       format: selected.format,
     };
     try {
-      const result = await this.core.request<ExportResult>(Methods.export, params);
+      const result = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: `Exporting ${selected.label}…` },
+        () => this.core.request<ExportResult>(Methods.export, params),
+      );
       void vscode.window.showInformationMessage(
         `Exported ${result.rowsWritten.toLocaleString()} rows.`,
       );
@@ -412,11 +495,18 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
     return this.state?.results?.some((tab) => tab.resultId === resultId) === true;
   }
 
+  private disposeEventResult(event: QueryEventParams): void {
+    if (
+      (event.kind === "columns" || event.kind === "finished" || event.kind === "statementDone") &&
+      event.resultId
+    ) {
+      this.disposeResult(event.resultId);
+    }
+  }
+
   private disposeCurrentResult(): void {
     for (const tab of this.state?.results ?? []) {
-      if (tab.complete) {
-        this.disposeResult(tab.resultId);
-      }
+      this.disposeResult(tab.resultId);
     }
     this.selectedResult = undefined;
   }
@@ -427,7 +517,11 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
   }
 
   private pushState(): void {
-    this.queryChanged.fire();
+    const running = this.runningQueryId;
+    if (running !== this.lastRunningId) {
+      this.lastRunningId = running;
+      this.queryChanged.fire();
+    }
     this.post({ type: "query", state: this.state });
   }
 

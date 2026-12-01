@@ -24,9 +24,11 @@ const SQLITE_FILTERS = {
   "All files": ["*"],
 };
 
-/** Commands that connect editors to SQLite files and run statements. */
+/** Commands that connect editors to databases and run statements. */
 export class QueryRunner implements vscode.Disposable {
   private readonly recording = new Map<string, Omit<HistoryEntry, "elapsedMs" | "rowCount">>();
+  private readonly earlyOutcomes = new Map<string, { elapsedMs: number; rowCount: number }>();
+  private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   private readonly subscriptions: vscode.Disposable;
   constructor(
     private readonly core: CoreClient,
@@ -41,23 +43,36 @@ export class QueryRunner implements vscode.Disposable {
         if (event.kind !== "finished" && event.kind !== "failed") {
           return;
         }
+        const outcome = {
+          elapsedMs: event.elapsedMs,
+          rowCount: event.kind === "finished" ? event.rowCount : 0,
+        };
         const entry = this.recording.get(queryId);
         this.recording.delete(queryId);
         if (entry) {
-          void history
-            .append({
-              ...entry,
-              elapsedMs: event.elapsedMs,
-              rowCount: event.kind === "finished" ? event.rowCount : 0,
-            })
-            .catch(() => output.warn("Could not write query history."));
+          this.recordHistory(entry, outcome);
+        } else {
+          if (this.earlyOutcomes.size >= 32) {
+            const oldest = this.earlyOutcomes.keys().next().value;
+            if (oldest !== undefined) {
+              this.earlyOutcomes.delete(oldest);
+            }
+          }
+          this.earlyOutcomes.set(queryId, outcome);
         }
       }),
-      core.onDidLoseState(() => this.recording.clear()),
+      core.onDidLoseState(() => {
+        this.recording.clear();
+        this.earlyOutcomes.clear();
+      }),
     );
   }
 
   dispose(): void {
+    for (const timer of this.timers) {
+      clearTimeout(timer);
+    }
+    this.timers.clear();
     this.subscriptions.dispose();
   }
 
@@ -80,6 +95,30 @@ export class QueryRunner implements vscode.Disposable {
     }
   }
 
+  async clearHistory(): Promise<void> {
+    const choice = await vscode.window.showWarningMessage(
+      "Clear all saved Quarry query history?",
+      { modal: true },
+      "Clear History",
+    );
+    if (choice !== "Clear History") {
+      return;
+    }
+    await this.history.clear();
+    void vscode.window.setStatusBarMessage("Quarry query history cleared", 3000);
+  }
+
+  /** Lets the user bind or switch the active SQL editor's connection. */
+  async selectConnection(
+    document = vscode.window.activeTextEditor?.document,
+  ): Promise<Profile | undefined> {
+    if (!document) {
+      void vscode.window.showInformationMessage("Open a SQL editor to select a connection.");
+      return undefined;
+    }
+    return this.pickProfileFor(document);
+  }
+
   /**
    * `DB Client: Open SQLite Database…`. Accepts `{ path, createIfMissing }`
    * when called programmatically; otherwise shows a file picker.
@@ -95,20 +134,38 @@ export class QueryRunner implements vscode.Disposable {
         openLabel: "Open Database",
         filters: SQLITE_FILTERS,
       });
-      path = picked?.[0]?.fsPath;
+      const uri = picked?.[0];
+      if (uri && vscode.env.remoteName && uri.scheme === "file") {
+        void vscode.window.showErrorMessage(
+          "Choose a database path on the remote workspace filesystem: the Quarry core runs remotely.",
+        );
+        return undefined;
+      }
+      path = uri?.fsPath;
     }
     if (path === undefined) {
       return undefined;
     }
-    const profile = await this.sessions.saveSqliteProfile(path);
+    const existing = this.sessions.profile(`sqlite:${path}`);
+    const candidate: SqliteProfile =
+      existing?.driver === "sqlite"
+        ? existing
+        : {
+            id: `sqlite:${path}`,
+            driver: "sqlite",
+            path,
+            label: path.split(/[/\\]/).pop() || path,
+          };
     try {
-      await this.sessions.session(profile, { createIfMissing: args?.createIfMissing === true });
+      await this.sessions.session(candidate, { createIfMissing: args?.createIfMissing === true });
     } catch (err) {
       void vscode.window.showErrorMessage(
-        `Could not open ${profile.label}: ${toCoreError(err).message}`,
+        `Could not open ${candidate.label}: ${toCoreError(err).message}`,
       );
       return undefined;
     }
+    const profile =
+      existing?.driver === "sqlite" ? existing : await this.sessions.saveSqliteProfile(path);
     if (document?.languageId === "sql") {
       await this.sessions.bind(document.uri, profile.id);
     }
@@ -116,23 +173,47 @@ export class QueryRunner implements vscode.Disposable {
     return profile;
   }
 
+  /** `DB Client: Run File` — runs every statement in the active editor. */
+  async runFile(editor = vscode.window.activeTextEditor): Promise<void> {
+    if (!editor) {
+      void vscode.window.showInformationMessage("Open a SQL editor to run a file.");
+      return;
+    }
+    const text = editor.document.getText();
+    await this.executeEditor(editor, {
+      text,
+      selectionStart: 0,
+      selectionEnd: text.length,
+      cursor: 0,
+    });
+  }
+
   /** `DB Client: Run Statement / Selection` (Ctrl+Enter). */
-  async runStatement(cursorOffset?: number): Promise<void> {
-    const editor = vscode.window.activeTextEditor;
+  async runStatement(
+    cursorOffset?: number,
+    editor = vscode.window.activeTextEditor,
+  ): Promise<void> {
     if (!editor) {
       void vscode.window.showInformationMessage("Open a SQL editor to run a statement.");
       return;
     }
     const document = editor.document;
-    const version = document.version;
     const selection = editor.selection;
     const text = document.getText();
-    const editorState = {
+    await this.executeEditor(editor, {
       text,
       selectionStart: cursorOffset ?? document.offsetAt(selection.start),
       selectionEnd: cursorOffset ?? document.offsetAt(selection.end),
       cursor: cursorOffset ?? document.offsetAt(selection.active),
-    };
+    });
+  }
+
+  private async executeEditor(
+    editor: vscode.TextEditor,
+    editorState: { text: string; selectionStart: number; selectionEnd: number; cursor: number },
+  ): Promise<void> {
+    const document = editor.document;
+    const version = document.version;
     const profile = await this.profileFor(document);
     if (!profile) {
       return;
@@ -147,6 +228,7 @@ export class QueryRunner implements vscode.Disposable {
         code: error.code,
         message: `Could not connect to ${profile.label}: ${error.message}`,
         position: null,
+        sqlstate: error.sqlstate,
       });
       await this.results.reveal();
       return;
@@ -154,6 +236,7 @@ export class QueryRunner implements vscode.Disposable {
 
     const params = buildExecuteParams(sessionId, editorState);
     const timestamp = new Date().toISOString();
+    this.results.beginExecute();
     try {
       const accepted = await this.core.request<ExecuteResult>(Methods.execute, params);
       const executedSql =
@@ -161,12 +244,19 @@ export class QueryRunner implements vscode.Disposable {
           ? params.sql
           : params.sql.slice(accepted.statementRange.start, accepted.statementRange.end);
       const statement = statementPreview(executedSql);
-      this.recording.set(accepted.queryId, {
+      const historyEntry = {
         timestamp,
         profileId: profile.id,
         profileLabel: profile.label,
         sql: executedSql,
-      });
+      };
+      const early = this.earlyOutcomes.get(accepted.queryId);
+      if (early) {
+        this.earlyOutcomes.delete(accepted.queryId);
+        this.recordHistory(historyEntry, early);
+      } else {
+        this.recording.set(accepted.queryId, historyEntry);
+      }
       this.results.beginQuery(accepted.queryId, statement);
       if (document.version === version) {
         this.highlight(editor, params.cursorOffset === undefined, accepted);
@@ -178,13 +268,29 @@ export class QueryRunner implements vscode.Disposable {
         this.sessions.forget(sessionId);
         error.message = `${error.message}. Run the statement again to reconnect.`;
       }
-      this.results.showFailure(statementPreview(params.sql), {
+      const previewSource =
+        params.cursorOffset === undefined
+          ? params.sql
+          : params.sql.slice(Math.max(0, params.cursorOffset - 40), params.cursorOffset + 120);
+      this.results.showFailure(statementPreview(previewSource), {
         code: error.code,
         message: error.message,
         position: error.position,
+        sqlstate: error.sqlstate,
       });
+    } finally {
+      this.results.endExecute();
     }
     await this.results.reveal();
+  }
+
+  private recordHistory(
+    entry: Omit<HistoryEntry, "elapsedMs" | "rowCount">,
+    outcome: { elapsedMs: number; rowCount: number },
+  ): void {
+    void this.history
+      .append({ ...entry, ...outcome })
+      .catch(() => this.output.warn("Could not write query history."));
   }
 
   async cancelQuery(): Promise<void> {
@@ -224,12 +330,23 @@ export class QueryRunner implements vscode.Disposable {
     if (bound) {
       return bound;
     }
-    const openItem = { label: "$(database) Open SQLite Database…", profile: undefined };
-    const items = [
-      ...this.sessions
-        .profiles()
-        .map((p) => ({ label: p.label, description: profileDescription(p), profile: p })),
-      openItem,
+    return this.pickProfileFor(document);
+  }
+
+  private async pickProfileFor(document: vscode.TextDocument): Promise<Profile | undefined> {
+    type PickItem = vscode.QuickPickItem & {
+      action: "profile" | "sqlite" | "add";
+      profile?: Profile;
+    };
+    const items: PickItem[] = [
+      ...this.sessions.profiles().map((p) => ({
+        label: p.label,
+        description: profileDescription(p),
+        action: "profile" as const,
+        profile: p,
+      })),
+      { label: "$(add) Add Connection…", action: "add" },
+      { label: "$(database) Open SQLite Database…", action: "sqlite" },
     ];
     const picked = await vscode.window.showQuickPick(items, {
       placeHolder: "Choose a database for this editor",
@@ -237,8 +354,20 @@ export class QueryRunner implements vscode.Disposable {
     if (!picked) {
       return undefined;
     }
-    if (!picked.profile) {
+    if (picked.action === "sqlite") {
       return this.openSqlite(undefined, document);
+    }
+    if (picked.action === "add") {
+      const before = new Set(this.sessions.profiles().map((p) => p.id));
+      await vscode.commands.executeCommand("dbclient.addConnection");
+      const added = this.sessions.profiles().find((p) => !before.has(p.id));
+      if (added) {
+        await this.sessions.bind(document.uri, added.id);
+      }
+      return added;
+    }
+    if (!picked.profile) {
+      return undefined;
     }
     await this.sessions.bind(document.uri, picked.profile.id);
     return picked.profile;
@@ -257,6 +386,10 @@ export class QueryRunner implements vscode.Disposable {
       backgroundColor: new vscode.ThemeColor("editor.rangeHighlightBackground"),
     });
     editor.setDecorations(decoration, [range]);
-    setTimeout(() => decoration.dispose(), 600);
+    const timer = setTimeout(() => {
+      this.timers.delete(timer);
+      decoration.dispose();
+    }, 600);
+    this.timers.add(timer);
   }
 }

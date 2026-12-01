@@ -33,6 +33,16 @@
         "category": "DB Client"
       },
       {
+        "command": "dbclient.runFile",
+        "title": "Run File",
+        "category": "DB Client"
+      },
+      {
+        "command": "dbclient.selectConnection",
+        "title": "Select Connection for Editor…",
+        "category": "DB Client"
+      },
+      {
         "command": "dbclient.cancelQuery",
         "title": "Cancel Query",
         "category": "DB Client"
@@ -45,7 +55,8 @@
       {
         "command": "dbclient.addConnection",
         "title": "Add Connection…",
-        "category": "DB Client"
+        "category": "DB Client",
+        "icon": "$(add)"
       },
       {
         "command": "dbclient.editConnection",
@@ -63,9 +74,15 @@
         "category": "DB Client"
       },
       {
+        "command": "dbclient.disconnectConnection",
+        "title": "Disconnect",
+        "category": "DB Client"
+      },
+      {
         "command": "dbclient.refreshConnections",
         "title": "Refresh Connections",
-        "category": "DB Client"
+        "category": "DB Client",
+        "icon": "$(refresh)"
       },
       {
         "command": "dbclient.exportResult",
@@ -76,6 +93,11 @@
       {
         "command": "dbclient.openHistory",
         "title": "Open Query History…",
+        "category": "DB Client"
+      },
+      {
+        "command": "dbclient.clearHistory",
+        "title": "Clear Query History",
         "category": "DB Client"
       }
     ],
@@ -92,6 +114,14 @@
         {
           "command": "dbclient.runStatement",
           "when": "editorLangId == sql"
+        },
+        {
+          "command": "dbclient.runFile",
+          "when": "editorLangId == sql"
+        },
+        {
+          "command": "dbclient.selectConnection",
+          "when": "editorLangId == sql"
         }
       ],
       "view/title": [
@@ -99,6 +129,38 @@
           "command": "dbclient.exportResult",
           "when": "view == dbclient.results",
           "group": "navigation"
+        },
+        {
+          "command": "dbclient.addConnection",
+          "when": "view == dbclient.connections",
+          "group": "navigation@1"
+        },
+        {
+          "command": "dbclient.refreshConnections",
+          "when": "view == dbclient.connections",
+          "group": "navigation@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "dbclient.testConnection",
+          "when": "view == dbclient.connections && viewItem == profile",
+          "group": "1_connection@1"
+        },
+        {
+          "command": "dbclient.editConnection",
+          "when": "view == dbclient.connections && viewItem == profile",
+          "group": "1_connection@2"
+        },
+        {
+          "command": "dbclient.disconnectConnection",
+          "when": "view == dbclient.connections && viewItem == profile",
+          "group": "1_connection@3"
+        },
+        {
+          "command": "dbclient.deleteConnection",
+          "when": "view == dbclient.connections && viewItem == profile",
+          "group": "2_danger@1"
         }
       ]
     },
@@ -136,6 +198,7 @@
         "dbclient.core.logLevel": {
           "type": "string",
           "default": "info",
+          "scope": "machine",
           "enum": [
             "error",
             "warn",
@@ -143,12 +206,12 @@
             "debug",
             "trace"
           ],
-          "description": "Log level for the core, passed as RUST_LOG. Logs appear in the DB Client: Core output channel. Takes effect after a core restart."
+          "markdownDescription": "Log level for the core, passed as `RUST_LOG`. Logs appear in the **DB Client: Core** output channel. **Warning:** `trace` emits verbose diagnostic logs; avoid sharing trace logs without reviewing them first. Takes effect after **DB Client: Restart Core**."
         },
         "dbclient.results.pageSize": {
           "type": "integer",
           "default": 200,
-          "minimum": 1,
+          "minimum": 25,
           "maximum": 2000,
           "description": "Rows per page in the results panel."
         },
@@ -156,6 +219,7 @@
           "type": "integer",
           "default": 1000000,
           "minimum": 1,
+          "scope": "machine",
           "markdownDescription": "Rows stored per result. A query that returns more is cut at this many rows and marked truncated. Takes effect after **DB Client: Restart Core**."
         },
         "dbclient.results.maxMemoryMB": {
@@ -163,6 +227,7 @@
           "default": 256,
           "minimum": 16,
           "maximum": 65536,
+          "scope": "machine",
           "markdownDescription": "Memory the core uses for stored rows, across all results, before it spills them to temporary files in the extension's storage folder. Takes effect after **DB Client: Restart Core**."
         }
       }

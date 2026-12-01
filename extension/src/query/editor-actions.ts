@@ -5,31 +5,56 @@ import { Methods, type SplitParams, type TextRange } from "../protocol/generated
 import type { ResultsPanel } from "../results/results-panel";
 import { type QueryRunner, RUN_LENS_COMMAND } from "./query-runner";
 
+const MAX_CODELENS_BYTES = 1024 * 1024;
+const MAX_LENS_CACHE = 32;
+
 export function statementLenses(core: CoreClient, sessions: Sessions): vscode.Disposable {
+  const cache = new Map<string, TextRange[]>();
   return vscode.languages.registerCodeLensProvider(
     { language: "sql" },
     {
       onDidChangeCodeLenses: sessions.onDidBind,
       async provideCodeLenses(document, token) {
+        const bound = sessions.boundProfile(document.uri);
+        // Preserve lazy sidecar startup: do not spawn `dbcored` merely because
+        // an unbound `.sql` file is opened in the editor.
+        if (!bound && !core.isRunning) {
+          return [];
+        }
+        const text = document.getText();
+        if (text.length === 0 || text.length > MAX_CODELENS_BYTES) {
+          return [];
+        }
         const version = document.version;
-        const driver = sessions.boundProfile(document.uri)?.driver ?? "sqlite";
-        const params: SplitParams = { driver, sql: document.getText() };
-        try {
-          const spans = await core.request<TextRange[]>(Methods.split, params, token);
+        const driver = bound?.driver ?? "sqlite";
+        const key = `${document.uri.toString()}:${version}:${driver}`;
+        let spans = cache.get(key);
+        if (!spans) {
+          const params: SplitParams = { driver, sql: text };
+          try {
+            spans = await core.request<TextRange[]>(Methods.split, params, token);
+          } catch {
+            return [];
+          }
           if (token.isCancellationRequested || version !== document.version) {
             return [];
           }
-          return spans.map(({ start }) => {
-            const position = document.positionAt(start);
-            return new vscode.CodeLens(new vscode.Range(position, position), {
-              command: RUN_LENS_COMMAND,
-              title: "$(play) Run",
-              arguments: [document.uri.toString(), version, start],
-            });
-          });
-        } catch {
-          return [];
+          if (cache.size >= MAX_LENS_CACHE) {
+            const oldest = cache.keys().next().value;
+            if (oldest !== undefined) {
+              cache.delete(oldest);
+            }
+          }
+          cache.set(key, spans);
         }
+        return spans.map(({ start }) => {
+          const position = document.positionAt(start);
+          return new vscode.CodeLens(new vscode.Range(position, position), {
+            command: RUN_LENS_COMMAND,
+            title: "$(play) Run",
+            arguments: [document.uri.toString(), version, start],
+          });
+        });
       },
     },
   );
@@ -51,7 +76,6 @@ export function queryStatus(
   let timer: ReturnType<typeof setInterval> | undefined;
   const refresh = () => {
     const editor = vscode.window.activeTextEditor;
-    const profile = editor && sessions.boundProfile(editor.document.uri);
     const id = results.runningQueryId;
     if (id !== running) {
       clearInterval(timer);
@@ -62,16 +86,22 @@ export function queryStatus(
         timer = setInterval(refresh, 1000);
       }
     }
+    const profile = editor && sessions.boundProfile(editor.document.uri);
     if (running) {
       const elapsed = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
-      item.text = `$(sync~spin) Quarry · ${elapsed}s`;
+      item.text = `$(sync~spin) ${profile?.label ?? "Quarry"} · ${elapsed}s`;
       item.tooltip = "Cancel the running query";
       item.command = "dbclient.cancelQuery";
       item.show();
     } else if (profile) {
       item.text = `$(database) ${profile.label}`;
-      item.tooltip = "Active Quarry connection";
-      item.command = undefined;
+      item.tooltip = "Active Quarry connection (click to switch)";
+      item.command = "dbclient.selectConnection";
+      item.show();
+    } else if (editor?.document.languageId === "sql") {
+      item.text = "$(plug) Select Connection";
+      item.tooltip = "Choose a Quarry connection for this SQL editor";
+      item.command = "dbclient.selectConnection";
       item.show();
     } else {
       item.hide();
@@ -86,16 +116,22 @@ export function queryStatus(
     vscode.commands.registerCommand(
       RUN_LENS_COMMAND,
       (uri: unknown, version: unknown, offset: unknown) => {
-        const document = vscode.window.activeTextEditor?.document;
         if (
-          document &&
-          document.uri.toString() === uri &&
-          document.version === version &&
-          typeof offset === "number" &&
-          Number.isSafeInteger(offset) &&
-          offset >= 0
+          typeof uri !== "string" ||
+          typeof offset !== "number" ||
+          !Number.isSafeInteger(offset) ||
+          offset < 0
         ) {
-          return runner.runStatement(offset);
+          return undefined;
+        }
+        const editor =
+          vscode.window.activeTextEditor?.document.uri.toString() === uri
+            ? vscode.window.activeTextEditor
+            : vscode.window.visibleTextEditors.find(
+                (candidate) => candidate.document.uri.toString() === uri,
+              );
+        if (editor && editor.document.version === version) {
+          return runner.runStatement(offset, editor);
         }
         return undefined;
       },
