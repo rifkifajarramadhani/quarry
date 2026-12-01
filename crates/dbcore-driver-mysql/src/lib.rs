@@ -5,8 +5,8 @@ mod metadata;
 
 use std::{
     fmt,
-    sync::Arc,
     sync::atomic::{AtomicBool, Ordering},
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -17,12 +17,45 @@ use dbcore_domain::{
     NoticeSeverity, RowSink, SchemaNode, Statement, TlsMode,
 };
 use mysql_async::{
-    ClientIdentity, Conn, DriverError, Error, IoError, Opts, OptsBuilder, SslOpts,
-    prelude::Queryable,
+    ClientIdentity, Conn, DriverError, Error, IoError, Opts, OptsBuilder, QueryResult, SslOpts,
+    prelude::{Protocol, Queryable},
 };
 use tokio::sync::Mutex;
 
 const DEADLINE: Duration = Duration::from_secs(15);
+const ER_UNSUPPORTED_PS: u16 = 1295;
+const ER_NO_SUCH_THREAD: u16 = 1094;
+
+static NATIVE_ROOTS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
+
+async fn native_root_certs() -> Result<Vec<Vec<u8>>, DbError> {
+    if let Some(cached) = NATIVE_ROOTS.get() {
+        return Ok(cached.clone());
+    }
+    let loaded = tokio::task::spawn_blocking(|| {
+        let mut usable = rustls::RootCertStore::empty();
+        rustls_native_certs::load_native_certs()
+            .certs
+            .into_iter()
+            .filter_map(|cert| usable.add(cert.clone()).ok().map(|()| cert.to_vec()))
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|_| {
+        DbError::new(
+            ErrorCode::Tls,
+            "Could not load the operating system trust store",
+        )
+    })?;
+    if loaded.is_empty() {
+        return Err(DbError::new(
+            ErrorCode::Tls,
+            "The operating system trust store is empty",
+        ));
+    }
+    let _ = NATIVE_ROOTS.set(loaded.clone());
+    Ok(loaded)
+}
 
 #[derive(Debug, Default)]
 pub struct MysqlDriver;
@@ -70,42 +103,28 @@ impl DatabaseDriver for MysqlDriver {
                 .with_disable_built_in_roots(true);
         }
         if tls.ca_file.is_none() && matches!(tls.mode, TlsMode::VerifyCa | TlsMode::VerifyFull) {
-            let roots = tokio::task::spawn_blocking(|| {
-                let mut usable = rustls::RootCertStore::empty();
-                rustls_native_certs::load_native_certs()
-                    .certs
-                    .into_iter()
-                    .filter_map(|cert| usable.add(cert.clone()).ok().map(|()| cert.to_vec().into()))
-                    .collect::<Vec<_>>()
-            })
-            .await
-            .map_err(|_| {
-                DbError::new(
-                    ErrorCode::Tls,
-                    "Could not load the operating system trust store",
-                )
-            })?;
-            if roots.is_empty() {
-                return Err(DbError::new(
-                    ErrorCode::Tls,
-                    "The operating system trust store is empty",
-                ));
-            }
+            let roots = native_root_certs()
+                .await?
+                .into_iter()
+                .map(Into::into)
+                .collect::<Vec<_>>();
             ssl = ssl.with_root_certs(roots).with_disable_built_in_roots(true);
         }
-        match (&tls.client_cert_file, &tls.client_key_file) {
-            (Some(cert), Some(key)) => {
-                ssl = ssl.with_client_identity(Some(ClientIdentity::new(
-                    cert.clone().into(),
-                    key.clone().into(),
-                )));
-            }
-            (None, None) => {}
-            _ => {
-                return Err(DbError::new(
-                    ErrorCode::Tls,
-                    "client TLS requires both a certificate and a key",
-                ));
+        if tls.mode != TlsMode::Disable {
+            match (&tls.client_cert_file, &tls.client_key_file) {
+                (Some(cert), Some(key)) => {
+                    ssl = ssl.with_client_identity(Some(ClientIdentity::new(
+                        cert.clone().into(),
+                        key.clone().into(),
+                    )));
+                }
+                (None, None) => {}
+                _ => {
+                    return Err(DbError::new(
+                        ErrorCode::Tls,
+                        "client TLS requires both a certificate and a key",
+                    ));
+                }
             }
         }
         let secure = base
@@ -125,10 +144,11 @@ impl DatabaseDriver for MysqlDriver {
         })
         .await
         .map_err(|_| DbError::new(ErrorCode::Timeout, "MySQL connection timed out"))?
-        .map_err(|error| map_error(error, false))?;
+        .map_err(|error| map_error(error, false, credentials.password()))?;
         Ok(Box::new(MysqlConnection {
             conn: Some(conn),
             opts,
+            credentials,
             pending: None,
         }))
     }
@@ -137,6 +157,7 @@ impl DatabaseDriver for MysqlDriver {
 struct MysqlConnection {
     conn: Option<Conn>,
     opts: Opts,
+    credentials: Credentials,
     pending: Option<Arc<MysqlCancelHandle>>,
 }
 
@@ -159,19 +180,29 @@ struct MysqlCancelHandle {
     id: u32,
     state: Mutex<CancelState>,
     finished: AtomicBool,
+    killed: AtomicBool,
 }
 
 #[async_trait]
 impl CancelHandle for MysqlCancelHandle {
     async fn cancel(&self) -> Result<(), DbError> {
-        let mut state = self.state.lock().await;
-        match *state {
-            CancelState::Pending => *state = CancelState::Cancelled,
-            CancelState::Running => {
-                self.interrupt(true).await?;
-                *state = CancelState::Cancelled;
+        let should_kill = {
+            let mut state = self.state.lock().await;
+            match *state {
+                CancelState::Pending => {
+                    *state = CancelState::Cancelled;
+                    false
+                }
+                CancelState::Running => {
+                    *state = CancelState::Cancelled;
+                    true
+                }
+                CancelState::Cancelled | CancelState::Finished => false,
             }
-            CancelState::Cancelled | CancelState::Finished => {}
+        };
+        // Never hold `self.state` across the control connection network I/O.
+        if should_kill {
+            self.interrupt(true).await?;
         }
         Ok(())
     }
@@ -179,39 +210,68 @@ impl CancelHandle for MysqlCancelHandle {
 
 impl MysqlCancelHandle {
     async fn interrupt(&self, wait_until_running: bool) -> Result<(), DbError> {
-        tokio::time::timeout(DEADLINE, async {
+        if self.killed.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        let outcome = tokio::time::timeout(DEADLINE, async {
             let opts = OptsBuilder::from_opts(self.opts.clone()).db_name(None::<String>);
             let mut control = Conn::new(opts).await?;
-            if wait_until_running {
-                // A successful KILL on an idle session does nothing. Wait for
-                // the server to start executing, or for execution to finish.
-                while !self.finished.load(Ordering::Acquire) {
-                    let command = control
-                        .exec_first::<String, _, _>(
-                            "SELECT COMMAND FROM information_schema.PROCESSLIST WHERE ID = ?",
-                            (self.id,),
-                        )
-                        .await?;
-                    if command.as_deref() == Some("Execute") {
-                        break;
+            let result = async {
+                if wait_until_running {
+                    // A KILL on a sleeping connection does nothing. Wait until
+                    // the server is actively preparing or executing a query,
+                    // or until execution finishes.
+                    while !self.finished.load(Ordering::Acquire) {
+                        let command = control
+                            .exec_first::<String, _, _>(
+                                "SELECT COMMAND FROM information_schema.PROCESSLIST WHERE ID = ?",
+                                (self.id,),
+                            )
+                            .await?;
+                        if command.as_deref().is_some_and(|cmd| cmd != "Sleep") {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
                     }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    if self.finished.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
                 }
-                if self.finished.load(Ordering::Acquire) {
-                    return Ok(());
+                match control.query_drop(format!("KILL QUERY {}", self.id)).await {
+                    // The thread already ended between polling and KILL.
+                    Err(Error::Server(err)) if err.code == ER_NO_SUCH_THREAD => Ok(()),
+                    other => other,
                 }
             }
-            control.query_drop(format!("KILL QUERY {}", self.id)).await
+            .await;
+            // Send COM_QUIT cleanly so MySQL does not count an aborted client.
+            let _ = control.disconnect().await;
+            result
         })
-        .await
-        .map_err(|_| DbError::new(ErrorCode::Timeout, "MySQL cancellation timed out"))?
-        .map_err(|error| map_error(error, false))
+        .await;
+        match outcome {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => {
+                self.killed.store(false, Ordering::SeqCst);
+                Err(map_error(error, false, None))
+            }
+            Err(_) => {
+                self.killed.store(false, Ordering::SeqCst);
+                Err(DbError::new(
+                    ErrorCode::Timeout,
+                    "MySQL cancellation timed out",
+                ))
+            }
+        }
     }
 }
 
 #[async_trait]
 impl DbConnection for MysqlConnection {
     fn cancel_handle(&mut self) -> Arc<dyn CancelHandle> {
+        if let Some(previous) = self.pending.take() {
+            previous.finished.store(true, Ordering::Release);
+        }
         let handle = self.new_cancel_handle();
         self.pending = Some(handle.clone());
         handle
@@ -234,23 +294,42 @@ impl DbConnection for MysqlConnection {
             .take()
             .unwrap_or_else(|| self.new_cancel_handle());
         let conn = self.conn.as_mut().ok_or_else(lost_connection)?;
-        if *cancel.state.lock().await == CancelState::Cancelled {
-            return Err(DbError::cancelled());
-        }
-        let prepared = conn
-            .prep(&statement.sql)
-            .await
-            .map_err(|error| map_error(error, true))?;
         {
             let mut state = cancel.state.lock().await;
             if *state == CancelState::Cancelled {
                 return Err(DbError::cancelled());
             }
+            // Mark Running before `prep` so metadata-lock waits during
+            // COM_STMT_PREPARE can also be interrupted by KILL QUERY.
             *state = CancelState::Running;
         }
-        let (outcome, reusable) = run(conn, &prepared, sink, &cancel).await;
+        let password = self.credentials.password();
+        let (outcome, reusable) = match conn.prep(&statement.sql).await {
+            Ok(prepared) => {
+                if *cancel.state.lock().await == CancelState::Cancelled {
+                    (Err(DbError::cancelled()), true)
+                } else {
+                    match conn.exec_iter(&prepared, ()).await {
+                        Ok(result) => run_result(result, sink, &cancel, password).await,
+                        Err(error) => failure(error, password),
+                    }
+                }
+            }
+            // Statements MySQL cannot prepare (SHOW WARNINGS, USE, CREATE
+            // PROCEDURE, LOCK TABLES, SAVEPOINT, ...) fall back to text protocol.
+            Err(Error::Server(err)) if err.code == ER_UNSUPPORTED_PS => {
+                if *cancel.state.lock().await == CancelState::Cancelled {
+                    (Err(DbError::cancelled()), true)
+                } else {
+                    match conn.query_iter(&statement.sql).await {
+                        Ok(result) => run_result(result, sink, &cancel, password).await,
+                        Err(error) => failure(error, password),
+                    }
+                }
+            }
+            Err(error) => failure(error, password),
+        };
         cancel.finished.store(true, Ordering::Release);
-        // Wait for a concurrent KILL to finish before the next statement starts.
         *cancel.state.lock().await = CancelState::Finished;
         if !reusable {
             self.conn.take();
@@ -260,8 +339,9 @@ impl DbConnection for MysqlConnection {
 
     async fn introspect(&mut self, query: IntrospectQuery) -> Result<Vec<SchemaNode>, DbError> {
         let conn = self.conn.as_mut().ok_or_else(lost_connection)?;
+        let password = self.credentials.password();
         match tokio::time::timeout(DEADLINE, metadata::introspect(conn, &query.path)).await {
-            Ok(result) => result.map_err(|error| map_error(error, true)),
+            Ok(result) => result.map_err(|error| map_error(error, true, password)),
             Err(_) => {
                 self.conn.take();
                 Err(DbError::new(
@@ -273,12 +353,13 @@ impl DbConnection for MysqlConnection {
     }
 
     async fn ping(&mut self) -> Result<(), DbError> {
+        let password = self.credentials.password();
         self.conn
             .as_mut()
             .ok_or_else(lost_connection)?
             .ping()
             .await
-            .map_err(|error| map_error(error, true))
+            .map_err(|error| map_error(error, true, password))
     }
 }
 
@@ -289,20 +370,17 @@ impl MysqlConnection {
             id: self.conn.as_ref().map_or(0, Conn::id),
             state: Mutex::new(CancelState::Pending),
             finished: AtomicBool::new(false),
+            killed: AtomicBool::new(false),
         })
     }
 }
 
-async fn run(
-    conn: &mut Conn,
-    prepared: &mysql_async::Statement,
+async fn run_result<P: Protocol>(
+    mut result: QueryResult<'_, '_, P>,
     sink: &mut dyn RowSink,
     cancel: &MysqlCancelHandle,
+    password: Option<&str>,
 ) -> (Result<ExecSummary, DbError>, bool) {
-    let mut result = match conn.exec_iter(prepared, ()).await {
-        Ok(result) => result,
-        Err(error) => return failure(error),
-    };
     let columns = result.columns();
     let returns_rows = columns.is_some();
     let rows_affected = (!returns_rows).then(|| result.affected_rows());
@@ -329,12 +407,11 @@ async fn run(
                     rows_returned += u64::from(stopped.is_none());
                 }
                 Ok(None) => break,
-                Err(error) => return failure(error),
+                Err(error) => return failure(error, password),
             }
         }
         if let Some(error) = stopped {
-            // Release a concurrent public cancellation which may be
-            // waiting for the server while unread rows are buffered.
+            // Release any concurrent public cancellation waiting on PROCESSLIST.
             cancel.finished.store(true, Ordering::Release);
             let reusable = if cancel.interrupt(false).await.is_ok() {
                 match result.drop_result().await {
@@ -349,7 +426,7 @@ async fn run(
     }
     let warnings = result.warnings();
     if let Err(error) = result.drop_result().await {
-        return failure(error);
+        return failure(error, password);
     }
     if warnings > 0 {
         sink.notice(Notice::new(
@@ -367,26 +444,40 @@ async fn run(
     )
 }
 
-fn failure(error: Error) -> (Result<ExecSummary, DbError>, bool) {
+fn failure(error: Error, password: Option<&str>) -> (Result<ExecSummary, DbError>, bool) {
     let reusable = !error.is_fatal();
-    (Err(map_error(error, true)), reusable)
+    (Err(map_error(error, true, password)), reusable)
 }
 
 fn lost_connection() -> DbError {
     DbError::session_lost("MySQL connection is closed")
 }
 
-fn map_error(error: Error, connected: bool) -> DbError {
+fn redact(text: String, secret: Option<&str>) -> String {
+    match secret {
+        Some(secret) if !secret.is_empty() => text.replace(secret, "[REDACTED]"),
+        _ => text,
+    }
+}
+
+fn map_error(error: Error, connected: bool, password: Option<&str>) -> DbError {
     match error {
         Error::Server(error) => {
-            let (code, message) = match error.code {
-                1045 | 1698 => (ErrorCode::AuthFailed, "MySQL authentication failed"),
-                1317 | 1927 => (ErrorCode::Cancelled, "MySQL query interrupted"),
-                _ => (ErrorCode::SqlError, "MySQL rejected the statement"),
+            let code = match error.code {
+                1044 | 1045 | 1698 => ErrorCode::AuthFailed,
+                1317 | 1927 => ErrorCode::Cancelled,
+                1205 | 3024 => ErrorCode::Timeout,
+                _ => ErrorCode::SqlError,
+            };
+            let detail = redact(error.message, password);
+            let message = if detail.is_empty() {
+                format!("MySQL server error {}", error.code)
+            } else {
+                format!("{detail} (server error {})", error.code)
             };
             DbError {
                 sqlstate: Some(error.state),
-                ..DbError::new(code, format!("{message} (server error {})", error.code))
+                ..DbError::new(code, message)
             }
         }
         Error::Io(IoError::Io(error))

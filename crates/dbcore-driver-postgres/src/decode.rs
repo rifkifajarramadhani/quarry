@@ -89,29 +89,41 @@ fn decode(ty: &Type, raw: &[u8]) -> Option<CellValue> {
         Type::UUID => CellValue::Uuid(Uuid::from_bytes(raw.try_into().ok()?)),
         Type::BYTEA => CellValue::Bytes(raw.to_vec()),
         Type::DATE => date(i32::from_be_bytes(raw.try_into().ok()?)),
-        Type::TIME => CellValue::Time(time_of_day(i64::from_be_bytes(raw.try_into().ok()?))?),
+        Type::TIME => {
+            let micros = i64::from_be_bytes(raw.try_into().ok()?);
+            if micros == 86_400_000_000 {
+                other(ty, "24:00:00".into())
+            } else {
+                CellValue::Time(time_of_day(micros)?)
+            }
+        }
         Type::TIMETZ => {
             let (time, zone) = raw.split_at_checked(8)?;
-            let time = time_of_day(i64::from_be_bytes(time.try_into().ok()?))?;
+            let micros = i64::from_be_bytes(time.try_into().ok()?);
             // The zone is stored in seconds west of UTC.
             let west = i32::from_be_bytes(zone.try_into().ok()?);
             let offset = UtcOffset::from_whole_seconds(-west).ok()?;
-            other(
-                ty,
-                format!("{}{}", format_time(time), format_offset(offset)),
-            )
+            let rendered_time = if micros == 86_400_000_000 {
+                String::from("24:00:00")
+            } else {
+                format_time(time_of_day(micros)?)
+            };
+            other(ty, format!("{rendered_time}{}", format_offset(offset)))
         }
         Type::TIMESTAMP => timestamp(ty, i64::from_be_bytes(raw.try_into().ok()?), false)?,
         Type::TIMESTAMPTZ => timestamp(ty, i64::from_be_bytes(raw.try_into().ok()?), true)?,
         Type::INTERVAL => other(ty, interval(raw)?),
         Type::INET | Type::CIDR => other(ty, inet(raw)?),
-        Type::MACADDR | Type::MACADDR8 => other(
-            ty,
-            raw.iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<Vec<_>>()
-                .join(":"),
-        ),
+        Type::MACADDR | Type::MACADDR8 => {
+            let mut mac = String::with_capacity(raw.len() * 3);
+            for (index, b) in raw.iter().enumerate() {
+                if index > 0 {
+                    mac.push(':');
+                }
+                let _ = write!(mac, "{b:02x}");
+            }
+            other(ty, mac)
+        }
         // text, varchar, bpchar, name, "char", unknown, xml: UTF-8 text.
         _ => CellValue::Text(lossy(raw)),
     })

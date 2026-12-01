@@ -222,8 +222,14 @@ fn run_statement(
             .collect::<Result<ResultRow, DbError>>()?;
         batch.push(values);
         returned += 1;
-        if returned == 1 || batch.len() >= BATCH_ROWS || batch_started.elapsed() >= BATCH_MAX_AGE {
-            send(tx, Chunk::Rows(mem::take(&mut batch)))?;
+        if returned == 1
+            || batch.len() >= BATCH_ROWS
+            || (batch.len().is_multiple_of(32) && batch_started.elapsed() >= BATCH_MAX_AGE)
+        {
+            send(
+                tx,
+                Chunk::Rows(mem::replace(&mut batch, Vec::with_capacity(BATCH_ROWS))),
+            )?;
             batch_started = Instant::now();
         }
     }
@@ -319,7 +325,8 @@ fn introspect(conn: &Connection, path: &[String]) -> Result<Vec<SchemaNode>, DbE
             let mut stmt = conn
                 .prepare(
                     "SELECT il.name, il.\"unique\", \
-                            (SELECT group_concat(ii.name, ', ') FROM pragma_index_info(il.name) ii) \
+                            (SELECT group_concat(COALESCE(ii.name, '<expr>'), ', ') \
+                             FROM (SELECT name FROM pragma_index_info(il.name) ORDER BY seqno) ii) \
                      FROM pragma_index_list(?1) il ORDER BY il.name",
                 )
                 .map_err(map_error)?;
@@ -348,7 +355,8 @@ fn introspect(conn: &Connection, path: &[String]) -> Result<Vec<SchemaNode>, DbE
             let mut stmt = conn
                 .prepare(
                     "SELECT id, \"table\", group_concat(\"from\", ', '), group_concat(\"to\", ', ') \
-                     FROM pragma_foreign_key_list(?1) GROUP BY id, \"table\" ORDER BY id",
+                     FROM (SELECT id, \"table\", \"from\", \"to\" FROM pragma_foreign_key_list(?1) ORDER BY id, seq) \
+                     GROUP BY id, \"table\" ORDER BY id",
                 )
                 .map_err(map_error)?;
             let foreign_keys = stmt
@@ -357,13 +365,14 @@ fn introspect(conn: &Connection, path: &[String]) -> Result<Vec<SchemaNode>, DbE
                     let target: String = row.get(1)?;
                     let from: String = row.get(2)?;
                     let to: Option<String> = row.get(3)?;
+                    let detail = match to.filter(|cols| !cols.is_empty()) {
+                        Some(cols) => format!("FOREIGN KEY ({from}) REFERENCES {target}({cols})"),
+                        None => format!("FOREIGN KEY ({from}) REFERENCES {target}"),
+                    };
                     Ok(SchemaNode {
                         kind: SchemaNodeKind::ForeignKey,
                         name: format!("fk_{id}_{target}"),
-                        detail: Some(format!(
-                            "FOREIGN KEY ({from}) REFERENCES {target}({})",
-                            to.unwrap_or_default()
-                        )),
+                        detail: Some(detail),
                         has_children: false,
                     })
                 })

@@ -30,21 +30,55 @@ async fn describe(conn: &mut Conn, database: &str, table: &str) -> Result<Vec<Sc
             node(Kind::Column, name, Some(ty), false)
         },
     ).await?;
-    let indexes = conn.exec_map(
-        "SELECT DISTINCT INDEX_NAME, NON_UNIQUE FROM information_schema.STATISTICS          WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY INDEX_NAME",
-        (database, table),
-        |(name, non_unique): (String, u64)| node(
-            Kind::Index, name, (non_unique == 0).then(|| "unique".into()), false,
-        ),
-    ).await?;
+    let indexes = conn
+        .exec_map(
+            "SELECT INDEX_NAME, MIN(NON_UNIQUE), \
+                    GROUP_CONCAT(COALESCE(COLUMN_NAME, '<expr>') ORDER BY SEQ_IN_INDEX SEPARATOR ', ') \
+             FROM information_schema.STATISTICS \
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? \
+             GROUP BY INDEX_NAME ORDER BY INDEX_NAME",
+            (database, table),
+            |(name, non_unique, cols): (String, u64, Option<String>)| {
+                let cols = cols.unwrap_or_default();
+                let detail = if non_unique == 0 {
+                    format!("UNIQUE ({cols})")
+                } else {
+                    format!("({cols})")
+                };
+                node(Kind::Index, name, Some(detail), false)
+            },
+        )
+        .await?;
     nodes.extend(indexes);
-    let foreign_keys = conn.exec_map(
-        "SELECT DISTINCT CONSTRAINT_NAME, REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME          FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?          AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY CONSTRAINT_NAME",
-        (database, table),
-        |(name, schema, target): (String, String, String)| node(
-            Kind::ForeignKey, name, Some(format!("{schema}.{target}")), false,
-        ),
-    ).await?;
+    let foreign_keys = conn
+        .exec_map(
+            "SELECT CONSTRAINT_NAME, MIN(REFERENCED_TABLE_SCHEMA), MIN(REFERENCED_TABLE_NAME), \
+                    GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION SEPARATOR ', '), \
+                    GROUP_CONCAT(REFERENCED_COLUMN_NAME ORDER BY ORDINAL_POSITION SEPARATOR ', ') \
+             FROM information_schema.KEY_COLUMN_USAGE \
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL \
+             GROUP BY CONSTRAINT_NAME ORDER BY CONSTRAINT_NAME",
+            (database, table),
+            |(name, schema, target, from_cols, to_cols): (
+                String,
+                String,
+                String,
+                Option<String>,
+                Option<String>,
+            )| {
+                let from_cols = from_cols.unwrap_or_default();
+                let to_cols = to_cols.unwrap_or_default();
+                node(
+                    Kind::ForeignKey,
+                    name,
+                    Some(format!(
+                        "FOREIGN KEY ({from_cols}) REFERENCES {schema}.{target}({to_cols})"
+                    )),
+                    false,
+                )
+            },
+        )
+        .await?;
     nodes.extend(foreign_keys);
     Ok(nodes)
 }

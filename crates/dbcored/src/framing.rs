@@ -9,6 +9,8 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWr
 /// text, page requests), low enough that a corrupt header cannot exhaust
 /// memory.
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+/// Largest accepted single LSP header line.
+const MAX_HEADER_LINE_BYTES: usize = 16 * 1024;
 
 /// Reads one framed message. Returns `Ok(None)` on a clean EOF between
 /// messages.
@@ -17,29 +19,35 @@ where
     R: AsyncBufRead + Unpin,
 {
     let mut content_length: Option<usize> = None;
-    let mut line = String::new();
+    let mut seen_headers = false;
+    let mut raw = Vec::new();
     loop {
-        line.clear();
-        let read = reader.read_line(&mut line).await?;
+        raw.clear();
+        let read = read_bounded_line(reader, &mut raw, MAX_HEADER_LINE_BYTES).await?;
         if read == 0 {
-            return if content_length.is_none() {
+            return if !seen_headers && content_length.is_none() {
                 Ok(None)
             } else {
                 Err(invalid("stream ended inside a message header"))
             };
         }
+        let line = std::str::from_utf8(&raw).map_err(|_| invalid("header is not valid UTF-8"))?;
         let header = line.trim_end_matches(['\r', '\n']);
         if header.is_empty() {
-            if content_length.is_none() {
+            if !seen_headers {
                 // Tolerate stray blank lines between messages.
                 continue;
             }
             break;
         }
+        seen_headers = true;
         let Some((name, value)) = header.split_once(':') else {
             return Err(invalid("malformed header line"));
         };
         if name.trim().eq_ignore_ascii_case("content-length") {
+            if content_length.is_some() {
+                return Err(invalid("duplicate Content-Length header"));
+            }
             let length: usize = value
                 .trim()
                 .parse()
@@ -56,6 +64,35 @@ where
     let mut body = vec![0; length];
     reader.read_exact(&mut body).await?;
     Ok(Some(body))
+}
+
+async fn read_bounded_line<R>(reader: &mut R, buf: &mut Vec<u8>, limit: usize) -> io::Result<usize>
+where
+    R: AsyncBufRead + Unpin,
+{
+    let mut total = 0;
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(total);
+        }
+        if let Some(newline) = available.iter().position(|&b| b == b'\n') {
+            let take = newline + 1;
+            if total + take > limit {
+                return Err(invalid("header line exceeds the size limit"));
+            }
+            buf.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            return Ok(total + take);
+        }
+        let take = available.len();
+        if total + take > limit {
+            return Err(invalid("header line exceeds the size limit"));
+        }
+        buf.extend_from_slice(available);
+        reader.consume(take);
+        total += take;
+    }
 }
 
 /// Writes one framed message and flushes it.
@@ -113,6 +150,18 @@ mod tests {
         assert!(read_all(b"Content-Length: x\r\n\r\n").await.is_err());
         assert!(read_all(b"Nope\r\n\r\n").await.is_err());
         assert!(read_all(b"Content-Length: 10\r\n\r\n{}").await.is_err());
+        assert!(
+            read_all(b"Content-Type: application/json\r\n\r\n{}")
+                .await
+                .is_err()
+        );
+        assert!(
+            read_all(b"Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}")
+                .await
+                .is_err()
+        );
+        let long_header = format!("X-Pad: {}\r\n", "a".repeat(MAX_HEADER_LINE_BYTES + 1));
+        assert!(read_all(long_header.as_bytes()).await.is_err());
         let huge = format!("Content-Length: {}\r\n\r\n", MAX_MESSAGE_BYTES + 1);
         assert!(read_all(huge.as_bytes()).await.is_err());
     }

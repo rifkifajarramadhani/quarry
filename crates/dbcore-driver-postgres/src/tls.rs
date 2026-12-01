@@ -70,16 +70,20 @@ impl RustlsConnect {
             .map_err(tls_error)?
             .dangerous()
             .with_custom_certificate_verifier(verifier);
-        let config = match (&tls.client_cert_file, &tls.client_key_file) {
-            (Some(cert), Some(key)) => builder
-                .with_client_auth_cert(load_certs(cert)?, load_key(key)?)
-                .map_err(tls_error)?,
-            (None, None) => builder.with_no_client_auth(),
-            _ => {
-                return Err(DbError::new(
-                    ErrorCode::Tls,
-                    "a client certificate needs both a certificate file and a key file",
-                ));
+        let config = if tls.mode == TlsMode::Disable {
+            builder.with_no_client_auth()
+        } else {
+            match (&tls.client_cert_file, &tls.client_key_file) {
+                (Some(cert), Some(key)) => builder
+                    .with_client_auth_cert(load_certs(cert)?, load_key(key)?)
+                    .map_err(tls_error)?,
+                (None, None) => builder.with_no_client_auth(),
+                _ => {
+                    return Err(DbError::new(
+                        ErrorCode::Tls,
+                        "a client certificate needs both a certificate file and a key file",
+                    ));
+                }
             }
         };
         Ok(Self {

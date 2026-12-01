@@ -42,6 +42,10 @@ enum Outgoing {
 }
 
 impl Outbox {
+    fn is_closed(&self) -> bool {
+        self.0.is_closed()
+    }
+
     fn send_json<T: Serialize>(&self, message: &T) {
         match serde_json::to_vec(message) {
             Ok(body) => {
@@ -125,6 +129,10 @@ where
 
     let mut reader = BufReader::new(reader);
     let code = loop {
+        if out.is_closed() {
+            tracing::error!("stdout writer stopped; exiting");
+            break 1;
+        }
         match read_message(&mut reader).await {
             Ok(Some(body)) => {
                 if let Flow::Exit(code) = server.handle_frame(&body).await {
@@ -221,6 +229,26 @@ impl Server {
             return Flow::Continue;
         }
 
+        // Prepare `db/execute` synchronously on the reader loop so pipelined
+        // statements on one session preserve arrival order and the reply is
+        // queued before any query event can be emitted.
+        if method == methods::EXECUTE {
+            let started = Instant::now();
+            match self.prepare_query(params) {
+                Ok((response, execution)) => {
+                    self.out.respond(id, Ok(response));
+                    execution.submit();
+                }
+                Err(err) => self.out.respond(id, Err(err)),
+            }
+            tracing::debug!(
+                method = %method,
+                elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                "request handled"
+            );
+            return Flow::Continue;
+        }
+
         let cancellation = if method == methods::INTROSPECT {
             let (sender, receiver) = oneshot::channel();
             let mut requests = self
@@ -245,22 +273,14 @@ impl Server {
             let started = Instant::now();
             let outcome = AssertUnwindSafe(async {
                 if let Some(cancellation) = cancellation {
-                    let result = tokio::select! {
+                    tokio::select! {
                         _ = cancellation => Err(RpcError::from(dbcore_engine::EngineError::from(
                             dbcore_domain::DbError::cancelled()
                         ))),
                         result = server.dispatch(&method, params) => result,
-                    };
-                    result.map(|response| (response, None))
-                } else if method == methods::EXECUTE {
-                    server
-                        .prepare_query(params)
-                        .map(|(response, execution)| (response, Some(execution)))
+                    }
                 } else {
-                    server
-                        .dispatch(&method, params)
-                        .await
-                        .map(|response| (response, None))
+                    server.dispatch(&method, params).await
                 }
             })
             .catch_unwind()
@@ -279,15 +299,7 @@ impl Server {
                 ))
             });
             let level_ok = result.is_ok();
-            match result {
-                Ok((response, execution)) => {
-                    server.out.respond(id, Ok(response));
-                    if let Some(execution) = execution {
-                        execution.submit();
-                    }
-                }
-                Err(err) => server.out.respond(id, Err(err)),
-            }
+            server.out.respond(id, result);
             tracing::debug!(
                 method = %method,
                 ok = level_ok,

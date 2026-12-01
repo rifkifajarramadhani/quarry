@@ -2,18 +2,19 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use dbcore_domain::{
-    CancelHandle, CellValue, ColumnMeta, Credentials, DbConnection, DbError, ExecSummary,
-    IntrospectQuery, Notice, NoticeSeverity, ResultRow, RowSink, SchemaNode, SchemaNodeKind,
-    SinkError, Statement,
+    CancelHandle, CellValue, ColumnMeta, Credentials, DbConnection, DbError, ErrorCode,
+    ExecSummary, IntrospectQuery, Notice, NoticeSeverity, ResultRow, RowSink, SchemaNode,
+    SchemaNodeKind, SinkError, Statement,
 };
 use futures::{StreamExt as _, pin_mut};
-use jiff::tz::TimeZone;
+use jiff::tz::{Offset, TimeZone};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tokio_postgres::types::{FromSql, ToSql, Type};
+use tokio_postgres::types::{FromSql, Kind, ToSql, Type};
 use tokio_postgres::{AsyncMessage, CancelToken, Client, SimpleQueryMessage};
 
 use crate::decode::{binary_value, is_binary_supported, text_value};
@@ -23,6 +24,7 @@ use crate::tls::RustlsConnect;
 /// Notices buffered between statements; a flood beyond this is counted and
 /// dropped instead of growing memory.
 const NOTICE_BUFFER: usize = 1000;
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub(crate) struct PostgresConnection {
     client: Client,
@@ -53,6 +55,9 @@ impl PostgresConnection {
         let (tx, notices) = mpsc::channel(NOTICE_BUFFER);
         let dropped_notices = Arc::new(AtomicUsize::new(0));
         let dropped = dropped_notices.clone();
+        // PostgreSQL sends `server_version` during startup; reading it here
+        // saves a round trip on every session and metadata connection.
+        let startup_version = connection.parameter("server_version").map(str::to_owned);
         let mut zone_name = connection.parameter("TimeZone").map(str::to_owned);
         let time_zone = Arc::new(RwLock::new(parse_zone(zone_name.as_deref())));
         let reported_zone = time_zone.clone();
@@ -74,8 +79,12 @@ impl PostgresConnection {
             while let Some(message) = messages.next().await {
                 match message {
                     Ok(AsyncMessage::Notice(notice)) => {
+                        let is_warning = matches!(
+                            notice.parsed_severity(),
+                            Some(tokio_postgres::error::Severity::Warning)
+                        ) || notice.severity() == "WARNING";
                         let notice = Notice {
-                            severity: if notice.severity() == "WARNING" {
+                            severity: if is_warning {
                                 NoticeSeverity::Warning
                             } else {
                                 NoticeSeverity::Info
@@ -100,16 +109,22 @@ impl PostgresConnection {
             }
         });
 
-        let version = client
-            .simple_query("SHOW server_version")
-            .await
-            .map_err(|err| map_error(&err, credentials.password()))?
-            .into_iter()
-            .find_map(|message| match message {
-                SimpleQueryMessage::Row(row) => row.get(0).map(str::to_owned),
-                _ => None,
-            })
-            .unwrap_or_default();
+        let version = match startup_version {
+            Some(version) => version,
+            None => match client.simple_query("SHOW server_version").await {
+                Ok(messages) => messages
+                    .into_iter()
+                    .find_map(|message| match message {
+                        SimpleQueryMessage::Row(row) => row.get(0).map(str::to_owned),
+                        _ => None,
+                    })
+                    .unwrap_or_default(),
+                Err(err) => {
+                    driver_task.abort();
+                    return Err(map_error(&err, credentials.password()));
+                }
+            },
+        };
         Ok(Self {
             cancel_token: client.cancel_token(),
             client,
@@ -129,6 +144,8 @@ impl PostgresConnection {
             token: self.cancel_token.clone(),
             tls: self.tls.clone(),
             armed: AtomicBool::new(true),
+            executing: AtomicBool::new(false),
+            requested: AtomicBool::new(false),
             sent: AtomicBool::new(false),
         })
     }
@@ -153,7 +170,7 @@ impl PostgresConnection {
         sink: &mut dyn RowSink,
         cancel: &PostgresCancelHandle,
     ) -> Result<ExecSummary, DbError> {
-        if cancel.sent.load(Ordering::SeqCst) {
+        if cancel.is_requested() {
             return Err(DbError::cancelled());
         }
         // Preparing never executes the statement, so choosing a protocol
@@ -175,11 +192,12 @@ impl PostgresConnection {
                     .collect();
                 self.run_simple(sql, Some(&types), sink, cancel).await
             }
-            // Some statements cannot be prepared; the simple protocol runs
-            // them (or reports the same error once).
-            Err(err) if err.as_db_error().is_some() => {
-                self.run_simple(sql, None, sink, cancel).await
-            }
+            // Fall back to the simple protocol only when PostgreSQL refuses
+            // to prepare the statement itself (e.g. multi-command text or
+            // unpreparable utility commands). Re-running ordinary SQL errors
+            // inside an explicit transaction would overwrite the real error
+            // with 25P02 ("current transaction is aborted").
+            Err(err) if is_unpreparable(&err) => self.run_simple(sql, None, sink, cancel).await,
             Err(err) => Err(map_error(&err, self.credentials.password())),
         }
     }
@@ -191,6 +209,9 @@ impl PostgresConnection {
         sink: &mut dyn RowSink,
         cancel: &PostgresCancelHandle,
     ) -> Result<ExecSummary, DbError> {
+        if cancel.is_requested() {
+            return Err(DbError::cancelled());
+        }
         let types: Vec<Type> = prepared
             .columns()
             .iter()
@@ -204,6 +225,18 @@ impl PostgresConnection {
                 .map(|c| ColumnMeta::new(c.name(), Some(c.type_().name().to_owned())))
                 .collect();
             sink.columns(columns).await?;
+        }
+        // Snapshot the session timezone once when any column can hold a
+        // timestamptz value instead of locking the RwLock on every row.
+        let zone = types.iter().any(has_timestamptz).then(|| {
+            self.time_zone
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        });
+        cancel.executing.store(true, Ordering::SeqCst);
+        if cancel.is_requested() {
+            return Err(DbError::cancelled());
         }
         let no_params: [&(dyn ToSql + Sync); 0] = [];
         let stream = self
@@ -226,18 +259,18 @@ impl PostgresConnection {
             if stopped.is_some() {
                 continue; // Draining until the server ends the statement.
             }
-            let values: ResultRow = {
-                let zone = self
-                    .time_zone
-                    .read()
-                    .unwrap_or_else(PoisonError::into_inner);
-                (0..types.len())
-                    .map(|i| match row.try_get::<_, Option<Raw<'_>>>(i) {
-                        Ok(raw) => with_zone(binary_value(&types[i], raw.map(|r| r.0)), &zone),
-                        Err(_) => CellValue::Null,
-                    })
-                    .collect()
-            };
+            let values: ResultRow = (0..types.len())
+                .map(|i| match row.try_get::<_, Option<Raw<'_>>>(i) {
+                    Ok(raw) => {
+                        let decoded = binary_value(&types[i], raw.map(|r| r.0));
+                        match &zone {
+                            Some(zone) => with_zone(decoded, zone),
+                            None => decoded,
+                        }
+                    }
+                    Err(_) => CellValue::Null,
+                })
+                .collect();
             if let Err(err) = sink.row(values).await {
                 stop(cancel, &mut stopped, err).await;
             } else {
@@ -263,6 +296,10 @@ impl PostgresConnection {
         sink: &mut dyn RowSink,
         cancel: &PostgresCancelHandle,
     ) -> Result<ExecSummary, DbError> {
+        cancel.executing.store(true, Ordering::SeqCst);
+        if cancel.is_requested() {
+            return Err(DbError::cancelled());
+        }
         let stream = self
             .client
             .simple_query_raw(sql)
@@ -512,14 +549,65 @@ impl DbConnection for PostgresConnection {
     }
 }
 
+fn is_unpreparable(err: &tokio_postgres::Error) -> bool {
+    let Some(db) = err.as_db_error() else {
+        return false;
+    };
+    match db.code().code() {
+        // Unpreparable utility / feature commands.
+        "0A000" => true,
+        // Multi-command text: "cannot insert multiple commands into a prepared statement".
+        "42601" => db.message().contains("multiple commands"),
+        _ => false,
+    }
+}
+
+fn has_timestamptz(ty: &Type) -> bool {
+    match ty.kind() {
+        Kind::Array(elem) | Kind::Domain(elem) => has_timestamptz(elem),
+        _ => *ty == Type::TIMESTAMPTZ,
+    }
+}
+
 fn parse_zone(name: Option<&str>) -> TimeZone {
     let Some(name) = name else {
         return TimeZone::UTC;
     };
-    TimeZone::get(name)
-        .or_else(|_| TimeZone::posix(name))
-        .or_else(|_| TimeZone::posix(&format!("UTC{name}")))
-        .unwrap_or(TimeZone::UTC)
+    if let Ok(zone) = TimeZone::get(name) {
+        return zone;
+    }
+    if let Some(offset) = parse_iso_offset(name) {
+        return TimeZone::fixed(offset);
+    }
+    TimeZone::posix(name).unwrap_or(TimeZone::UTC)
+}
+
+/// Parses ISO-8601 numeric offsets reported by PostgreSQL (`+07:00`, `-05:30`,
+/// `07:00:00`, `+07`) without inverting the sign as POSIX `UTC+07` would.
+fn parse_iso_offset(name: &str) -> Option<Offset> {
+    let (sign, rest) = if let Some(rest) = name.strip_prefix('+') {
+        (1_i32, rest)
+    } else if let Some(rest) = name.strip_prefix('-') {
+        (-1_i32, rest)
+    } else if name.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+        (1_i32, name)
+    } else {
+        return None;
+    };
+    let mut parts = rest.split(':');
+    let hours: i32 = parts.next()?.parse().ok()?;
+    let minutes: i32 = match parts.next() {
+        Some(m) => m.parse().ok()?,
+        None => 0,
+    };
+    let seconds: i32 = match parts.next() {
+        Some(s) => s.parse().ok()?,
+        None => 0,
+    };
+    if parts.next().is_some() || hours > 23 || minutes > 59 || seconds > 59 {
+        return None;
+    }
+    Offset::from_seconds(sign * (hours * 3600 + minutes * 60 + seconds)).ok()
 }
 
 fn with_zone(value: CellValue, zone: &TimeZone) -> CellValue {
@@ -621,29 +709,72 @@ impl<'a> FromSql<'a> for Raw<'a> {
 /// Cancels the statement running on the session's backend.
 ///
 /// PostgreSQL cancels whatever the backend runs when the request arrives, so
-/// the handle sends at most once and only while its statement is armed.
+/// the handle sends at most once while executing and only while its statement
+/// is armed.
 struct PostgresCancelHandle {
     token: CancelToken,
     tls: RustlsConnect,
     armed: AtomicBool,
+    executing: AtomicBool,
+    requested: AtomicBool,
     sent: AtomicBool,
 }
 
 impl PostgresCancelHandle {
+    fn is_requested(&self) -> bool {
+        self.requested.load(Ordering::SeqCst)
+    }
+
     fn disarm(&self) {
         self.armed.store(false, Ordering::SeqCst);
+        self.executing.store(false, Ordering::SeqCst);
     }
 }
 
 #[async_trait]
 impl CancelHandle for PostgresCancelHandle {
     async fn cancel(&self) -> Result<(), DbError> {
-        if !self.armed.load(Ordering::SeqCst) || self.sent.swap(true, Ordering::SeqCst) {
+        self.requested.store(true, Ordering::SeqCst);
+        if !self.armed.load(Ordering::SeqCst) {
             return Ok(());
         }
-        self.token
-            .cancel_query(self.tls.clone())
+        // Only permanently consume `sent` once the statement has entered
+        // `query_raw` / `simple_query_raw`. If cancel arrived during `prepare`,
+        // the pre-execution check aborts before starting; sending a packet now
+        // still unblocks a slow `prepare` without disabling later cancels.
+        if self.executing.load(Ordering::SeqCst) && self.sent.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        tokio::time::timeout(CANCEL_TIMEOUT, self.token.cancel_query(self.tls.clone()))
             .await
+            .map_err(|_| DbError::new(ErrorCode::Timeout, "PostgreSQL cancellation timed out"))?
             .map_err(|err| map_error(&err, None))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_iso_and_iana_session_time_zones_without_sign_inversion() {
+        let now = jiff::Timestamp::UNIX_EPOCH;
+        assert_eq!(
+            parse_zone(Some("+07:00")).to_offset(now).seconds(),
+            7 * 3600
+        );
+        assert_eq!(
+            parse_zone(Some("-05:30")).to_offset(now).seconds(),
+            -(5 * 3600 + 30 * 60)
+        );
+        assert_eq!(
+            parse_zone(Some("07:00:00")).to_offset(now).seconds(),
+            7 * 3600
+        );
+        assert_eq!(parse_zone(Some("UTC")).to_offset(now).seconds(), 0);
+        assert_eq!(
+            parse_zone(Some("Asia/Jakarta")).to_offset(now).seconds(),
+            7 * 3600
+        );
     }
 }

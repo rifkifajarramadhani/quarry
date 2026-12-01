@@ -567,7 +567,7 @@ fn cuts_large_cells_in_pages_and_serves_them_whole() {
 
     for (format, prefix, suffix) in [
         ("csv", "id,big,blob\r\n1,", ",00ff\r\n"),
-        ("sql", "-- SQLite SQL.", ", X'00ff');\nCOMMIT;\n"),
+        ("sql", "-- Exported SQL.", ", X'00ff');\nCOMMIT;\n"),
     ] {
         let file = dir.path().join(format!("rows.{format}"));
         let outcome = core.result(
@@ -702,7 +702,12 @@ fn network_cancel_rpc(driver: &str, env: &str, sql: &str, observer_sql: &str) {
 
     core.call("shutdown", Value::Null);
     core.notify("exit", Value::Null);
+    let stderr = core.stderr.clone();
     let (code, log) = core.finish();
     assert_eq!(code, 0);
     assert!(!log.iter().any(|line| line.to_string().contains(secret)));
+    assert!(
+        !stderr.lock().expect("lock").contains(secret),
+        "secret leaked to stderr"
+    );
 }
