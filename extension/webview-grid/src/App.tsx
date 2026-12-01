@@ -51,7 +51,14 @@ export function App() {
     <div className="results">
       <Header
         query={
-          result ? { ...query, rowCount: result.rowCount, truncated: result.truncated } : query
+          result
+            ? {
+                ...query,
+                rowsAffected: null,
+                rowCount: result.rowCount,
+                truncated: result.truncated,
+              }
+            : query
         }
         onCancel={() => postToHost({ type: "cancel", queryId: query.queryId })}
       />

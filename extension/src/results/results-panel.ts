@@ -174,8 +174,14 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
         this.appendMessage(`Statement ${event.statementIndex + 1} · ${event.notice.message}`);
         break;
       case "statementDone": {
-        const result = state.results?.find((tab) => tab.resultId === event.resultId);
-        if (result) {
+        const result = state.results?.find((tab) => tab.statementIndex === event.statementIndex);
+        if (result && event.error) {
+          state.results = state.results?.filter((tab) => tab !== result) ?? [];
+          if (this.selectedResult === result.resultId) {
+            this.selectedResult = undefined;
+          }
+          state.resultId = state.results.at(-1)?.resultId ?? null;
+        } else if (result) {
           result.rowCount = event.rowCount;
           result.complete = true;
           result.truncated = event.truncated;
@@ -197,7 +203,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
         state.elapsedMs = event.elapsedMs;
         state.truncated = event.truncated;
         const result = state.results?.find((tab) => tab.resultId === event.resultId);
-        if (result) {
+        if (result && !result.complete) {
           result.rowCount = event.rowCount;
           result.complete = true;
           result.truncated = event.truncated;
