@@ -15,7 +15,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use dbcore_domain::{
     CancelHandle, Capabilities, ColumnMeta, ConnectConfig, Credentials, DbConnection, DbError,
-    DriverKind, ErrorCode, Notice, Row, RowSink, SinkError, Statement,
+    DriverKind, ErrorCode, IntrospectQuery, Notice, Row, RowSink, SchemaNode, SinkError, Statement,
 };
 use dbcore_sql::{Dialect, StatementKind};
 use futures::FutureExt as _;
@@ -131,6 +131,13 @@ struct SessionHandle {
     commands: mpsc::Sender<Command>,
     control: Arc<SessionControl>,
     dialect: Dialect,
+    metadata: Arc<tokio::sync::Mutex<MetadataConnection>>,
+}
+
+struct MetadataConnection {
+    config: ConnectConfig,
+    credentials: Credentials,
+    connection: Option<Box<dyn DbConnection>>,
 }
 
 struct SessionControl {
@@ -208,7 +215,7 @@ impl SessionManager {
             .ok_or(EngineError::DriverUnavailable(kind.as_str()))?;
         let conn = tokio::time::timeout(
             self.config.connect_timeout,
-            driver.connect(&config, credentials),
+            driver.connect(&config, credentials.clone()),
         )
         .await
         .map_err(|_| {
@@ -239,6 +246,11 @@ impl SessionManager {
                 commands,
                 control: control.clone(),
                 dialect: dialect_of(kind),
+                metadata: Arc::new(tokio::sync::Mutex::new(MetadataConnection {
+                    config,
+                    credentials,
+                    connection: None,
+                })),
             },
         );
         tokio::spawn(run_session(
@@ -250,6 +262,46 @@ impl SessionManager {
         ));
         tracing::info!(session_id = %session_id, driver = kind.as_str(), "session opened");
         Ok(info)
+    }
+
+    /// Loads one schema level on a connection reserved for metadata.
+    pub async fn introspect(
+        &self,
+        session_id: &SessionId,
+        query: IntrospectQuery,
+    ) -> Result<Vec<SchemaNode>, EngineError> {
+        let session = lock(&self.shared.sessions)
+            .get(session_id)
+            .cloned()
+            .ok_or_else(|| EngineError::SessionNotFound(session_id.to_string()))?;
+        tokio::time::timeout(self.config.connect_timeout, async {
+            let mut metadata = session.metadata.lock().await;
+            if session.control.closing.load(Ordering::SeqCst) {
+                return Err(EngineError::SessionNotFound(session_id.to_string()));
+            }
+            // Take ownership during I/O so cancellation drops the connection
+            // instead of returning a connection with an unread response.
+            let mut connection = match metadata.connection.take() {
+                Some(connection) => connection,
+                None => {
+                    let kind = metadata.config.driver();
+                    let driver = self
+                        .registry
+                        .get(kind)
+                        .ok_or(EngineError::DriverUnavailable(kind.as_str()))?;
+                    driver
+                        .connect(&metadata.config, metadata.credentials.clone())
+                        .await?
+                }
+            };
+            let result = connection.introspect(query).await;
+            if result.is_ok() {
+                metadata.connection = Some(connection);
+            }
+            result.map_err(EngineError::from)
+        })
+        .await
+        .map_err(|_| DbError::new(ErrorCode::Timeout, "schema introspection timed out"))?
     }
 
     /// Cancels the running query, skips queued ones, and closes the session.

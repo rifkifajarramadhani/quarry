@@ -173,3 +173,23 @@ fn index(statement: usize) -> u32 {
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
+
+pub fn schema_node(node: dbcore_domain::SchemaNode) -> wire::SchemaNode {
+    use dbcore_domain::SchemaNodeKind as Kind;
+    let kind = match node.kind {
+        Kind::Database => wire::SchemaNodeKind::Database,
+        Kind::Schema => wire::SchemaNodeKind::Schema,
+        Kind::Table => wire::SchemaNodeKind::Table,
+        Kind::View => wire::SchemaNodeKind::View,
+        Kind::Column => wire::SchemaNodeKind::Column,
+        Kind::Index => wire::SchemaNodeKind::Index,
+        Kind::ForeignKey => wire::SchemaNodeKind::ForeignKey,
+        Kind::Trigger => wire::SchemaNodeKind::Trigger,
+    };
+    wire::SchemaNode {
+        kind,
+        name: node.name,
+        detail: node.detail,
+        has_children: node.has_children,
+    }
+}

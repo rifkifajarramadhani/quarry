@@ -195,7 +195,7 @@ The protocol is **command plus pull**. `db/execute` returns at once with a `quer
 | `db/queryEvent` | notification (core → ext) | `{queryId, kind: started \| columns \| progress \| statementDone \| finished \| failed, ...}` |
 | `db/fetchRows` | request | `{resultId, offset, limit ≤ 2000}` → `{rows, totalKnown, complete}` |
 | `db/cancel` | request | `{queryId}` → `{}` (idempotent) |
-| `db/introspect` | request | `{profileId, path}` → `SchemaNode[]` (one tree level, lazily) |
+| `db/introspect` | request | `{sessionId, path}` → `SchemaNode[]` (one tree level on the session’s separate metadata connection) |
 | `db/export` | request | `{resultId, format: csv \| json \| sql, targetPath}` → `{rowsWritten}` (Rust writes the file; rows never cross into JS) |
 | `db/disposeResult` | notification | `{resultId}`: frees memory and spill files |
 | `$/cancelRequest` | notification (LSP) | cancels slow requests such as introspect |

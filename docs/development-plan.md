@@ -168,7 +168,7 @@ Build a shared contract test suite first so every driver proves identical reliab
   - [x] Full type mapping (unsigned 64-bit integers, exact `DECIMAL`, `JSON`, `BLOB`, temporal types) and `information_schema` introspection
   - The live driver test uses a disposable server supplied through `QUARRY_MYSQL_PORT`, `QUARRY_MYSQL_USER`, `QUARRY_MYSQL_PASSWORD`, and `QUARRY_MYSQL_DATABASE`. Run `cargo test --locked -p dbcore-driver-mysql --test server -- --ignored` for each server.
   - MariaDB exposes its JSON alias as text. MySQL's native JSON type maps to JSON values. Editor statements use the binary protocol and are limited to statements the server can prepare.
-- [ ] Enforce default 15 s deadlines on `connect` and `introspect` (no default timeout on user queries)
+- [x] Enforce default 15 s deadlines on `connect` and `introspect` (no default timeout on user queries)
 - [ ] Pass the two Day-1 reliability assertions in CI:
   1. Start `SELECT pg_sleep(60)`, call `db/cancel`, assert the query vanishes from `pg_stat_activity` within `2 s` (and equivalent `SELECT SLEEP(60)` check on MySQL)
   2. Run `SELECT generate_series(1, 5000000)` with `maxRows = 1_000_000`, assert process RSS stays under budget and `truncated == true`
@@ -179,7 +179,7 @@ Deliver the full VS Code navigation and execution UX.
 
 - [ ] Implement `ConnectionStore`: store non-secret profiles in `globalState`, passwords/passphrases/tokens in `SecretStorage` under `dbclient.secret.<profileId>`, default TLS to `verify-full` for remote hosts and `prefer` for localhost
 - [ ] Add connection create/edit/delete/test UI (QuickInput wizard or dedicated settings webview) with TLS state icons/warnings in the tree
-- [ ] Implement `Introspector` in `dbcore-engine` using a **separate metadata connection** per profile so expanding the tree never blocks behind a long-running query; wire `db/introspect` (one level lazily) and `$/cancelRequest`
+- [x] Load one schema level through `db/introspect` on a **separate metadata connection** opened lazily for the profile’s live session. Use `$/cancelRequest` to cancel schema requests.
 - [ ] Implement `ConnectionsView` (`TreeDataProvider`): connections -> databases -> schemas -> tables/views -> columns, indexes, foreign keys
 - [ ] Implement `StatusBar` (active bound connection, running query spinner + elapsed timer, click-to-cancel), `CodeLensProvider` (`▶ Run` above each statement using `dbcore-sql` offsets), and editor binding quick-pick when running an unbound `.sql` file
 

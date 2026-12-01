@@ -282,6 +282,11 @@ fn round_trips_a_query_with_pure_stdout_and_redacted_logs() {
     let outcome = core.outcome(create["queryId"].as_str().expect("query id"));
     assert_eq!(outcome["kind"], "finished", "{outcome}");
 
+    let tables = core.result("db/introspect", json!({"sessionId": session, "path": []}));
+    assert!(tables.as_array().expect("table list").iter().any(|node| {
+        node["name"] == "t" && node["kind"] == "table" && node["hasChildren"] == true
+    }));
+
     // Cursor execution picks the statement under the cursor. "é" before the
     // cursor makes UTF-16 and byte offsets differ.
     let script = "INSERT INTO t VALUES (1), (2), (3);\n-- é\nSELECT x, 'é' AS e FROM t ORDER BY x;";
@@ -466,6 +471,13 @@ fn cancel_stops_a_running_sqlite_query() {
     let q = query.clone();
     core.wait(move |m| m["params"]["queryId"] == q.as_str() && m["params"]["kind"] == "started");
     thread::sleep(Duration::from_millis(100));
+
+    let schema_started = Instant::now();
+    assert_eq!(
+        core.result("db/introspect", json!({"sessionId": session, "path": []})),
+        json!([])
+    );
+    assert!(schema_started.elapsed() < Duration::from_secs(2));
 
     let cancelled_at = Instant::now();
     core.result("db/cancel", json!({"queryId": query}));

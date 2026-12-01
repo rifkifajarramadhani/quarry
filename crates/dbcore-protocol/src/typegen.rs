@@ -10,8 +10,9 @@ use ts_rs::{Config, TS};
 use crate::{
     CancelParams, ConnectParams, ConnectResult, DisconnectParams, DisposeResultParams, EmptyResult,
     ErrorData, ExecuteParams, ExecuteResult, FetchCellParams, FetchCellResult, FetchRowsParams,
-    FetchRowsResult, InitializationOptions, InitializeResult, MAX_CELL_BYTES, MAX_PAGE_LIMIT,
-    PROTOCOL_VERSION, QueryError, QueryEvent, QueryEventParams, methods,
+    FetchRowsResult, InitializationOptions, InitializeResult, IntrospectParams, MAX_CELL_BYTES,
+    MAX_PAGE_LIMIT, PROTOCOL_VERSION, QueryError, QueryEvent, QueryEventParams, SchemaNode,
+    methods,
 };
 
 const HEADER: &str =
@@ -76,6 +77,8 @@ fn export_all(cfg: &Config) -> Result<(), ts_rs::ExportError> {
     InitializeResult::export_all(cfg)?;
     ConnectParams::export_all(cfg)?;
     ConnectResult::export_all(cfg)?;
+    IntrospectParams::export_all(cfg)?;
+    SchemaNode::export_all(cfg)?;
     DisconnectParams::export_all(cfg)?;
     EmptyResult::export_all(cfg)?;
     ExecuteParams::export_all(cfg)?;
@@ -104,6 +107,7 @@ fn constants_ts() -> String {
     for (name, value) in [
         ("connect", methods::CONNECT),
         ("disconnect", methods::DISCONNECT),
+        ("introspect", methods::INTROSPECT),
         ("execute", methods::EXECUTE),
         ("queryEvent", methods::QUERY_EVENT),
         ("fetchRows", methods::FETCH_ROWS),

@@ -2,6 +2,7 @@
 //! methods to the engine, and writes responses and notifications through a
 //! single writer task so frames never interleave.
 
+use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +23,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::convert;
 use crate::framing::{read_message, write_message};
@@ -80,6 +81,7 @@ struct Server {
     registry: Mutex<Option<DriverRegistry>>,
     out: Outbox,
     shutdown_requested: AtomicBool,
+    metadata_requests: Mutex<HashMap<Value, Option<oneshot::Sender<()>>>>,
 }
 
 #[derive(Debug)]
@@ -117,6 +119,7 @@ where
         registry: Mutex::new(Some(registry)),
         out: out.clone(),
         shutdown_requested: AtomicBool::new(false),
+        metadata_requests: Mutex::new(HashMap::new()),
     });
 
     let mut reader = BufReader::new(reader);
@@ -217,12 +220,38 @@ impl Server {
             return Flow::Continue;
         }
 
+        let cancellation = if method == methods::INTROSPECT {
+            let (sender, receiver) = oneshot::channel();
+            let mut requests = self
+                .metadata_requests
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if requests.contains_key(&id) {
+                self.out.respond(
+                    id,
+                    Err(RpcError::invalid_params("duplicate schema request ID")),
+                );
+                return Flow::Continue;
+            }
+            requests.insert(id.clone(), Some(sender));
+            Some(receiver)
+        } else {
+            None
+        };
         // Requests run concurrently so a slow fetch never delays db/cancel.
         let server = self.clone();
         tokio::spawn(async move {
             let started = Instant::now();
             let outcome = AssertUnwindSafe(async {
-                if method == methods::EXECUTE {
+                if let Some(cancellation) = cancellation {
+                    let result = tokio::select! {
+                        _ = cancellation => Err(RpcError::from(dbcore_engine::EngineError::from(
+                            dbcore_domain::DbError::cancelled()
+                        ))),
+                        result = server.dispatch(&method, params) => result,
+                    };
+                    result.map(|response| (response, None))
+                } else if method == methods::EXECUTE {
                     server
                         .prepare_execute(params)
                         .map(|(response, execution)| (response, Some(execution)))
@@ -235,6 +264,13 @@ impl Server {
             })
             .catch_unwind()
             .await;
+            if method == methods::INTROSPECT {
+                server
+                    .metadata_requests
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&id);
+            }
             let result = outcome.unwrap_or_else(|_| {
                 tracing::error!(method = %method, "request handler panicked");
                 Err(RpcError::internal(
@@ -273,9 +309,18 @@ impl Server {
                     core.results.dispose(&ResultId::from(p.result_id));
                 }
             }
-            // `initialized` needs no action; `$/cancelRequest` is advisory
-            // and Phase 0 requests finish quickly (queries cancel through
-            // db/cancel).
+            methods::CANCEL_REQUEST => {
+                if let Some(id) = params.as_ref().and_then(|params| params.get("id"))
+                    && let Some(Some(sender)) = self
+                        .metadata_requests
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get_mut(id)
+                        .map(Option::take)
+                {
+                    let _ = sender.send(());
+                }
+            }
             _ => tracing::trace!(method, "notification ignored"),
         }
         Flow::Continue
@@ -363,6 +408,23 @@ impl Server {
                     .disconnect(&SessionId::from(p.session_id))
                     .await?;
                 to_value(&wire::EmptyResult {})
+            }
+            methods::INTROSPECT => {
+                let p: wire::IntrospectParams = parse(params)?;
+                let nodes = self
+                    .core()?
+                    .engine
+                    .introspect(
+                        &SessionId::from(p.session_id),
+                        dbcore_domain::IntrospectQuery { path: p.path },
+                    )
+                    .await?;
+                to_value(
+                    &nodes
+                        .into_iter()
+                        .map(convert::schema_node)
+                        .collect::<Vec<_>>(),
+                )
             }
             methods::FETCH_ROWS => self.fetch_rows(params).await,
             methods::FETCH_CELL => self.fetch_cell(params).await,

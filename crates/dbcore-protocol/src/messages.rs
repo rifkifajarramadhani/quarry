@@ -384,3 +384,33 @@ pub struct FetchCellResult {
 pub struct DisposeResultParams {
     pub result_id: String,
 }
+
+/// Loads the children at a path using the session's metadata connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct IntrospectParams {
+    pub session_id: String,
+    pub path: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SchemaNodeKind {
+    Database,
+    Schema,
+    Table,
+    View,
+    Column,
+    Index,
+    ForeignKey,
+    Trigger,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaNode {
+    pub kind: SchemaNodeKind,
+    pub name: String,
+    pub detail: Option<String>,
+    pub has_children: bool,
+}
