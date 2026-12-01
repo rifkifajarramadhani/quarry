@@ -95,7 +95,7 @@ The core is a Cargo workspace laid out in Clean Architecture layers. The domain 
 dbclient/
 ├─ Cargo.toml                 # workspace
 ├─ crates/
-│  ├─ dbcore-domain/          # entities, Value, errors, ports (traits). No IO, no tokio.
+│  ├─ dbcore-domain/          # entities, CellValue, errors, ports (traits). No IO, no tokio.
 │  ├─ dbcore-engine/          # use cases: SessionManager, QueryExecutor, ResultStore, Introspector
 │  ├─ dbcore-sql/             # dialect-aware statement splitter, destructive-stmt detection
 │  ├─ dbcore-driver-postgres/ # tokio-postgres adapter
@@ -116,7 +116,7 @@ Dependency rule: `dbcored → engine → domain`, and `driver-* → domain`. The
 
 ```rust
 #[async_trait]
-pub trait Driver: Send + Sync + 'static {
+pub trait DatabaseDriver: Send + Sync + 'static {
     fn kind(&self) -> DriverKind;
     fn capabilities(&self) -> Capabilities; // tx support, schemas, cancel, explain…
     async fn connect(&self, cfg: &ConnectConfig, secret: Secret)
@@ -129,7 +129,7 @@ pub trait DbConnection: Send {
     fn cancel_handle(&mut self) -> Arc<dyn CancelHandle>;
 
     /// Streams rows into the sink; the sink applies backpressure.
-    async fn execute(&mut self, stmt: &Statement, sink: &mut dyn RowSink)
+    async fn execute_query(&mut self, stmt: &Statement, sink: &mut dyn RowSink)
         -> Result<ExecSummary, DbError>;
 
     async fn introspect(&mut self, q: IntrospectQuery)
@@ -145,7 +145,7 @@ pub trait CancelHandle: Send + Sync {
 #[async_trait]
 pub trait RowSink: Send {
     async fn columns(&mut self, cols: Vec<ColumnMeta>) -> Result<(), SinkError>;
-    async fn row(&mut self, row: Row) -> Result<(), SinkError>; // Err = stop (cap hit / cancelled)
+    async fn row(&mut self, row: ResultRow) -> Result<(), SinkError>; // Err = stop (cap hit / cancelled)
 }
 ```
 
@@ -167,13 +167,13 @@ Each DB session is a tokio task that owns its `Box<dyn DbConnection>` and reads 
 ### Domain value model
 
 ```rust
-pub enum Value {
+pub enum CellValue {
     Null, Bool(bool), Int(i64), Float(f64),
     Decimal(String),      // never f64: money must not round
     Text(String), Bytes(Bytes), Json(String), Uuid(Uuid),
     Date(NaiveDate), Time(NaiveTime),
     Timestamp(NaiveDateTime), TimestampTz(DateTime<FixedOffset>),
-    Array(Vec<Value>),
+    Array(Vec<CellValue>),
     Other { type_name: String, text: String }, // unknown/extension types: show text, don't fail
 }
 ```

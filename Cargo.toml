@@ -21,6 +21,8 @@ print_stdout = "deny"
 dbg_macro = "deny"
 todo = "deny"
 unwrap_used = "warn"
+wrong_self_convention = "warn"
+module_name_repetitions = "warn"
 
 [profile.release]
 opt-level = 3
