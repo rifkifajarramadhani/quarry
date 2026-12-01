@@ -1,5 +1,10 @@
 import * as vscode from "vscode";
-import type { Sessions, SqliteProfile } from "../connections/sessions";
+import {
+  type Profile,
+  profileDescription,
+  type SqliteProfile,
+} from "../connections/connection-store";
+import type { Sessions } from "../connections/sessions";
 import type { CoreClient } from "../core/core-client";
 import { toCoreError } from "../core/core-error";
 import { type ExecuteResult, Methods } from "../protocol/generated";
@@ -133,7 +138,7 @@ export class QueryRunner {
   }
 
   /** Offers to reconnect profiles whose sessions died with the core. */
-  async offerReconnect(lost: SqliteProfile[]): Promise<void> {
+  async offerReconnect(lost: Profile[]): Promise<void> {
     if (lost.length === 0) {
       return;
     }
@@ -155,14 +160,16 @@ export class QueryRunner {
     }
   }
 
-  private async profileFor(document: vscode.TextDocument): Promise<SqliteProfile | undefined> {
+  private async profileFor(document: vscode.TextDocument): Promise<Profile | undefined> {
     const bound = this.sessions.boundProfile(document.uri);
     if (bound) {
       return bound;
     }
     const openItem = { label: "$(database) Open SQLite Database…", profile: undefined };
     const items = [
-      ...this.sessions.profiles().map((p) => ({ label: p.label, description: p.path, profile: p })),
+      ...this.sessions
+        .profiles()
+        .map((p) => ({ label: p.label, description: profileDescription(p), profile: p })),
       openItem,
     ];
     const picked = await vscode.window.showQuickPick(items, {

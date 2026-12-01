@@ -5,15 +5,8 @@ import { CoreError } from "../core/core-error";
 import type { ConnectParams, ConnectResult, DisconnectParams } from "../protocol/generated";
 import { Methods } from "../protocol/generated";
 
-/** A saved SQLite connection. Holds no secrets. */
-export interface SqliteProfile {
-  id: string;
-  driver: "sqlite";
-  path: string;
-  label: string;
-}
+import type { ConnectionStore, Profile, SqliteProfile } from "./connection-store";
 
-const PROFILES_KEY = "dbclient.profiles";
 const BINDINGS_KEY = "dbclient.bindings";
 
 /**
@@ -27,18 +20,19 @@ export class Sessions {
   constructor(
     private readonly state: vscode.Memento,
     private readonly core: CoreClient,
+    private readonly store: ConnectionStore,
   ) {}
 
   hasSessions(): boolean {
     return this.live.size > 0;
   }
 
-  profiles(): SqliteProfile[] {
-    return Object.values(this.state.get<Record<string, SqliteProfile>>(PROFILES_KEY, {}));
+  profiles(): Profile[] {
+    return Object.values(this.store.all());
   }
 
-  profile(id: string): SqliteProfile | undefined {
-    return this.state.get<Record<string, SqliteProfile>>(PROFILES_KEY, {})[id];
+  profile(id: string): Profile | undefined {
+    return this.store.all()[id];
   }
 
   async saveSqliteProfile(path: string): Promise<SqliteProfile> {
@@ -48,12 +42,11 @@ export class Sessions {
       path,
       label: basename(path),
     };
-    const all = this.state.get<Record<string, SqliteProfile>>(PROFILES_KEY, {});
-    await this.state.update(PROFILES_KEY, { ...all, [profile.id]: profile });
+    await this.store.save(profile);
     return profile;
   }
 
-  boundProfile(uri: vscode.Uri): SqliteProfile | undefined {
+  boundProfile(uri: vscode.Uri): Profile | undefined {
     const id = this.state.get<Record<string, string>>(BINDINGS_KEY, {})[uri.toString()];
     return id === undefined ? undefined : this.profile(id);
   }
@@ -64,10 +57,7 @@ export class Sessions {
   }
 
   /** Returns the live session for a profile, connecting when needed. */
-  async session(
-    profile: SqliteProfile,
-    options: { createIfMissing?: boolean } = {},
-  ): Promise<string> {
+  async session(profile: Profile, options: { createIfMissing?: boolean } = {}): Promise<string> {
     const existing = this.live.get(profile.id);
     if (existing !== undefined) {
       return existing;
@@ -105,20 +95,45 @@ export class Sessions {
   }
 
   /** Called when the core stops: every session is gone. */
-  invalidateAll(): SqliteProfile[] {
+  invalidateAll(): Profile[] {
     const lost = [...this.live.keys()]
       .map((id) => this.profile(id))
-      .filter((p): p is SqliteProfile => p !== undefined);
+      .filter((p): p is Profile => p !== undefined);
     this.live.clear();
     this.connecting.clear();
     return lost;
   }
 
-  private async connect(profile: SqliteProfile, createIfMissing: boolean): Promise<string> {
+  async closeProfile(profileId: string): Promise<void> {
+    this.connecting.delete(profileId);
+    const id = this.live.get(profileId);
+    if (id !== undefined) {
+      this.live.delete(profileId);
+      const params: DisconnectParams = { sessionId: id };
+      await this.core.request(Methods.disconnect, params);
+    }
+  }
+
+  async testProfile(profile: Profile): Promise<void> {
+    const sessionId = await this.connect(profile, false);
+    const params: DisconnectParams = { sessionId };
+    await this.core.request(Methods.disconnect, params);
+  }
+
+  private async connect(profile: Profile, createIfMissing: boolean): Promise<string> {
     const params: ConnectParams = {
       profileId: profile.id,
-      config: { driver: "sqlite", path: profile.path, createIfMissing },
+      config:
+        profile.driver === "sqlite"
+          ? { driver: "sqlite", path: profile.path, createIfMissing }
+          : { driver: profile.driver, ...profile.config },
     };
+    if (profile.driver !== "sqlite") {
+      const password = await this.store.password(profile.id);
+      if (password !== undefined) {
+        params.secret = password;
+      }
+    }
     const result = await this.core.request<ConnectResult>(Methods.connect, params);
     return result.sessionId;
   }

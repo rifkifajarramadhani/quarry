@@ -1,4 +1,7 @@
 import * as vscode from "vscode";
+import { registerConnectionCommands } from "./connections/connection-commands";
+import { ConnectionStore } from "./connections/connection-store";
+import { ConnectionsView } from "./connections/connections-view";
 import { Sessions } from "./connections/sessions";
 import { CoreClient } from "./core/core-client";
 import { MAX_PAGE_LIMIT } from "./protocol/generated";
@@ -48,7 +51,13 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     () => sessions?.hasSessions() ?? false,
   );
   activeCore = core;
-  sessions = new Sessions(context.workspaceState, core);
+  const connections = new ConnectionStore(
+    context.globalState,
+    context.workspaceState,
+    context.secrets,
+  );
+  sessions = new Sessions(context.workspaceState, core, connections);
+  const connectionsView = new ConnectionsView(sessions, core);
   const results = new ResultsPanel(context.extensionUri, core, pageSize);
   const runner = new QueryRunner(core, sessions, results, output);
   const liveSessions = sessions;
@@ -56,13 +65,19 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   context.subscriptions.push(
     output,
     results,
+    connectionsView,
+    vscode.window.registerTreeDataProvider("dbclient.connections", connectionsView),
+    ...registerConnectionCommands(connections, sessions, connectionsView),
     vscode.window.registerWebviewViewProvider(RESULTS_VIEW_ID, results),
     core.onDidLoseState(() => {
+      connectionsView.refresh();
       void runner.offerReconnect(liveSessions.invalidateAll());
     }),
-    vscode.commands.registerCommand("dbclient.openSqlite", (args?: OpenSqliteArgs) =>
-      runner.openSqlite(isOpenArgs(args) ? args : undefined),
-    ),
+    vscode.commands.registerCommand("dbclient.openSqlite", async (args?: OpenSqliteArgs) => {
+      const profile = await runner.openSqlite(isOpenArgs(args) ? args : undefined);
+      connectionsView.refresh();
+      return profile;
+    }),
     vscode.commands.registerCommand("dbclient.runStatement", () => runner.runStatement()),
     vscode.commands.registerCommand("dbclient.cancelQuery", () => runner.cancelQuery()),
     vscode.commands.registerCommand("dbclient.restartCore", async () => {

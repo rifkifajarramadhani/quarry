@@ -4,6 +4,17 @@ Quarry is a database client for VS Code. A Rust core (`dbcored`) runs
 SQLite connections and queries in a separate process. Phase 0 supports one
 statement at a time and displays the results in a paged table.
 
+Use **DB Client: Add Connection…** to save a PostgreSQL, MySQL/MariaDB, or
+SQLite connection. Use the Quarry **Connections** view to browse available
+databases, schemas, tables, and columns. The tree opens a separate metadata
+connection on first expansion. When you run SQL in an unbound editor, Quarry
+asks which saved connection to use.
+
+Network profiles default to `verify-full` for remote hosts and `prefer`
+for loopback. The tree shows the configured TLS policy. Passwords are stored
+in VS Code SecretStorage. Use **DB Client: Test Connection…** to check a
+saved profile.
+
 ## Use it
 
 1. Open a `.sql` file (or a new editor with the SQL language).

@@ -41,6 +41,31 @@
         "command": "dbclient.restartCore",
         "title": "Restart Core",
         "category": "DB Client"
+      },
+      {
+        "command": "dbclient.addConnection",
+        "title": "Add Connection…",
+        "category": "DB Client"
+      },
+      {
+        "command": "dbclient.editConnection",
+        "title": "Edit Connection…",
+        "category": "DB Client"
+      },
+      {
+        "command": "dbclient.deleteConnection",
+        "title": "Delete Connection…",
+        "category": "DB Client"
+      },
+      {
+        "command": "dbclient.testConnection",
+        "title": "Test Connection…",
+        "category": "DB Client"
+      },
+      {
+        "command": "dbclient.refreshConnections",
+        "title": "Refresh Connections",
+        "category": "DB Client"
       }
     ],
     "keybindings": [
@@ -74,6 +99,10 @@
           "type": "webview",
           "id": "dbclient.results",
           "name": "Results"
+        },
+        {
+          "id": "dbclient.connections",
+          "name": "Connections"
         }
       ]
     },
