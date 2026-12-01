@@ -200,6 +200,8 @@ The protocol is **command plus pull**. `db/execute` returns at once with a `quer
 | `db/disposeResult` | notification | `{resultId}`: frees memory and spill files |
 | `$/cancelRequest` | notification (LSP) | cancels slow requests such as introspect |
 
+Clients can set `structuredPreviews: true` on `db/fetchRows` to receive structured long-text previews. Other clients receive those previews as strings.
+
 ### Flow of one query
 
 1. User presses Ctrl+Enter. The extension finds the statement under the cursor and sends `db/execute`.

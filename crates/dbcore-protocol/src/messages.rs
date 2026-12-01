@@ -350,6 +350,10 @@ pub struct FetchRowsParams {
     pub offset: u64,
     /// At most [`crate::MAX_PAGE_LIMIT`].
     pub limit: u32,
+    /// Enables the structured preview for long text. Older clients receive a string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub structured_previews: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

@@ -291,6 +291,7 @@ fn fetch_rows() {
             result_id: "r-1".into(),
             offset: 0,
             limit: 200,
+            structured_previews: None,
         },
     );
     assert_golden(

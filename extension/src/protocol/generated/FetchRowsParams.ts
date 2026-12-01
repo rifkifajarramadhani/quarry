@@ -4,4 +4,8 @@ export type FetchRowsParams = { resultId: string, offset: number,
 /**
  * At most [`crate::MAX_PAGE_LIMIT`].
  */
-limit: number, };
+limit: number,
+/**
+ * Enables the structured preview for long text. Older clients receive a string.
+ */
+structuredPreviews?: boolean, };

@@ -234,6 +234,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
       resultId: message.resultId,
       offset: message.offset,
       limit: Math.min(message.limit, MAX_PAGE_LIMIT),
+      structuredPreviews: true,
     };
     try {
       const page = await this.core.request<FetchRowsResult>(Methods.fetchRows, params);

@@ -528,9 +528,14 @@ fn cuts_large_cells_in_pages_and_serves_them_whole() {
     let outcome = core.outcome(query["queryId"].as_str().expect("query id"));
     let result_id = outcome["resultId"].as_str().expect("result id").to_owned();
 
-    let page = core.result(
+    let legacy_page = core.result(
         "db/fetchRows",
         json!({"resultId": result_id, "offset": 0, "limit": 10}),
+    );
+    assert!(legacy_page["rows"][0][1].is_string());
+    let page = core.result(
+        "db/fetchRows",
+        json!({"resultId": result_id, "offset": 0, "limit": 10, "structuredPreviews": true}),
     );
     let big = &page["rows"][0][1];
     assert_eq!(big["truncated"], true);

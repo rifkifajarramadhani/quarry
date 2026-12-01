@@ -540,7 +540,16 @@ impl Server {
             rows: page
                 .rows
                 .iter()
-                .map(|row| row.iter().map(Cell::from).collect())
+                .map(|row| {
+                    row.iter()
+                        .map(|value| match Cell::from(value) {
+                            Cell::Truncated(text) if p.structured_previews != Some(true) => {
+                                Cell::Text(text.preview)
+                            }
+                            cell => cell,
+                        })
+                        .collect()
+                })
                 .collect(),
             total_known: page.total_known,
             complete: page.complete,
