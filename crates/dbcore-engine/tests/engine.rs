@@ -7,7 +7,7 @@ mod support;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use dbcore_domain::{ErrorCode, Value};
+use dbcore_domain::{CellValue, ErrorCode};
 use dbcore_engine::{
     EngineConfig, EngineError, ExecTarget, QueryEventKind, SessionId, SessionManager, StoreConfig,
 };
@@ -28,10 +28,10 @@ fn run(manager: &SessionManager, session: &SessionId, sql: &str) -> dbcore_engin
         .query_id
 }
 
-fn ints(rows: &[Vec<Value>]) -> Vec<i64> {
+fn ints(rows: &[Vec<CellValue>]) -> Vec<i64> {
     rows.iter()
         .map(|r| match r[0] {
-            Value::Int(i) => i,
+            CellValue::Int(i) => i,
             ref other => panic!("unexpected {other:?}"),
         })
         .collect()

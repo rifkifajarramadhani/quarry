@@ -1,4 +1,4 @@
-//! Maps PostgreSQL values onto the domain [`Value`] model.
+//! Maps PostgreSQL values onto the domain [`CellValue`] model.
 //!
 //! Statements whose columns all have a known binary encoding run on the
 //! extended protocol and decode here from binary. Anything else (composite
@@ -8,7 +8,7 @@
 use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use dbcore_domain::Value;
+use dbcore_domain::CellValue;
 use dbcore_domain::time::{Date, Duration, PrimitiveDateTime, Time, UtcOffset};
 use dbcore_domain::uuid::Uuid;
 use tokio_postgres::types::{Kind, Type};
@@ -55,44 +55,44 @@ pub(crate) fn binary_supported(ty: &Type) -> bool {
     }
 }
 
-/// Decodes one binary value. A malformed value becomes [`Value::Other`] with
+/// Decodes one binary value. A malformed value becomes [`CellValue::Other`] with
 /// its hex bytes rather than failing the whole query.
-pub(crate) fn binary_value(ty: &Type, raw: Option<&[u8]>) -> Value {
+pub(crate) fn binary_value(ty: &Type, raw: Option<&[u8]>) -> CellValue {
     let Some(raw) = raw else {
-        return Value::Null;
+        return CellValue::Null;
     };
-    decode(ty, raw).unwrap_or_else(|| Value::Other {
+    decode(ty, raw).unwrap_or_else(|| CellValue::Other {
         type_name: ty.name().to_owned(),
         text: hex(raw),
     })
 }
 
-fn decode(ty: &Type, raw: &[u8]) -> Option<Value> {
+fn decode(ty: &Type, raw: &[u8]) -> Option<CellValue> {
     match ty.kind() {
-        Kind::Enum(_) => return Some(Value::Text(lossy(raw))),
+        Kind::Enum(_) => return Some(CellValue::Text(lossy(raw))),
         Kind::Domain(base) => return decode(base, raw),
         Kind::Array(element) => return array(element, raw),
         _ => {}
     }
     Some(match *ty {
-        Type::BOOL => Value::Bool(*raw.first()? != 0),
-        Type::INT2 => Value::Int(i64::from(i16::from_be_bytes(raw.try_into().ok()?))),
-        Type::INT4 => Value::Int(i64::from(i32::from_be_bytes(raw.try_into().ok()?))),
-        Type::INT8 => Value::Int(i64::from_be_bytes(raw.try_into().ok()?)),
-        Type::OID => Value::Int(i64::from(u32::from_be_bytes(raw.try_into().ok()?))),
-        Type::FLOAT4 => Value::Float(f64::from(f32::from_be_bytes(raw.try_into().ok()?))),
-        Type::FLOAT8 => Value::Float(f64::from_be_bytes(raw.try_into().ok()?)),
-        Type::NUMERIC => Value::Decimal(numeric(raw)?),
-        Type::JSON => Value::Json(lossy(raw)),
+        Type::BOOL => CellValue::Bool(*raw.first()? != 0),
+        Type::INT2 => CellValue::Int(i64::from(i16::from_be_bytes(raw.try_into().ok()?))),
+        Type::INT4 => CellValue::Int(i64::from(i32::from_be_bytes(raw.try_into().ok()?))),
+        Type::INT8 => CellValue::Int(i64::from_be_bytes(raw.try_into().ok()?)),
+        Type::OID => CellValue::Int(i64::from(u32::from_be_bytes(raw.try_into().ok()?))),
+        Type::FLOAT4 => CellValue::Float(f64::from(f32::from_be_bytes(raw.try_into().ok()?))),
+        Type::FLOAT8 => CellValue::Float(f64::from_be_bytes(raw.try_into().ok()?)),
+        Type::NUMERIC => CellValue::Decimal(numeric(raw)?),
+        Type::JSON => CellValue::Json(lossy(raw)),
         // jsonb's binary form is a version byte (1) followed by the text.
         Type::JSONB => match raw.split_first()? {
-            (1, text) => Value::Json(lossy(text)),
+            (1, text) => CellValue::Json(lossy(text)),
             _ => return None,
         },
-        Type::UUID => Value::Uuid(Uuid::from_bytes(raw.try_into().ok()?)),
-        Type::BYTEA => Value::Bytes(raw.to_vec()),
+        Type::UUID => CellValue::Uuid(Uuid::from_bytes(raw.try_into().ok()?)),
+        Type::BYTEA => CellValue::Bytes(raw.to_vec()),
         Type::DATE => date(i32::from_be_bytes(raw.try_into().ok()?)),
-        Type::TIME => Value::Time(time_of_day(i64::from_be_bytes(raw.try_into().ok()?))?),
+        Type::TIME => CellValue::Time(time_of_day(i64::from_be_bytes(raw.try_into().ok()?))?),
         Type::TIMETZ => {
             let (time, zone) = raw.split_at_checked(8)?;
             let time = time_of_day(i64::from_be_bytes(time.try_into().ok()?))?;
@@ -116,44 +116,44 @@ fn decode(ty: &Type, raw: &[u8]) -> Option<Value> {
                 .join(":"),
         ),
         // text, varchar, bpchar, name, "char", unknown, xml: UTF-8 text.
-        _ => Value::Text(lossy(raw)),
+        _ => CellValue::Text(lossy(raw)),
     })
 }
 
 /// Maps a simple-protocol text value. `ty` is `None` when the statement could
 /// not be prepared, so its column types are unknown.
-pub(crate) fn text_value(ty: Option<&Type>, text: Option<&str>) -> Value {
+pub(crate) fn text_value(ty: Option<&Type>, text: Option<&str>) -> CellValue {
     let Some(text) = text else {
-        return Value::Null;
+        return CellValue::Null;
     };
     let Some(ty) = ty else {
-        return Value::Text(text.to_owned());
+        return CellValue::Text(text.to_owned());
     };
     let base = match ty.kind() {
         Kind::Domain(base) => base,
         _ => ty,
     };
     let parsed = match *base {
-        Type::INT2 | Type::INT4 | Type::INT8 | Type::OID => text.parse().ok().map(Value::Int),
-        Type::FLOAT4 | Type::FLOAT8 => text.parse().ok().map(Value::Float),
+        Type::INT2 | Type::INT4 | Type::INT8 | Type::OID => text.parse().ok().map(CellValue::Int),
+        Type::FLOAT4 | Type::FLOAT8 => text.parse().ok().map(CellValue::Float),
         Type::BOOL => match text {
-            "t" => Some(Value::Bool(true)),
-            "f" => Some(Value::Bool(false)),
+            "t" => Some(CellValue::Bool(true)),
+            "f" => Some(CellValue::Bool(false)),
             _ => None,
         },
-        Type::NUMERIC => Some(Value::Decimal(text.to_owned())),
-        Type::JSON | Type::JSONB => Some(Value::Json(text.to_owned())),
-        Type::UUID => text.parse().ok().map(Value::Uuid),
+        Type::NUMERIC => Some(CellValue::Decimal(text.to_owned())),
+        Type::JSON | Type::JSONB => Some(CellValue::Json(text.to_owned())),
+        Type::UUID => text.parse().ok().map(CellValue::Uuid),
         Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME => {
-            Some(Value::Text(text.to_owned()))
+            Some(CellValue::Text(text.to_owned()))
         }
         _ => None,
     };
     parsed.unwrap_or_else(|| other(ty, text.to_owned()))
 }
 
-fn other(ty: &Type, text: String) -> Value {
-    Value::Other {
+fn other(ty: &Type, text: String) -> CellValue {
+    CellValue::Other {
         type_name: ty.name().to_owned(),
         text,
     }
@@ -178,7 +178,7 @@ const PG_EPOCH: Date = match Date::from_ordinal_date(2000, 1) {
     Err(_) => panic!("2000-01-01 is a valid date"),
 };
 
-fn date(days: i32) -> Value {
+fn date(days: i32) -> CellValue {
     match days {
         i32::MAX => special(&Type::DATE, "infinity"),
         i32::MIN => special(&Type::DATE, "-infinity"),
@@ -186,12 +186,12 @@ fn date(days: i32) -> Value {
             .checked_add(Duration::days(i64::from(days)))
             .map_or_else(
                 || special(&Type::DATE, &format!("{days} days from 2000-01-01")),
-                Value::Date,
+                CellValue::Date,
             ),
     }
 }
 
-fn special(ty: &Type, text: &str) -> Value {
+fn special(ty: &Type, text: &str) -> CellValue {
     other(ty, text.to_owned())
 }
 
@@ -210,7 +210,7 @@ fn time_of_day(micros: i64) -> Option<Time> {
     .ok()
 }
 
-fn timestamp(ty: &Type, micros: i64, utc: bool) -> Option<Value> {
+fn timestamp(ty: &Type, micros: i64, utc: bool) -> Option<CellValue> {
     match micros {
         i64::MAX => return Some(special(ty, "infinity")),
         i64::MIN => return Some(special(ty, "-infinity")),
@@ -223,9 +223,9 @@ fn timestamp(ty: &Type, micros: i64, utc: bool) -> Option<Value> {
     };
     // timestamptz is an instant; binary results carry it in UTC.
     Some(if utc {
-        Value::TimestampTz(at.assume_utc())
+        CellValue::TimestampTz(at.assume_utc())
     } else {
-        Value::Timestamp(at)
+        CellValue::Timestamp(at)
     })
 }
 
@@ -380,15 +380,15 @@ fn numeric(raw: &[u8]) -> Option<String> {
     Some(out)
 }
 
-/// Decodes a binary array into nested [`Value::Array`]s, one level per
+/// Decodes a binary array into nested [`CellValue::Array`]s, one level per
 /// dimension. Lower bounds other than 1 are not represented.
-fn array(element: &Type, raw: &[u8]) -> Option<Value> {
+fn array(element: &Type, raw: &[u8]) -> Option<CellValue> {
     let mut reader = Reader(raw);
     let ndim = usize::try_from(reader.i32()?).ok()?;
     let _has_nulls = reader.i32()?;
     let _element_oid = reader.i32()?;
     if ndim == 0 {
-        return Some(Value::Array(Vec::new()));
+        return Some(CellValue::Array(Vec::new()));
     }
     let mut dims = Vec::with_capacity(ndim.min(6));
     for _ in 0..ndim {
@@ -402,7 +402,7 @@ fn array(element: &Type, raw: &[u8]) -> Option<Value> {
     for _ in 0..total {
         let len = reader.i32()?;
         flat.push(if len < 0 {
-            Value::Null
+            CellValue::Null
         } else {
             binary_value(element, Some(reader.take(usize::try_from(len).ok()?)?))
         });
@@ -410,10 +410,10 @@ fn array(element: &Type, raw: &[u8]) -> Option<Value> {
     Some(nest(&dims, &mut flat.into_iter()))
 }
 
-fn nest(dims: &[usize], items: &mut impl Iterator<Item = Value>) -> Value {
+fn nest(dims: &[usize], items: &mut impl Iterator<Item = CellValue>) -> CellValue {
     match dims {
-        [] | [_] => Value::Array(items.take(dims.first().copied().unwrap_or(0)).collect()),
-        [outer, inner @ ..] => Value::Array((0..*outer).map(|_| nest(inner, items)).collect()),
+        [] | [_] => CellValue::Array(items.take(dims.first().copied().unwrap_or(0)).collect()),
+        [outer, inner @ ..] => CellValue::Array((0..*outer).map(|_| nest(inner, items)).collect()),
     }
 }
 
@@ -488,14 +488,14 @@ mod tests {
     fn decodes_temporal_values() {
         assert_eq!(
             binary_value(&Type::DATE, Some(&0_i32.to_be_bytes())),
-            Value::Date(PG_EPOCH)
+            CellValue::Date(PG_EPOCH)
         );
         assert!(matches!(
             binary_value(&Type::TIMESTAMPTZ, Some(&i64::MAX.to_be_bytes())),
-            Value::Other { ref text, .. } if text == "infinity"
+            CellValue::Other { ref text, .. } if text == "infinity"
         ));
         let one_day = 86_400_000_000_i64;
-        let Value::Timestamp(ts) = binary_value(&Type::TIMESTAMP, Some(&one_day.to_be_bytes()))
+        let CellValue::Timestamp(ts) = binary_value(&Type::TIMESTAMP, Some(&one_day.to_be_bytes()))
         else {
             panic!("expected a timestamp");
         };
@@ -504,7 +504,7 @@ mod tests {
         timetz.extend_from_slice(&(-25_200_i32).to_be_bytes());
         assert_eq!(
             binary_value(&Type::TIMETZ, Some(&timetz)),
-            Value::Other {
+            CellValue::Other {
                 type_name: "timetz".into(),
                 text: "01:00:00+07".into()
             }
@@ -533,9 +533,9 @@ mod tests {
         }
         assert_eq!(
             binary_value(&Type::INT4_ARRAY, Some(&raw)),
-            Value::Array(vec![
-                Value::Array(vec![Value::Int(1), Value::Null]),
-                Value::Array(vec![Value::Int(3), Value::Int(4)]),
+            CellValue::Array(vec![
+                CellValue::Array(vec![CellValue::Int(1), CellValue::Null]),
+                CellValue::Array(vec![CellValue::Int(3), CellValue::Int(4)]),
             ])
         );
     }
@@ -544,26 +544,32 @@ mod tests {
     fn malformed_values_fall_back_to_hex() {
         assert_eq!(
             binary_value(&Type::INT4, Some(&[1, 2])),
-            Value::Other {
+            CellValue::Other {
                 type_name: "int4".into(),
                 text: "\\x0102".into()
             }
         );
-        assert_eq!(binary_value(&Type::INT4, None), Value::Null);
+        assert_eq!(binary_value(&Type::INT4, None), CellValue::Null);
     }
 
     #[test]
     fn maps_text_values_by_type() {
-        assert_eq!(text_value(Some(&Type::INT8), Some("42")), Value::Int(42));
-        assert_eq!(text_value(Some(&Type::BOOL), Some("t")), Value::Bool(true));
+        assert_eq!(
+            text_value(Some(&Type::INT8), Some("42")),
+            CellValue::Int(42)
+        );
+        assert_eq!(
+            text_value(Some(&Type::BOOL), Some("t")),
+            CellValue::Bool(true)
+        );
         assert_eq!(
             text_value(Some(&Type::MONEY), Some("$1.00")),
-            Value::Other {
+            CellValue::Other {
                 type_name: "money".into(),
                 text: "$1.00".into()
             }
         );
-        assert_eq!(text_value(None, Some("x")), Value::Text("x".into()));
-        assert_eq!(text_value(Some(&Type::TEXT), None), Value::Null);
+        assert_eq!(text_value(None, Some("x")), CellValue::Text("x".into()));
+        assert_eq!(text_value(Some(&Type::TEXT), None), CellValue::Null);
     }
 }

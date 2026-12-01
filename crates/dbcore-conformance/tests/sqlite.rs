@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use dbcore_conformance::*;
-use dbcore_domain::{ConnectConfig, SchemaNodeKind, SqliteConfig, Value};
+use dbcore_domain::{CellValue, ConnectConfig, SchemaNodeKind, SqliteConfig};
 use dbcore_driver_sqlite::SqliteDriver;
 
 fn target(dir: &tempfile::TempDir) -> Target {
@@ -42,11 +42,11 @@ async fn types_follow_storage_classes() {
         conn.as_mut(),
         "SELECT 9007199254740993, 2.5, 'é', x'00ff', NULL",
         &[
-            Value::Int(9_007_199_254_740_993),
-            Value::Float(2.5),
-            Value::Text("é".into()),
-            Value::Bytes(vec![0x00, 0xff]),
-            Value::Null,
+            CellValue::Int(9_007_199_254_740_993),
+            CellValue::Float(2.5),
+            CellValue::Text("é".into()),
+            CellValue::Bytes(vec![0x00, 0xff]),
+            CellValue::Null,
         ],
     )
     .await;

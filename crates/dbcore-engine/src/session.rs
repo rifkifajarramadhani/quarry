@@ -15,7 +15,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use dbcore_domain::{
     CancelHandle, Capabilities, ColumnMeta, ConnectConfig, Credentials, DbConnection, DbError,
-    DriverKind, ErrorCode, IntrospectQuery, Notice, Row, RowSink, SchemaNode, SinkError, Statement,
+    DriverKind, ErrorCode, IntrospectQuery, Notice, ResultRow, RowSink, SchemaNode, SinkError,
+    Statement,
 };
 use dbcore_sql::{Dialect, StatementKind};
 use futures::FutureExt as _;
@@ -780,7 +781,7 @@ struct StoreSink<'a> {
     session_id: &'a SessionId,
     shared: &'a Shared,
     result_id: Option<ResultId>,
-    pending: Vec<Row>,
+    pending: Vec<ResultRow>,
     rows: u64,
     started: Instant,
     last_progress: Instant,
@@ -878,7 +879,7 @@ impl RowSink for StoreSink<'_> {
         );
     }
 
-    async fn row(&mut self, row: Row) -> Result<(), SinkError> {
+    async fn row(&mut self, row: ResultRow) -> Result<(), SinkError> {
         if self.job.control.cancelled.load(Ordering::SeqCst) {
             return self.halt(SinkError::Cancelled);
         }

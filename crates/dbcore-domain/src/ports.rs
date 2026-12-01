@@ -6,7 +6,7 @@ use async_trait::async_trait;
 
 use crate::{
     Capabilities, ColumnMeta, ConnectConfig, Credentials, DbError, DriverKind, ExecSummary,
-    IntrospectQuery, Notice, Row, SchemaNode, SinkError, Statement,
+    IntrospectQuery, Notice, ResultRow, SchemaNode, SinkError, Statement,
 };
 
 /// A database engine adapter. Registered once per process.
@@ -66,7 +66,7 @@ pub trait RowSink: Send {
     async fn columns(&mut self, columns: Vec<ColumnMeta>) -> Result<(), SinkError>;
 
     /// Returns an error to tell the driver to stop reading.
-    async fn row(&mut self, row: Row) -> Result<(), SinkError>;
+    async fn row(&mut self, row: ResultRow) -> Result<(), SinkError>;
 
     /// Records a server notice raised while the statement ran. Sinks that do
     /// not report notices ignore them.

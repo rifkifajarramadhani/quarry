@@ -18,9 +18,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use dbcore_domain::{
-    CancelHandle, Capabilities, ColumnMeta, ConnectConfig, Credentials, DbConnection, DbError,
-    Driver, DriverKind, ExecSummary, IntrospectQuery, RowSink, SchemaNode, SqliteConfig, Statement,
-    Value,
+    CancelHandle, Capabilities, CellValue, ColumnMeta, ConnectConfig, Credentials, DbConnection,
+    DbError, Driver, DriverKind, ExecSummary, IntrospectQuery, RowSink, SchemaNode, SqliteConfig,
+    Statement,
 };
 use dbcore_engine::{
     DriverRegistry, EngineConfig, QueryEvent, QueryEventKind, QueryEventSink, QueryId, ResultStore,
@@ -137,7 +137,7 @@ impl DbConnection for FakeConnection {
                 return Err(DbError::cancelled());
             }
             let value = i64::try_from(produced).expect("row index fits in i64");
-            sink.row(vec![Value::Int(value)]).await?;
+            sink.row(vec![CellValue::Int(value)]).await?;
             produced += 1;
         }
         Ok(ExecSummary {

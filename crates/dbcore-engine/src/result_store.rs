@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
-use dbcore_domain::{ColumnMeta, Row, Value};
+use dbcore_domain::{CellValue, ColumnMeta, ResultRow};
 
 use crate::codec;
 use crate::error::EngineError;
@@ -52,7 +52,7 @@ impl Default for StoreConfig {
 /// One page of rows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Page {
-    pub rows: Vec<Row>,
+    pub rows: Vec<ResultRow>,
     /// Rows stored so far.
     pub total_known: u64,
     /// No more rows will arrive.
@@ -159,7 +159,7 @@ impl ResultStore {
 
     /// Appends rows, sealing full chunks into memory or the spill file.
     /// Silently ignores a result that was disposed meanwhile.
-    pub fn append(&self, id: &ResultId, rows: Vec<Row>) -> Result<(), EngineError> {
+    pub fn append(&self, id: &ResultId, rows: Vec<ResultRow>) -> Result<(), EngineError> {
         let Some(result) = self.get(id, false) else {
             return Ok(());
         };
@@ -213,7 +213,12 @@ impl ResultStore {
     }
 
     /// Reads one full cell, for inspecting values the page payload cut.
-    pub fn fetch_cell(&self, id: &ResultId, row: u64, column: usize) -> Result<Value, EngineError> {
+    pub fn fetch_cell(
+        &self,
+        id: &ResultId,
+        row: u64,
+        column: usize,
+    ) -> Result<CellValue, EngineError> {
         let result = self.require(id)?;
         let result = read(&result);
         let mut rows = result.chunks.read(row, 1)?;
@@ -227,7 +232,7 @@ impl ResultStore {
     pub fn for_each_chunk(
         &self,
         id: &ResultId,
-        mut visit: impl FnMut(&[ColumnMeta], &[Row]) -> Result<(), EngineError>,
+        mut visit: impl FnMut(&[ColumnMeta], &[ResultRow]) -> Result<(), EngineError>,
     ) -> Result<u64, EngineError> {
         let result = self.require(id)?;
         let result = read(&result);
@@ -349,7 +354,7 @@ fn write(result: &RwLock<StoredResult>) -> std::sync::RwLockWriteGuard<'_, Store
 
 #[derive(Debug)]
 enum Sealed {
-    Memory { rows: Vec<Row>, bytes: usize },
+    Memory { rows: Vec<ResultRow>, bytes: usize },
     Disk { offset: u64 },
 }
 
@@ -359,14 +364,14 @@ enum Sealed {
 struct ChunkList {
     chunk_rows: usize,
     sealed: Vec<Sealed>,
-    open: Vec<Row>,
+    open: Vec<ResultRow>,
     open_bytes: usize,
     len: u64,
     memory: Arc<AtomicUsize>,
     spill: Option<SpillFile>,
     /// The last chunk decoded from disk, so sequential page reads within one
     /// chunk decode it once.
-    decoded: Mutex<Option<(usize, Arc<Vec<Row>>)>>,
+    decoded: Mutex<Option<(usize, Arc<Vec<ResultRow>>)>>,
 }
 
 impl ChunkList {
@@ -398,8 +403,8 @@ impl ChunkList {
     }
 
     /// Adds a row; returns the chunk to seal when the open chunk fills.
-    fn push(&mut self, row: Row) -> Option<(Vec<Row>, usize)> {
-        self.open_bytes += row.iter().map(Value::approx_size).sum::<usize>();
+    fn push(&mut self, row: ResultRow) -> Option<(Vec<ResultRow>, usize)> {
+        self.open_bytes += row.iter().map(CellValue::approx_size).sum::<usize>();
         self.open.push(row);
         self.len += 1;
         (self.open.len() >= self.chunk_rows).then(|| {
@@ -412,7 +417,7 @@ impl ChunkList {
     /// `spill_dir` when one is given.
     fn seal(
         &mut self,
-        rows: Vec<Row>,
+        rows: Vec<ResultRow>,
         bytes: usize,
         spill_dir: Option<&SpillDir>,
     ) -> Result<(), EngineError> {
@@ -439,7 +444,7 @@ impl ChunkList {
     }
 
     /// Decodes a spilled chunk, reusing the last one decoded.
-    fn disk_chunk(&self, chunk_no: usize, offset: u64) -> Result<Arc<Vec<Row>>, EngineError> {
+    fn disk_chunk(&self, chunk_no: usize, offset: u64) -> Result<Arc<Vec<ResultRow>>, EngineError> {
         let mut cache = self.decoded.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((cached_no, rows)) = cache.as_ref()
             && *cached_no == chunk_no
@@ -460,7 +465,7 @@ impl ChunkList {
         Ok(rows)
     }
 
-    fn read(&self, offset: u64, limit: usize) -> Result<Vec<Row>, EngineError> {
+    fn read(&self, offset: u64, limit: usize) -> Result<Vec<ResultRow>, EngineError> {
         let Ok(start) = usize::try_from(offset) else {
             return Ok(Vec::new());
         };
@@ -516,7 +521,7 @@ impl Drop for ChunkList {
 }
 
 /// Copies up to `want` rows from `rows[within..]` and returns how many.
-fn extend(out: &mut Vec<Row>, rows: &[Row], within: usize, want: usize) -> usize {
+fn extend(out: &mut Vec<ResultRow>, rows: &[ResultRow], within: usize, want: usize) -> usize {
     let Some(rest) = rows.get(within..) else {
         return 0;
     };
@@ -529,14 +534,14 @@ fn extend(out: &mut Vec<Row>, rows: &[Row], within: usize, want: usize) -> usize
 mod tests {
     use super::*;
 
-    fn rows(range: std::ops::Range<i64>) -> Vec<Row> {
-        range.map(|i| vec![Value::Int(i)]).collect()
+    fn rows(range: std::ops::Range<i64>) -> Vec<ResultRow> {
+        range.map(|i| vec![CellValue::Int(i)]).collect()
     }
 
-    fn ints(rows: &[Row]) -> Vec<i64> {
+    fn ints(rows: &[ResultRow]) -> Vec<i64> {
         rows.iter()
             .map(|r| match r[0] {
-                Value::Int(i) => i,
+                CellValue::Int(i) => i,
                 _ => unreachable!(),
             })
             .collect()
@@ -586,7 +591,7 @@ mod tests {
     #[test]
     fn spills_chunks_beyond_the_memory_budget_and_reads_them_back() {
         let root = tempfile::tempdir().unwrap();
-        let row_bytes = Value::Int(0).approx_size();
+        let row_bytes = CellValue::Int(0).approx_size();
         // Room for exactly two sealed chunks of four rows.
         let store = store(4, row_bytes * 8, root.path());
         let id = ResultId::generate();
@@ -602,7 +607,7 @@ mod tests {
         // Reads cross the memory/disk boundary and the open chunk.
         let page = store.fetch_rows(&id, 5, 25).unwrap();
         assert_eq!(ints(&page.rows), (5..30).collect::<Vec<_>>());
-        assert_eq!(store.fetch_cell(&id, 13, 0).unwrap(), Value::Int(13));
+        assert_eq!(store.fetch_cell(&id, 13, 0).unwrap(), CellValue::Int(13));
         assert!(store.fetch_cell(&id, 13, 1).is_err());
         assert!(store.fetch_cell(&id, 99, 0).is_err());
 

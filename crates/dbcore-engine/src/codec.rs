@@ -6,7 +6,7 @@
 
 use dbcore_domain::time::{Date, PrimitiveDateTime, Time, UtcOffset};
 use dbcore_domain::uuid::Uuid;
-use dbcore_domain::{Row, Value};
+use dbcore_domain::{CellValue, ResultRow};
 
 mod tag {
     pub const NULL: u8 = 0;
@@ -33,7 +33,7 @@ mod tag {
 #[error("corrupt spill chunk: {0}")]
 pub struct CodecError(&'static str);
 
-pub fn encode_rows(rows: &[Row], out: &mut Vec<u8>) {
+pub fn encode_rows(rows: &[ResultRow], out: &mut Vec<u8>) {
     put_len(out, rows.len());
     for row in rows {
         put_len(out, row.len());
@@ -43,7 +43,7 @@ pub fn encode_rows(rows: &[Row], out: &mut Vec<u8>) {
     }
 }
 
-pub fn decode_rows(bytes: &[u8]) -> Result<Vec<Row>, CodecError> {
+pub fn decode_rows(bytes: &[u8]) -> Result<Vec<ResultRow>, CodecError> {
     let mut reader = Reader { bytes, pos: 0 };
     let count = reader.len()?;
     let mut rows = Vec::with_capacity(count.min(bytes.len()));
@@ -84,66 +84,66 @@ fn put_time(out: &mut Vec<u8>, time: Time) {
     out.extend_from_slice(&total.to_le_bytes());
 }
 
-fn encode_value(value: &Value, out: &mut Vec<u8>) {
+fn encode_value(value: &CellValue, out: &mut Vec<u8>) {
     match value {
-        Value::Null => out.push(tag::NULL),
-        Value::Bool(false) => out.push(tag::FALSE),
-        Value::Bool(true) => out.push(tag::TRUE),
-        Value::Int(i) => {
+        CellValue::Null => out.push(tag::NULL),
+        CellValue::Bool(false) => out.push(tag::FALSE),
+        CellValue::Bool(true) => out.push(tag::TRUE),
+        CellValue::Int(i) => {
             out.push(tag::INT);
             out.extend_from_slice(&i.to_le_bytes());
         }
-        Value::Float(f) => {
+        CellValue::Float(f) => {
             out.push(tag::FLOAT);
             out.extend_from_slice(&f.to_bits().to_le_bytes());
         }
-        Value::Decimal(s) => {
+        CellValue::Decimal(s) => {
             out.push(tag::DECIMAL);
             put_bytes(out, s.as_bytes());
         }
-        Value::Text(s) => {
+        CellValue::Text(s) => {
             out.push(tag::TEXT);
             put_bytes(out, s.as_bytes());
         }
-        Value::Bytes(b) => {
+        CellValue::Bytes(b) => {
             out.push(tag::BYTES);
             put_bytes(out, b);
         }
-        Value::Json(s) => {
+        CellValue::Json(s) => {
             out.push(tag::JSON);
             put_bytes(out, s.as_bytes());
         }
-        Value::Uuid(u) => {
+        CellValue::Uuid(u) => {
             out.push(tag::UUID);
             out.extend_from_slice(u.as_bytes());
         }
-        Value::Date(d) => {
+        CellValue::Date(d) => {
             out.push(tag::DATE);
             put_date(out, *d);
         }
-        Value::Time(t) => {
+        CellValue::Time(t) => {
             out.push(tag::TIME);
             put_time(out, *t);
         }
-        Value::Timestamp(ts) => {
+        CellValue::Timestamp(ts) => {
             out.push(tag::TIMESTAMP);
             put_date(out, ts.date());
             put_time(out, ts.time());
         }
-        Value::TimestampTz(ts) => {
+        CellValue::TimestampTz(ts) => {
             out.push(tag::TIMESTAMP_TZ);
             put_date(out, ts.date());
             put_time(out, ts.time());
             out.extend_from_slice(&ts.offset().whole_seconds().to_le_bytes());
         }
-        Value::Array(items) => {
+        CellValue::Array(items) => {
             out.push(tag::ARRAY);
             put_len(out, items.len());
             for item in items {
                 encode_value(item, out);
             }
         }
-        Value::Other { type_name, text } => {
+        CellValue::Other { type_name, text } => {
             out.push(tag::OTHER);
             put_bytes(out, type_name.as_bytes());
             put_bytes(out, text.as_bytes());
@@ -205,34 +205,34 @@ impl Reader<'_> {
         .map_err(|_| CodecError("time"))
     }
 
-    fn value(&mut self, depth: u32) -> Result<Value, CodecError> {
+    fn value(&mut self, depth: u32) -> Result<CellValue, CodecError> {
         let [tag] = self.array()?;
         Ok(match tag {
-            tag::NULL => Value::Null,
-            tag::FALSE => Value::Bool(false),
-            tag::TRUE => Value::Bool(true),
-            tag::INT => Value::Int(i64::from_le_bytes(self.array()?)),
-            tag::FLOAT => Value::Float(f64::from_bits(u64::from_le_bytes(self.array()?))),
-            tag::DECIMAL => Value::Decimal(self.string()?),
-            tag::TEXT => Value::Text(self.string()?),
+            tag::NULL => CellValue::Null,
+            tag::FALSE => CellValue::Bool(false),
+            tag::TRUE => CellValue::Bool(true),
+            tag::INT => CellValue::Int(i64::from_le_bytes(self.array()?)),
+            tag::FLOAT => CellValue::Float(f64::from_bits(u64::from_le_bytes(self.array()?))),
+            tag::DECIMAL => CellValue::Decimal(self.string()?),
+            tag::TEXT => CellValue::Text(self.string()?),
             tag::BYTES => {
                 let len = self.len()?;
-                Value::Bytes(self.take(len)?.to_vec())
+                CellValue::Bytes(self.take(len)?.to_vec())
             }
-            tag::JSON => Value::Json(self.string()?),
-            tag::UUID => Value::Uuid(Uuid::from_bytes(self.array()?)),
-            tag::DATE => Value::Date(self.date()?),
-            tag::TIME => Value::Time(self.time()?),
+            tag::JSON => CellValue::Json(self.string()?),
+            tag::UUID => CellValue::Uuid(Uuid::from_bytes(self.array()?)),
+            tag::DATE => CellValue::Date(self.date()?),
+            tag::TIME => CellValue::Time(self.time()?),
             tag::TIMESTAMP => {
                 let date = self.date()?;
-                Value::Timestamp(PrimitiveDateTime::new(date, self.time()?))
+                CellValue::Timestamp(PrimitiveDateTime::new(date, self.time()?))
             }
             tag::TIMESTAMP_TZ => {
                 let date = self.date()?;
                 let time = self.time()?;
                 let offset = UtcOffset::from_whole_seconds(i32::from_le_bytes(self.array()?))
                     .map_err(|_| CodecError("offset"))?;
-                Value::TimestampTz(PrimitiveDateTime::new(date, time).assume_offset(offset))
+                CellValue::TimestampTz(PrimitiveDateTime::new(date, time).assume_offset(offset))
             }
             tag::ARRAY => {
                 if depth >= MAX_DEPTH {
@@ -243,11 +243,11 @@ impl Reader<'_> {
                 for _ in 0..len {
                     items.push(self.value(depth + 1)?);
                 }
-                Value::Array(items)
+                CellValue::Array(items)
             }
             tag::OTHER => {
                 let type_name = self.string()?;
-                Value::Other {
+                CellValue::Other {
                     type_name,
                     text: self.string()?,
                 }
@@ -263,25 +263,28 @@ mod tests {
 
     use super::*;
 
-    fn every_variant() -> Row {
+    fn every_variant() -> ResultRow {
         vec![
-            Value::Null,
-            Value::Bool(true),
-            Value::Bool(false),
-            Value::Int(i64::MIN),
-            Value::Float(-0.5),
-            Value::Float(f64::NAN),
-            Value::Decimal("12345678901234567890.000001".into()),
-            Value::Text("héllo 日本 😀".into()),
-            Value::Bytes(vec![0, 255, 7]),
-            Value::Json(r#"{"a":[1,2]}"#.into()),
-            Value::Uuid(Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef)),
-            Value::Date(date!(1999 - 12 - 31)),
-            Value::Time(time!(23:59:59.999_999_999)),
-            Value::Timestamp(datetime!(2026-02-03 04:05:06.7)),
-            Value::TimestampTz(datetime!(2026-02-03 04:05:06.7 -03:30)),
-            Value::Array(vec![Value::Int(1), Value::Array(vec![Value::Null])]),
-            Value::Other {
+            CellValue::Null,
+            CellValue::Bool(true),
+            CellValue::Bool(false),
+            CellValue::Int(i64::MIN),
+            CellValue::Float(-0.5),
+            CellValue::Float(f64::NAN),
+            CellValue::Decimal("12345678901234567890.000001".into()),
+            CellValue::Text("héllo 日本 😀".into()),
+            CellValue::Bytes(vec![0, 255, 7]),
+            CellValue::Json(r#"{"a":[1,2]}"#.into()),
+            CellValue::Uuid(Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef)),
+            CellValue::Date(date!(1999 - 12 - 31)),
+            CellValue::Time(time!(23:59:59.999_999_999)),
+            CellValue::Timestamp(datetime!(2026-02-03 04:05:06.7)),
+            CellValue::TimestampTz(datetime!(2026-02-03 04:05:06.7 -03:30)),
+            CellValue::Array(vec![
+                CellValue::Int(1),
+                CellValue::Array(vec![CellValue::Null]),
+            ]),
+            CellValue::Other {
                 type_name: "geometry".into(),
                 text: "POINT(1 2)".into(),
             },
@@ -290,7 +293,7 @@ mod tests {
 
     #[test]
     fn round_trips_every_value_variant() {
-        let rows = vec![every_variant(), Vec::new(), vec![Value::Int(7)]];
+        let rows = vec![every_variant(), Vec::new(), vec![CellValue::Int(7)]];
         let mut bytes = Vec::new();
         encode_rows(&rows, &mut bytes);
         let back = decode_rows(&bytes).unwrap();
@@ -298,7 +301,7 @@ mod tests {
         for (a, b) in back[0].iter().zip(&rows[0]) {
             match (a, b) {
                 // NaN never equals itself; compare its bits instead.
-                (Value::Float(x), Value::Float(y)) => assert_eq!(x.to_bits(), y.to_bits()),
+                (CellValue::Float(x), CellValue::Float(y)) => assert_eq!(x.to_bits(), y.to_bits()),
                 _ => assert_eq!(a, b),
             }
         }
@@ -313,7 +316,7 @@ mod tests {
             assert!(decode_rows(&bytes[..cut]).is_err(), "cut at {cut}");
         }
         let mut bad_tag = Vec::new();
-        encode_rows(&[vec![Value::Null]], &mut bad_tag);
+        encode_rows(&[vec![CellValue::Null]], &mut bad_tag);
         *bad_tag.last_mut().unwrap() = 200;
         assert!(decode_rows(&bad_tag).is_err());
         bytes.push(0);

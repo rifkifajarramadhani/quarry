@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use dbcore_domain::Value;
+use dbcore_domain::CellValue;
 use time::format_description::FormatItem;
 use time::macros::format_description;
 use time::{Date, OffsetDateTime, PrimitiveDateTime, Time};
@@ -72,24 +72,26 @@ const TIMESTAMP_TZ: &[FormatItem<'_>] = format_description!(
     "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond][offset_hour sign:mandatory]:[offset_minute]"
 );
 
-impl From<&Value> for Cell {
-    fn from(value: &Value) -> Self {
+impl From<&CellValue> for Cell {
+    fn from(value: &CellValue) -> Self {
         match value {
-            Value::Null => Self::Null,
-            Value::Bool(b) => Self::Bool(*b),
-            Value::Int(i) if (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(i) => Self::Int(*i),
-            Value::Int(i) => Self::Text(i.to_string()),
-            Value::Float(f) if f.is_finite() => Self::Float(*f),
-            Value::Float(f) => Self::Text(non_finite(*f).to_owned()),
-            Value::Decimal(s) | Value::Text(s) | Value::Json(s) => text_cell(s),
-            Value::Bytes(bytes) => Self::Binary(binary_preview(bytes)),
-            Value::Uuid(u) => Self::Text(u.hyphenated().to_string()),
-            Value::Date(d) => Self::Text(format_date(*d)),
-            Value::Time(t) => Self::Text(format_time(*t)),
-            Value::Timestamp(ts) => Self::Text(format_timestamp(*ts)),
-            Value::TimestampTz(ts) => Self::Text(format_timestamp_tz(*ts)),
-            Value::Array(items) => text_cell(&array_text(items)),
-            Value::Other { text, .. } => text_cell(text),
+            CellValue::Null => Self::Null,
+            CellValue::Bool(b) => Self::Bool(*b),
+            CellValue::Int(i) if (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(i) => {
+                Self::Int(*i)
+            }
+            CellValue::Int(i) => Self::Text(i.to_string()),
+            CellValue::Float(f) if f.is_finite() => Self::Float(*f),
+            CellValue::Float(f) => Self::Text(non_finite(*f).to_owned()),
+            CellValue::Decimal(s) | CellValue::Text(s) | CellValue::Json(s) => text_cell(s),
+            CellValue::Bytes(bytes) => Self::Binary(binary_preview(bytes)),
+            CellValue::Uuid(u) => Self::Text(u.hyphenated().to_string()),
+            CellValue::Date(d) => Self::Text(format_date(*d)),
+            CellValue::Time(t) => Self::Text(format_time(*t)),
+            CellValue::Timestamp(ts) => Self::Text(format_timestamp(*ts)),
+            CellValue::TimestampTz(ts) => Self::Text(format_timestamp_tz(*ts)),
+            CellValue::Array(items) => text_cell(&array_text(items)),
+            CellValue::Other { text, .. } => text_cell(text),
         }
     }
 }
@@ -134,16 +136,16 @@ pub struct FullCell {
     pub truncated: bool,
 }
 
-impl From<&Value> for FullCell {
-    fn from(value: &Value) -> Self {
+impl From<&CellValue> for FullCell {
+    fn from(value: &CellValue) -> Self {
         match value {
-            Value::Null => Self {
+            CellValue::Null => Self {
                 text: None,
                 binary: false,
                 len: 0,
                 truncated: false,
             },
-            Value::Bytes(bytes) => {
+            CellValue::Bytes(bytes) => {
                 use std::fmt::Write as _;
                 let shown = &bytes[..bytes.len().min(MAX_INSPECT_BINARY_BYTES)];
                 let mut hex = String::with_capacity(shown.len() * 2);
@@ -157,9 +159,10 @@ impl From<&Value> for FullCell {
                     truncated: shown.len() < bytes.len(),
                 }
             }
-            Value::Decimal(s) | Value::Text(s) | Value::Json(s) | Value::Other { text: s, .. } => {
-                full_text(s)
-            }
+            CellValue::Decimal(s)
+            | CellValue::Text(s)
+            | CellValue::Json(s)
+            | CellValue::Other { text: s, .. } => full_text(s),
             other => match Cell::from(other) {
                 Cell::Text(text) => full_text(&text),
                 Cell::Bool(b) => full_text(if b { "true" } else { "false" }),
@@ -223,7 +226,7 @@ fn format_timestamp_tz(ts: OffsetDateTime) -> String {
 }
 
 /// Renders an array as JSON text, using the same cell rules for elements.
-fn array_text(items: &[Value]) -> String {
+fn array_text(items: &[CellValue]) -> String {
     let cells: Vec<Cell> = items.iter().map(Cell::from).collect();
     serde_json::to_string(&cells).unwrap_or_else(|_| String::from("[]"))
 }
@@ -235,41 +238,41 @@ mod tests {
 
     use super::*;
 
-    fn json(value: &Value) -> String {
+    fn json(value: &CellValue) -> String {
         serde_json::to_string(&Cell::from(value)).unwrap()
     }
 
     #[test]
     fn keeps_unsafe_integers_and_decimals_exact() {
-        assert_eq!(json(&Value::Int(MAX_SAFE_INTEGER)), "9007199254740991");
+        assert_eq!(json(&CellValue::Int(MAX_SAFE_INTEGER)), "9007199254740991");
         assert_eq!(
-            json(&Value::Int(MAX_SAFE_INTEGER + 2)),
+            json(&CellValue::Int(MAX_SAFE_INTEGER + 2)),
             "\"9007199254740993\""
         );
-        assert_eq!(json(&Value::Int(i64::MIN)), "\"-9223372036854775808\"");
+        assert_eq!(json(&CellValue::Int(i64::MIN)), "\"-9223372036854775808\"");
         assert_eq!(
-            json(&Value::Decimal("12345678901234567890.0001".into())),
+            json(&CellValue::Decimal("12345678901234567890.0001".into())),
             "\"12345678901234567890.0001\""
         );
     }
 
     #[test]
     fn encodes_scalars() {
-        assert_eq!(json(&Value::Null), "null");
-        assert_eq!(json(&Value::Bool(true)), "true");
-        assert_eq!(json(&Value::Float(2.5)), "2.5");
-        assert_eq!(json(&Value::Float(f64::NAN)), "\"NaN\"");
-        assert_eq!(json(&Value::Float(f64::NEG_INFINITY)), "\"-Infinity\"");
-        assert_eq!(json(&Value::Text("<script>".into())), "\"<script>\"");
+        assert_eq!(json(&CellValue::Null), "null");
+        assert_eq!(json(&CellValue::Bool(true)), "true");
+        assert_eq!(json(&CellValue::Float(2.5)), "2.5");
+        assert_eq!(json(&CellValue::Float(f64::NAN)), "\"NaN\"");
+        assert_eq!(json(&CellValue::Float(f64::NEG_INFINITY)), "\"-Infinity\"");
+        assert_eq!(json(&CellValue::Text("<script>".into())), "\"<script>\"");
         assert_eq!(
-            json(&Value::Uuid(Uuid::nil())),
+            json(&CellValue::Uuid(Uuid::nil())),
             "\"00000000-0000-0000-0000-000000000000\""
         );
     }
 
     #[test]
     fn previews_binary_values() {
-        let cell = Cell::from(&Value::Bytes((0..=255).collect()));
+        let cell = Cell::from(&CellValue::Bytes((0..=255).collect()));
         let Cell::Binary(preview) = cell else {
             panic!("expected binary");
         };
@@ -280,14 +283,19 @@ mod tests {
 
     #[test]
     fn formats_temporal_values_as_iso_8601() {
-        assert_eq!(json(&Value::Date(date!(2026 - 11 - 30))), "\"2026-11-30\"");
-        assert_eq!(json(&Value::Time(time!(07:08:09.5))), "\"07:08:09.5\"");
         assert_eq!(
-            json(&Value::Timestamp(datetime!(2026-01-02 03:04:05))),
+            json(&CellValue::Date(date!(2026 - 11 - 30))),
+            "\"2026-11-30\""
+        );
+        assert_eq!(json(&CellValue::Time(time!(07:08:09.5))), "\"07:08:09.5\"");
+        assert_eq!(
+            json(&CellValue::Timestamp(datetime!(2026-01-02 03:04:05))),
             "\"2026-01-02T03:04:05.0\""
         );
         assert_eq!(
-            json(&Value::TimestampTz(datetime!(2026-01-02 03:04:05 +07:00))),
+            json(&CellValue::TimestampTz(
+                datetime!(2026-01-02 03:04:05 +07:00)
+            )),
             "\"2026-01-02T03:04:05.0+07:00\""
         );
     }
@@ -295,11 +303,11 @@ mod tests {
     #[test]
     fn renders_arrays_and_unknown_types_as_text() {
         assert_eq!(
-            json(&Value::Array(vec![Value::Int(1), Value::Null])),
+            json(&CellValue::Array(vec![CellValue::Int(1), CellValue::Null])),
             "\"[1,null]\""
         );
         assert_eq!(
-            json(&Value::Other {
+            json(&CellValue::Other {
                 type_name: "geometry".into(),
                 text: "POINT(1 2)".into()
             }),
@@ -310,11 +318,14 @@ mod tests {
     #[test]
     fn cuts_long_text_at_a_character_boundary() {
         let short = "é".repeat(MAX_CELL_BYTES / 2);
-        assert_eq!(Cell::from(&Value::Text(short.clone())), Cell::Text(short));
+        assert_eq!(
+            Cell::from(&CellValue::Text(short.clone())),
+            Cell::Text(short)
+        );
 
         // One byte over the limit, with a two-byte character straddling it.
         let long = format!("a{}", "é".repeat(MAX_CELL_BYTES / 2));
-        let Cell::Truncated(cut) = Cell::from(&Value::Json(long.clone())) else {
+        let Cell::Truncated(cut) = Cell::from(&CellValue::Json(long.clone())) else {
             panic!("expected a truncated cell");
         };
         assert_eq!(cut.len, long.len() as u64);
@@ -329,24 +340,24 @@ mod tests {
     #[test]
     fn full_cells_carry_whole_values_within_limits() {
         let big = "x".repeat(MAX_CELL_BYTES * 3);
-        let full = FullCell::from(&Value::Text(big.clone()));
+        let full = FullCell::from(&CellValue::Text(big.clone()));
         assert_eq!(full.text.as_deref(), Some(big.as_str()));
         assert!(!full.truncated && !full.binary);
 
-        let blob = FullCell::from(&Value::Bytes(vec![0xab; MAX_INSPECT_BINARY_BYTES + 1]));
+        let blob = FullCell::from(&CellValue::Bytes(vec![0xab; MAX_INSPECT_BINARY_BYTES + 1]));
         assert!(blob.binary && blob.truncated);
         assert_eq!(blob.len, MAX_INSPECT_BINARY_BYTES as u64 + 1);
         assert_eq!(blob.text.unwrap().len(), MAX_INSPECT_BINARY_BYTES * 2);
 
-        assert_eq!(FullCell::from(&Value::Null).text, None);
+        assert_eq!(FullCell::from(&CellValue::Null).text, None);
         assert_eq!(
-            FullCell::from(&Value::Int(MAX_SAFE_INTEGER + 2))
+            FullCell::from(&CellValue::Int(MAX_SAFE_INTEGER + 2))
                 .text
                 .as_deref(),
             Some("9007199254740993")
         );
         assert_eq!(
-            FullCell::from(&Value::Bool(true)).text.as_deref(),
+            FullCell::from(&CellValue::Bool(true)).text.as_deref(),
             Some("true")
         );
     }

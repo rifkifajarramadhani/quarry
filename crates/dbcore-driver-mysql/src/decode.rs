@@ -1,4 +1,4 @@
-use dbcore_domain::Value;
+use dbcore_domain::CellValue;
 use mysql_async::{Column, Value as MysqlValue, consts::ColumnType};
 use time::{Date, Month, Time};
 
@@ -8,26 +8,25 @@ pub(super) fn type_name(column: &Column) -> String {
         .to_owned()
 }
 
-pub(super) fn decode(value: MysqlValue, column: &Column) -> Value {
+pub(super) fn decode(value: MysqlValue, column: &Column) -> CellValue {
     use ColumnType::*;
     match value {
-        MysqlValue::NULL => Value::Null,
-        MysqlValue::Int(value) => Value::Int(value),
-        MysqlValue::UInt(value) => {
-            i64::try_from(value).map_or_else(|_| Value::Decimal(value.to_string()), Value::Int)
-        }
-        MysqlValue::Float(value) => Value::Float(f64::from(value)),
-        MysqlValue::Double(value) => Value::Float(value),
+        MysqlValue::NULL => CellValue::Null,
+        MysqlValue::Int(value) => CellValue::Int(value),
+        MysqlValue::UInt(value) => i64::try_from(value)
+            .map_or_else(|_| CellValue::Decimal(value.to_string()), CellValue::Int),
+        MysqlValue::Float(value) => CellValue::Float(f64::from(value)),
+        MysqlValue::Double(value) => CellValue::Float(value),
         MysqlValue::Bytes(bytes) => match column.column_type() {
             MYSQL_TYPE_DECIMAL | MYSQL_TYPE_NEWDECIMAL => {
-                Value::Decimal(String::from_utf8_lossy(&bytes).into_owned())
+                CellValue::Decimal(String::from_utf8_lossy(&bytes).into_owned())
             }
-            MYSQL_TYPE_JSON => Value::Json(String::from_utf8_lossy(&bytes).into_owned()),
-            MYSQL_TYPE_BIT | MYSQL_TYPE_GEOMETRY => Value::Bytes(bytes),
-            _ if column.character_set() == 63 => Value::Bytes(bytes),
+            MYSQL_TYPE_JSON => CellValue::Json(String::from_utf8_lossy(&bytes).into_owned()),
+            MYSQL_TYPE_BIT | MYSQL_TYPE_GEOMETRY => CellValue::Bytes(bytes),
+            _ if column.character_set() == 63 => CellValue::Bytes(bytes),
             _ => match String::from_utf8(bytes) {
-                Ok(text) => Value::Text(text),
-                Err(error) => Value::Bytes(error.into_bytes()),
+                Ok(text) => CellValue::Text(text),
+                Err(error) => CellValue::Bytes(error.into_bytes()),
             },
         },
         MysqlValue::Date(y, m, d, h, min, s, micros) => {
@@ -37,17 +36,17 @@ pub(super) fn decode(value: MysqlValue, column: &Column) -> Value {
             let date_only = matches!(column.column_type(), MYSQL_TYPE_DATE | MYSQL_TYPE_NEWDATE);
             if let Some(date) = date {
                 if date_only {
-                    return Value::Date(date);
+                    return CellValue::Date(date);
                 }
                 if let Ok(time) = Time::from_hms_micro(h, min, s, micros) {
-                    return Value::Timestamp(date.with_time(time));
+                    return CellValue::Timestamp(date.with_time(time));
                 }
             }
             let mut text = format!("{y:04}-{m:02}-{d:02}");
             if !date_only {
                 text.push_str(&format!(" {h:02}:{min:02}:{s:02}.{micros:06}"));
             }
-            Value::Other {
+            CellValue::Other {
                 type_name: type_name(column),
                 text,
             }
@@ -57,11 +56,11 @@ pub(super) fn decode(value: MysqlValue, column: &Column) -> Value {
                 && days == 0
                 && let Ok(time) = Time::from_hms_micro(h, m, s, micros)
             {
-                return Value::Time(time);
+                return CellValue::Time(time);
             }
             let sign = if negative { "-" } else { "" };
             let hours = u64::from(days) * 24 + u64::from(h);
-            Value::Other {
+            CellValue::Other {
                 type_name: type_name(column),
                 text: format!("{sign}{hours:02}:{m:02}:{s:02}.{micros:06}"),
             }

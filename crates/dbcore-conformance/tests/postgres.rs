@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use dbcore_conformance::*;
 use dbcore_domain::uuid::Uuid;
-use dbcore_domain::{ConnectConfig, NoticeSeverity, SchemaNodeKind, Value};
+use dbcore_domain::{CellValue, ConnectConfig, NoticeSeverity, SchemaNodeKind};
 use dbcore_driver_postgres::PostgresDriver;
 use time::macros::{date, datetime, time};
 
@@ -39,7 +39,7 @@ pg_test!(timestamp_offsets_follow_the_session_zone, |t| async move {
     let [winter, summer] = result.rows[0].as_slice() else {
         panic!("expected two timestamps")
     };
-    let (Value::TimestampTz(winter), Value::TimestampTz(summer)) = (winter, summer) else {
+    let (CellValue::TimestampTz(winter), CellValue::TimestampTz(summer)) = (winter, summer) else {
         panic!("expected timezone-aware timestamps");
     };
     assert_eq!(*winter, datetime!(2024-01-01 07:00 -5));
@@ -80,32 +80,32 @@ pg_test!(binary_types_keep_full_fidelity, |t| async move {
          '1 day 02:00:00'::interval, '192.168.0.1/24'::inet, NULL::text, \
          'happy'::pg_temp.mood, 'NaN'::numeric, 'infinity'::timestamp",
         &[
-            Value::Decimal("12345678901234567890.0001".into()),
-            Value::Int(9_007_199_254_740_993),
-            Value::Bool(true),
-            Value::Float(2.5),
-            Value::Text("é".into()),
-            Value::TimestampTz(datetime!(2026-01-01 20:04:05.123456 UTC)),
-            Value::Date(date!(2026 - 01 - 02)),
-            Value::Time(time!(03:04:05.5)),
-            Value::Timestamp(datetime!(2026-01-02 03:04:05)),
-            Value::Uuid(Uuid::parse_str("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11").unwrap()),
-            Value::Json("{\"a\":1}".into()),
-            Value::Json("{\"b\": 2}".into()),
-            Value::Bytes(vec![0x00, 0xff]),
-            Value::Array(vec![Value::Int(1), Value::Int(2), Value::Null]),
-            Value::Other {
+            CellValue::Decimal("12345678901234567890.0001".into()),
+            CellValue::Int(9_007_199_254_740_993),
+            CellValue::Bool(true),
+            CellValue::Float(2.5),
+            CellValue::Text("é".into()),
+            CellValue::TimestampTz(datetime!(2026-01-01 20:04:05.123456 UTC)),
+            CellValue::Date(date!(2026 - 01 - 02)),
+            CellValue::Time(time!(03:04:05.5)),
+            CellValue::Timestamp(datetime!(2026-01-02 03:04:05)),
+            CellValue::Uuid(Uuid::parse_str("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11").unwrap()),
+            CellValue::Json("{\"a\":1}".into()),
+            CellValue::Json("{\"b\": 2}".into()),
+            CellValue::Bytes(vec![0x00, 0xff]),
+            CellValue::Array(vec![CellValue::Int(1), CellValue::Int(2), CellValue::Null]),
+            CellValue::Other {
                 type_name: "interval".into(),
                 text: "1 day 02:00:00".into(),
             },
-            Value::Other {
+            CellValue::Other {
                 type_name: "inet".into(),
                 text: "192.168.0.1/24".into(),
             },
-            Value::Null,
-            Value::Text("happy".into()),
-            Value::Decimal("NaN".into()),
-            Value::Other {
+            CellValue::Null,
+            CellValue::Text("happy".into()),
+            CellValue::Decimal("NaN".into()),
+            CellValue::Other {
                 type_name: "timestamp".into(),
                 text: "infinity".into(),
             },
@@ -122,17 +122,17 @@ pg_test!(unknown_types_fall_back_to_server_text, |t| async move {
         conn.as_mut(),
         "SELECT '(1,2)'::point, 12.50::numeric, 42::int4, int4range(1, 5), NULL::point",
         &[
-            Value::Other {
+            CellValue::Other {
                 type_name: "point".into(),
                 text: "(1,2)".into(),
             },
-            Value::Decimal("12.50".into()),
-            Value::Int(42),
-            Value::Other {
+            CellValue::Decimal("12.50".into()),
+            CellValue::Int(42),
+            CellValue::Other {
                 type_name: "int4range".into(),
                 text: "[1,5)".into(),
             },
-            Value::Null,
+            CellValue::Null,
         ],
     )
     .await;
@@ -145,7 +145,7 @@ pg_test!(
         // Two statements in one text cannot be prepared; the simple protocol
         // runs them and keeps the first result.
         let out = run_ok(conn.as_mut(), "SELECT 1; SELECT 2").await;
-        assert_eq!(out.rows, [vec![Value::Text("1".into())]]);
+        assert_eq!(out.rows, [vec![CellValue::Text("1".into())]]);
         assert_eq!(out.notices.len(), 1);
     }
 );
@@ -206,7 +206,7 @@ pg_test!(cancel_stops_the_query_on_the_server, |t| async move {
             ),
         )
         .await;
-        if out.rows == [vec![Value::Int(0)]] {
+        if out.rows == [vec![CellValue::Int(0)]] {
             break;
         }
         assert!(Instant::now() < deadline, "the query is still active");

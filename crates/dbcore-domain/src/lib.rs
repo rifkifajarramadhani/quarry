@@ -19,7 +19,7 @@ pub use model::{
 };
 pub use ports::{CancelHandle, DbConnection, Driver, RowSink};
 pub use secrecy::SecretString;
-pub use value::{Row, Value};
+pub use value::{CellValue, ResultRow};
 
 /// Re-exported so drivers and the protocol map temporal and UUID values with
 /// the same versions as the domain.

@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use dbcore_domain::{
-    ColumnMeta, ConnectConfig, Credentials, DbConnection, Driver, ErrorCode, IntrospectQuery, Row,
-    RowSink, SchemaNodeKind, SinkError, SqliteConfig, Statement, Value,
+    CellValue, ColumnMeta, ConnectConfig, Credentials, DbConnection, Driver, ErrorCode,
+    IntrospectQuery, ResultRow, RowSink, SchemaNodeKind, SinkError, SqliteConfig, Statement,
 };
 use dbcore_driver_sqlite::SqliteDriver;
 
@@ -14,7 +14,7 @@ use dbcore_driver_sqlite::SqliteDriver;
 #[derive(Default)]
 struct VecSink {
     columns: Vec<ColumnMeta>,
-    rows: Vec<Row>,
+    rows: Vec<ResultRow>,
     limit: Option<usize>,
 }
 
@@ -25,7 +25,7 @@ impl RowSink for VecSink {
         Ok(())
     }
 
-    async fn row(&mut self, row: Row) -> Result<(), SinkError> {
+    async fn row(&mut self, row: ResultRow) -> Result<(), SinkError> {
         if self.limit.is_some_and(|limit| self.rows.len() >= limit) {
             return Err(SinkError::CapReached);
         }
@@ -82,12 +82,12 @@ async fn maps_every_storage_class() {
     assert_eq!(
         sink.rows,
         vec![vec![
-            Value::Int(42),
-            Value::Float(2.5),
-            Value::Text("héllo <b>".into()),
-            Value::Bytes(vec![0x00, 0xff]),
-            Value::Null,
-            Value::Int(i64::MAX),
+            CellValue::Int(42),
+            CellValue::Float(2.5),
+            CellValue::Text("héllo <b>".into()),
+            CellValue::Bytes(vec![0x00, 0xff]),
+            CellValue::Null,
+            CellValue::Int(i64::MAX),
         ]]
     );
 }
@@ -151,7 +151,7 @@ async fn maps_errors_to_stable_codes() {
     // The connection survives statement errors.
     assert_eq!(
         run(&mut conn, "SELECT 7").await.rows,
-        vec![vec![Value::Int(7)]]
+        vec![vec![CellValue::Int(7)]]
     );
 }
 
@@ -228,7 +228,7 @@ async fn cancel_interrupts_a_long_running_query() {
     cancel.cancel().await.unwrap();
     assert_eq!(
         run(&mut conn, "SELECT 1").await.rows,
-        vec![vec![Value::Int(1)]]
+        vec![vec![CellValue::Int(1)]]
     );
 }
 
@@ -271,7 +271,7 @@ async fn stops_reading_when_the_sink_refuses_rows() {
     assert_eq!(sink.rows.len(), 10);
     assert_eq!(
         run(&mut conn, "SELECT 2").await.rows,
-        vec![vec![Value::Int(2)]]
+        vec![vec![CellValue::Int(2)]]
     );
 }
 

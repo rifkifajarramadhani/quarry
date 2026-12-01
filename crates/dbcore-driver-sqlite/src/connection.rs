@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use dbcore_domain::{
-    CancelHandle, ColumnMeta, DbConnection, DbError, ExecSummary, IntrospectQuery, Row, RowSink,
-    SchemaNode, SchemaNodeKind, SinkError, Statement, Value,
+    CancelHandle, CellValue, ColumnMeta, DbConnection, DbError, ExecSummary, IntrospectQuery,
+    ResultRow, RowSink, SchemaNode, SchemaNodeKind, SinkError, Statement,
 };
 use rusqlite::Connection;
 use rusqlite::types::ValueRef;
@@ -27,7 +27,7 @@ const CANCEL_CHECK_OPS: i32 = 1_000;
 
 enum Chunk {
     Columns(Vec<ColumnMeta>),
-    Rows(Vec<Row>),
+    Rows(Vec<ResultRow>),
 }
 
 pub(crate) struct SqliteConnection {
@@ -219,7 +219,7 @@ fn run_statement(
     while let Some(row) = rows.next().map_err(map_error)? {
         let values = (0..column_count)
             .map(|i| row.get_ref(i).map(map_value).map_err(map_error))
-            .collect::<Result<Row, DbError>>()?;
+            .collect::<Result<ResultRow, DbError>>()?;
         batch.push(values);
         returned += 1;
         if returned == 1 || batch.len() >= BATCH_ROWS || batch_started.elapsed() >= BATCH_MAX_AGE {
@@ -248,13 +248,13 @@ fn send(tx: &mpsc::Sender<Chunk>, chunk: Chunk) -> Result<(), DbError> {
 /// SQLite has five storage classes; declared types such as `DECIMAL` or
 /// `DATETIME` are stored as one of them, so the mapping follows the storage
 /// class. Invalid UTF-8 in `TEXT` is shown with replacement characters.
-fn map_value(value: ValueRef<'_>) -> Value {
+fn map_value(value: ValueRef<'_>) -> CellValue {
     match value {
-        ValueRef::Null => Value::Null,
-        ValueRef::Integer(i) => Value::Int(i),
-        ValueRef::Real(f) => Value::Float(f),
-        ValueRef::Text(t) => Value::Text(String::from_utf8_lossy(t).into_owned()),
-        ValueRef::Blob(b) => Value::Bytes(b.to_vec()),
+        ValueRef::Null => CellValue::Null,
+        ValueRef::Integer(i) => CellValue::Int(i),
+        ValueRef::Real(f) => CellValue::Float(f),
+        ValueRef::Text(t) => CellValue::Text(String::from_utf8_lossy(t).into_owned()),
+        ValueRef::Blob(b) => CellValue::Bytes(b.to_vec()),
     }
 }
 

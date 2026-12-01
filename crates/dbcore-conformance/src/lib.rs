@@ -19,9 +19,9 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use dbcore_domain::{
-    ColumnMeta, ConnectConfig, Credentials, DbConnection, DbError, Driver, ErrorCode,
-    IntrospectQuery, NetworkConfig, Notice, Row, RowSink, SchemaNode, SchemaNodeKind, SecretString,
-    SinkError, Statement, TlsConfig, TlsMode, Value,
+    CellValue, ColumnMeta, ConnectConfig, Credentials, DbConnection, DbError, Driver, ErrorCode,
+    IntrospectQuery, NetworkConfig, Notice, ResultRow, RowSink, SchemaNode, SchemaNodeKind,
+    SecretString, SinkError, Statement, TlsConfig, TlsMode,
 };
 
 /// A database the suite runs against.
@@ -117,7 +117,7 @@ pub fn network_target(
 #[derive(Debug, Default)]
 pub struct Collected {
     pub columns: Vec<ColumnMeta>,
-    pub rows: Vec<Row>,
+    pub rows: Vec<ResultRow>,
     pub notices: Vec<Notice>,
 }
 
@@ -136,7 +136,7 @@ impl RowSink for CollectSink {
         Ok(())
     }
 
-    async fn row(&mut self, row: Row) -> Result<(), SinkError> {
+    async fn row(&mut self, row: ResultRow) -> Result<(), SinkError> {
         if let Some((limit, reason)) = self.stop_after
             && self.out.rows.len() >= limit
         {
@@ -164,7 +164,7 @@ pub async fn run_ok(conn: &mut dyn DbConnection, sql: &str) -> Collected {
 }
 
 /// Runs `sql` and checks each value of its single row.
-pub async fn check_types(conn: &mut dyn DbConnection, sql: &str, expected: &[Value]) {
+pub async fn check_types(conn: &mut dyn DbConnection, sql: &str, expected: &[CellValue]) {
     let out = run_ok(conn, sql).await;
     assert_eq!(out.rows.len(), 1, "{sql}");
     let row = &out.rows[0];
@@ -182,7 +182,10 @@ pub async fn check_basics(target: &Target) {
     let out = run_ok(conn.as_mut(), "SELECT 1 AS one, 'two' AS two").await;
     let names: Vec<_> = out.columns.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, ["one", "two"]);
-    assert_eq!(out.rows, [vec![Value::Int(1), Value::Text("two".into())]]);
+    assert_eq!(
+        out.rows,
+        [vec![CellValue::Int(1), CellValue::Text("two".into())]]
+    );
 }
 
 /// A syntax error maps to `SQL_ERROR` with a position (and the SQLSTATE
@@ -290,7 +293,7 @@ pub async fn check_early_stop(conn: &mut dyn DbConnection, many_rows_sql: &str) 
     // A stale cancel must not hit the next statement.
     tokio::time::sleep(Duration::from_millis(200)).await;
     let out = run_ok(conn, "SELECT 42").await;
-    assert_eq!(out.rows, [vec![Value::Int(42)]]);
+    assert_eq!(out.rows, [vec![CellValue::Int(42)]]);
 }
 
 /// Cancelling from another task stops a long statement; the connection

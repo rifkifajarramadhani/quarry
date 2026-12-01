@@ -4,14 +4,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use dbcore_domain::{
-    ColumnMeta, ConnectConfig, Credentials, Driver, ErrorCode, IntrospectQuery, NetworkConfig, Row,
-    RowSink, SinkError, Statement, TlsConfig, TlsMode, Value,
+    CellValue, ColumnMeta, ConnectConfig, Credentials, Driver, ErrorCode, IntrospectQuery,
+    NetworkConfig, ResultRow, RowSink, SinkError, Statement, TlsConfig, TlsMode,
 };
 use dbcore_driver_mysql::MysqlDriver;
 use mysql_async::{Conn, OptsBuilder, prelude::Queryable};
 
 #[derive(Default)]
-struct Rows(Vec<Row>);
+struct Rows(Vec<ResultRow>);
 
 #[async_trait]
 impl RowSink for Rows {
@@ -19,7 +19,7 @@ impl RowSink for Rows {
         Ok(())
     }
 
-    async fn row(&mut self, row: Row) -> Result<(), SinkError> {
+    async fn row(&mut self, row: ResultRow) -> Result<(), SinkError> {
         self.0.push(row);
         Ok(())
     }
@@ -54,9 +54,9 @@ async fn streams_exact_values_and_cancels_without_losing_session() {
     assert_eq!(
         sink.0,
         vec![vec![
-            Value::Decimal("18446744073709551615".into()),
-            Value::Decimal("1.2300".into()),
-            Value::Bytes(vec![0, 255]),
+            CellValue::Decimal("18446744073709551615".into()),
+            CellValue::Decimal("1.2300".into()),
+            CellValue::Bytes(vec![0, 255]),
         ]]
     );
     let databases = conn.introspect(IntrospectQuery::default()).await.unwrap();
@@ -66,7 +66,7 @@ async fn streams_exact_values_and_cancels_without_losing_session() {
     conn.execute(&Statement::new("SELECT CONNECTION_ID()"), &mut sink)
         .await
         .unwrap();
-    let Value::Int(connection_id) = sink.0[0][0] else {
+    let CellValue::Int(connection_id) = sink.0[0][0] else {
         panic!("expected a numeric connection ID");
     };
     let ConnectConfig::Mysql(network) = &config else {
@@ -116,7 +116,7 @@ async fn streams_exact_values_and_cancels_without_losing_session() {
     .unwrap();
     // Both servers may return 1 from SLEEP instead of an interruption error.
     match result {
-        Ok(_) => assert_eq!(sink.0.last(), Some(&vec![Value::Int(1)])),
+        Ok(_) => assert_eq!(sink.0.last(), Some(&vec![CellValue::Int(1)])),
         Err(error) => assert_eq!(error.code, ErrorCode::Cancelled),
     }
     cancel.cancel().await.unwrap();

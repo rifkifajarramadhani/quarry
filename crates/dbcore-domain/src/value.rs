@@ -6,10 +6,10 @@ use uuid::Uuid;
 /// One cell of a result row.
 ///
 /// Drivers map engine types onto these variants. Exact numerics never pass
-/// through `f64`, and unknown or extension types fall back to [`Value::Other`]
-/// so the client can still display them.
+/// through `f64`, and unknown or extension types fall back to
+/// [`CellValue::Other`] so the client can still display them.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Value {
+pub enum CellValue {
     Null,
     Bool(bool),
     Int(i64),
@@ -24,7 +24,7 @@ pub enum Value {
     Time(Time),
     Timestamp(PrimitiveDateTime),
     TimestampTz(OffsetDateTime),
-    Array(Vec<Value>),
+    Array(Vec<CellValue>),
     /// Unknown or extension type rendered as the server's text form.
     Other {
         type_name: String,
@@ -33,9 +33,9 @@ pub enum Value {
 }
 
 /// One result row, positionally aligned with the result's columns.
-pub type Row = Vec<Value>;
+pub type ResultRow = Vec<CellValue>;
 
-impl Value {
+impl CellValue {
     /// Rough in-memory footprint in bytes, used for memory budgeting.
     #[must_use]
     pub fn approx_size(&self) -> usize {
@@ -56,11 +56,11 @@ mod tests {
 
     #[test]
     fn approx_size_counts_heap_payload() {
-        let base = size_of::<Value>();
-        assert_eq!(Value::Null.approx_size(), base);
-        assert_eq!(Value::Text("abcd".into()).approx_size(), base + 4);
+        let base = size_of::<CellValue>();
+        assert_eq!(CellValue::Null.approx_size(), base);
+        assert_eq!(CellValue::Text("abcd".into()).approx_size(), base + 4);
         assert_eq!(
-            Value::Array(vec![Value::Bytes(vec![0; 3]), Value::Int(1)]).approx_size(),
+            CellValue::Array(vec![CellValue::Bytes(vec![0; 3]), CellValue::Int(1)]).approx_size(),
             base + (base + 3) + base
         );
     }

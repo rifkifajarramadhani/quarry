@@ -3,7 +3,7 @@
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
-use dbcore_domain::{Value, time::format_description::well_known::Rfc3339};
+use dbcore_domain::{CellValue, time::format_description::well_known::Rfc3339};
 use dbcore_engine::{EngineError, ResultId, ResultStore};
 use dbcore_protocol::{ExportFormat, MAX_SAFE_INTEGER};
 use serde_json::{Value as Json, json};
@@ -95,50 +95,58 @@ fn csv_row(out: &mut impl Write, values: impl Iterator<Item = String>) -> io::Re
     out.write_all(b"\r\n")
 }
 
-fn sql_row(out: &mut impl Write, row: &[Value]) -> io::Result<()> {
+fn sql_row(out: &mut impl Write, row: &[CellValue]) -> io::Result<()> {
     out.write_all(b"INSERT INTO \"result\" VALUES (")?;
     for (index, value) in row.iter().enumerate() {
         if index > 0 {
             out.write_all(b", ")?;
         }
         match value {
-            Value::Null => out.write_all(b"NULL")?,
-            Value::Bool(value) => write!(out, "{}", u8::from(*value))?,
-            Value::Int(value) => write!(out, "{value}")?,
-            Value::Float(value) if value.is_finite() => write!(out, "{value}")?,
-            Value::Bytes(bytes) => write!(out, "X'{}'", hex(bytes))?,
+            CellValue::Null => out.write_all(b"NULL")?,
+            CellValue::Bool(value) => write!(out, "{}", u8::from(*value))?,
+            CellValue::Int(value) => write!(out, "{value}")?,
+            CellValue::Float(value) if value.is_finite() => write!(out, "{value}")?,
+            CellValue::Bytes(bytes) => write!(out, "X'{}'", hex(bytes))?,
             _ => write!(out, "CAST(X'{}' AS TEXT)", hex(text(value).as_bytes()))?,
         }
     }
     out.write_all(b");\n")
 }
 
-fn json_value(value: &Value) -> Json {
+fn json_value(value: &CellValue) -> Json {
     match value {
-        Value::Null => Json::Null,
-        Value::Bool(value) => json!(value),
-        Value::Int(value) if (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(value) => json!(value),
-        Value::Float(value) if value.is_finite() => json!(value),
-        Value::Array(values) => Json::Array(values.iter().map(json_value).collect()),
+        CellValue::Null => Json::Null,
+        CellValue::Bool(value) => json!(value),
+        CellValue::Int(value) if (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(value) => {
+            json!(value)
+        }
+        CellValue::Float(value) if value.is_finite() => json!(value),
+        CellValue::Array(values) => Json::Array(values.iter().map(json_value).collect()),
         _ => json!(text(value)),
     }
 }
 
-fn text(value: &Value) -> String {
+fn text(value: &CellValue) -> String {
     match value {
-        Value::Null => String::new(),
-        Value::Bool(value) => value.to_string(),
-        Value::Int(value) => value.to_string(),
-        Value::Float(value) => value.to_string(),
-        Value::Decimal(value) | Value::Text(value) | Value::Json(value) => value.clone(),
-        Value::Bytes(value) => hex(value),
-        Value::Uuid(value) => value.to_string(),
-        Value::Date(value) => value.to_string(),
-        Value::Time(value) => value.to_string(),
-        Value::Timestamp(value) => value.to_string().replace(' ', "T"),
-        Value::TimestampTz(value) => value.format(&Rfc3339).unwrap_or_else(|_| value.to_string()),
-        Value::Array(values) => Json::Array(values.iter().map(json_value).collect()).to_string(),
-        Value::Other { text, .. } => text.clone(),
+        CellValue::Null => String::new(),
+        CellValue::Bool(value) => value.to_string(),
+        CellValue::Int(value) => value.to_string(),
+        CellValue::Float(value) => value.to_string(),
+        CellValue::Decimal(value) | CellValue::Text(value) | CellValue::Json(value) => {
+            value.clone()
+        }
+        CellValue::Bytes(value) => hex(value),
+        CellValue::Uuid(value) => value.to_string(),
+        CellValue::Date(value) => value.to_string(),
+        CellValue::Time(value) => value.to_string(),
+        CellValue::Timestamp(value) => value.to_string().replace(' ', "T"),
+        CellValue::TimestampTz(value) => {
+            value.format(&Rfc3339).unwrap_or_else(|_| value.to_string())
+        }
+        CellValue::Array(values) => {
+            Json::Array(values.iter().map(json_value).collect()).to_string()
+        }
+        CellValue::Other { text, .. } => text.clone(),
     }
 }
 

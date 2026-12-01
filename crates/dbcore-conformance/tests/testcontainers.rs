@@ -84,7 +84,7 @@ async fn verify(
 
 async fn mysql_tls_modes(target: &Target, ca: &std::path::Path) {
     use dbcore_conformance::run_ok;
-    use dbcore_domain::{ErrorCode, Value};
+    use dbcore_domain::{CellValue, ErrorCode};
 
     for mode in [
         TlsMode::Disable,
@@ -104,7 +104,7 @@ async fn mysql_tls_modes(target: &Target, ca: &std::path::Path) {
             .await
             .unwrap_or_else(|error| panic!("{mode:?} connection: {error}"));
         let status = run_ok(conn.as_mut(), "SHOW SESSION STATUS LIKE 'Ssl_cipher'").await;
-        let [_, Value::Text(cipher)] = status.rows[0].as_slice() else {
+        let [_, CellValue::Text(cipher)] = status.rows[0].as_slice() else {
             panic!("expected the connection cipher status");
         };
         assert_eq!(cipher.is_empty(), mode == TlsMode::Disable);
@@ -195,7 +195,7 @@ async fn mariadb() {
 #[ignore = "starts a disposable Docker container and generates fixture certificates with OpenSSL"]
 async fn postgres_tls_modes_and_mutual_tls() {
     use dbcore_conformance::run_ok;
-    use dbcore_domain::{ErrorCode, Value};
+    use dbcore_domain::{CellValue, ErrorCode};
 
     let certs = tempfile::tempdir().expect("certificate directory");
     make_certificates(certs.path());
@@ -283,7 +283,10 @@ mv "$PGDATA/quarry-pg_hba.conf" "$PGDATA/pg_hba.conf"
             "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()",
         )
         .await;
-        assert_eq!(status.rows, [vec![Value::Bool(mode != TlsMode::Disable)]]);
+        assert_eq!(
+            status.rows,
+            [vec![CellValue::Bool(mode != TlsMode::Disable)]]
+        );
     }
 
     let bad_name = target.with_network(|config| {
@@ -320,7 +323,7 @@ mv "$PGDATA/quarry-pg_hba.conf" "$PGDATA/pg_hba.conf"
         .await
         .expect("mutual TLS");
     let identity = run_ok(conn.as_mut(), "SELECT current_user::text").await;
-    assert_eq!(identity.rows, [vec![Value::Text("quarry_tls".into())]]);
+    assert_eq!(identity.rows, [vec![CellValue::Text("quarry_tls".into())]]);
 }
 
 fn make_certificates(directory: &std::path::Path) {

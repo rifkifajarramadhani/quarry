@@ -5,8 +5,9 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use async_trait::async_trait;
 use dbcore_domain::{
-    CancelHandle, ColumnMeta, Credentials, DbConnection, DbError, ExecSummary, IntrospectQuery,
-    Notice, NoticeSeverity, Row, RowSink, SchemaNode, SchemaNodeKind, SinkError, Statement,
+    CancelHandle, CellValue, ColumnMeta, Credentials, DbConnection, DbError, ExecSummary,
+    IntrospectQuery, Notice, NoticeSeverity, ResultRow, RowSink, SchemaNode, SchemaNodeKind,
+    SinkError, Statement,
 };
 use futures::{StreamExt as _, pin_mut};
 use jiff::tz::TimeZone;
@@ -225,7 +226,7 @@ impl PgConnection {
             if stopped.is_some() {
                 continue; // Draining until the server ends the statement.
             }
-            let values: Row = {
+            let values: ResultRow = {
                 let zone = self
                     .time_zone
                     .read()
@@ -233,7 +234,7 @@ impl PgConnection {
                 (0..types.len())
                     .map(|i| match row.try_get::<_, Option<Raw<'_>>>(i) {
                         Ok(raw) => with_zone(binary_value(&types[i], raw.map(|r| r.0)), &zone),
-                        Err(_) => dbcore_domain::Value::Null,
+                        Err(_) => CellValue::Null,
                     })
                     .collect()
             };
@@ -306,7 +307,7 @@ impl PgConnection {
                     }
                 }
                 SimpleQueryMessage::Row(row) if !extra_results => {
-                    let values: Row = (0..row.len())
+                    let values: ResultRow = (0..row.len())
                         .map(|i| text_value(types.and_then(|t| t.get(i)), row.get(i)))
                         .collect();
                     if let Err(err) = sink.row(values).await {
@@ -521,23 +522,23 @@ fn parse_zone(name: Option<&str>) -> TimeZone {
         .unwrap_or(TimeZone::UTC)
 }
 
-fn with_zone(value: dbcore_domain::Value, zone: &TimeZone) -> dbcore_domain::Value {
-    use dbcore_domain::{Value, time::UtcOffset};
+fn with_zone(value: CellValue, zone: &TimeZone) -> CellValue {
+    use dbcore_domain::time::UtcOffset;
     match value {
-        Value::TimestampTz(instant) => {
+        CellValue::TimestampTz(instant) => {
             let offset =
                 jiff::Timestamp::new(instant.unix_timestamp(), instant.nanosecond() as i32)
                     .ok()
                     .and_then(|instant| {
                         UtcOffset::from_whole_seconds(zone.to_offset(instant).seconds()).ok()
                     });
-            Value::TimestampTz(
+            CellValue::TimestampTz(
                 offset
                     .and_then(|offset| instant.checked_to_offset(offset))
                     .unwrap_or(instant),
             )
         }
-        Value::Array(values) => Value::Array(
+        CellValue::Array(values) => CellValue::Array(
             values
                 .into_iter()
                 .map(|value| with_zone(value, zone))
