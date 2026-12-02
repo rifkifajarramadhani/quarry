@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import type { CoreClient } from "../core/core-client";
 import { toCoreError } from "../core/core-error";
+import { resolveCoreHostPath } from "../core/host-path";
 import {
   type CancelParams,
   type DisposeResultParams,
@@ -400,10 +401,9 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
     if (!target) {
       return;
     }
-    if (vscode.env.remoteName && target.scheme === "file") {
-      void vscode.window.showErrorMessage(
-        "Choose a path on the remote workspace filesystem: the Quarry core runs remotely and cannot write to a local file path.",
-      );
+    const resolved = resolveCoreHostPath(target, vscode.env.remoteName, "exportResult");
+    if (!resolved.ok) {
+      void vscode.window.showErrorMessage(resolved.message);
       return;
     }
     if (!this.hasResult(resultId)) {
@@ -412,7 +412,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
     }
     const params: ExportParams = {
       resultId,
-      targetPath: target.fsPath,
+      targetPath: resolved.path,
       format: selected.format,
     };
     try {

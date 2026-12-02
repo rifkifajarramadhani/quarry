@@ -7,6 +7,7 @@ import {
 import type { Sessions } from "../connections/sessions";
 import type { CoreClient } from "../core/core-client";
 import { toCoreError } from "../core/core-error";
+import { resolveCoreHostPath } from "../core/host-path";
 import { type ExecuteResult, Methods } from "../protocol/generated";
 import type { ResultsPanel } from "../results/results-panel";
 import { buildExecuteParams, statementPreview } from "./execute-params";
@@ -135,16 +136,15 @@ export class QueryRunner implements vscode.Disposable {
         filters: SQLITE_FILTERS,
       });
       const uri = picked?.[0];
-      if (uri && vscode.env.remoteName && uri.scheme === "file") {
-        void vscode.window.showErrorMessage(
-          "Choose a database path on the remote workspace filesystem: the Quarry core runs remotely.",
-        );
+      if (!uri) {
         return undefined;
       }
-      path = uri?.fsPath;
-    }
-    if (path === undefined) {
-      return undefined;
+      const resolved = resolveCoreHostPath(uri, vscode.env.remoteName, "openSqlite");
+      if (!resolved.ok) {
+        void vscode.window.showErrorMessage(resolved.message);
+        return undefined;
+      }
+      path = resolved.path;
     }
     const existing = this.sessions.profile(`sqlite:${path}`);
     const candidate: SqliteProfile =
