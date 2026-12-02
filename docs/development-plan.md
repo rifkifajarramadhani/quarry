@@ -208,7 +208,10 @@ Scale packaging and CI to every target platform supported in v1.
   - `win32-x64` & `win32-arm64` (Windows runners)
 - [x] Enforce a 20 MiB sidecar size budget and run an `initialize` smoke test on the binary extracted from each VSIX
 - [x] Add service-container CI integration workflow covering Postgres 13–17, MySQL 8, MariaDB, and SQLite
-- [ ] Verify end-to-end behavior in Remote-SSH, WSL, and Dev Containers (confirming `dbcored` runs remotely while `SecretStorage` stays on the UI side)
+- [x] Verify end-to-end behavior in WSL. On 2026-12-02, the packaged `linux-x64` VSIX from `f120308` passed the SQLite smoke suite in VS Code 1.148.0 on Windows 11 (build 26200.8037) with Ubuntu 26.04.1 under WSL 2.
+  - Confirmed that the extension and bundled `dbcored` ran in Ubuntu. Verified editor queries, paging past 200 rows, selection and multi-statement execution, cancellation, history, and crash recovery without SQL replay. The extracted sidecar passed the startup and size budgets.
+  - A disposable password-authenticated PostgreSQL connection worked after reloading the Windows workbench without re-entering the password. Its SecretStorage record was in the Windows profile, and the saved connection profile contained no plaintext password.
+- [ ] Verify end-to-end behavior in Remote-SSH and Dev Containers, including remote `dbcored` placement and UI-side `SecretStorage`.
 
 ### Phase 1 exit gate
 
