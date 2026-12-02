@@ -4,6 +4,7 @@ import { ConnectionStore } from "./connections/connection-store";
 import { ConnectionsView } from "./connections/connections-view";
 import { Sessions } from "./connections/sessions";
 import { CoreClient } from "./core/core-client";
+import { collectDiagnostics } from "./core/diagnostics";
 import { MAX_PAGE_LIMIT } from "./protocol/generated";
 import { queryStatus, statementLenses } from "./query/editor-actions";
 import { HistoryStore } from "./query/history-store";
@@ -108,6 +109,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
     vscode.commands.registerCommand("dbclient.clearHistory", () => runner.clearHistory()),
     vscode.commands.registerCommand("dbclient.exportResult", () => results.exportResult()),
     vscode.commands.registerCommand("dbclient.cancelQuery", () => runner.cancelQuery()),
+    vscode.commands.registerCommand("dbclient.collectDiagnostics", () =>
+      collectDiagnostics(context, core),
+    ),
     vscode.commands.registerCommand("dbclient.restartCore", async () => {
       try {
         await core.restart();

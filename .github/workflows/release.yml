@@ -1,0 +1,125 @@
+name: Quarry release
+
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: quarry-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate-tag:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Match the tag to both package versions
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import tomllib
+          from pathlib import Path
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          if not re.fullmatch(r"v\d+[.]\d+[.]\d+", tag):
+              raise SystemExit("Expected a stable version tag in the form v1.2.3")
+          extension_version = json.loads(Path("extension/package.json").read_text())["version"]
+          core_version = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
+          if core_version != extension_version or tag != f"v{extension_version}":
+              raise SystemExit("The tag and both package versions must match")
+          PY
+
+  build:
+    needs: validate-tag
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      release: true
+    secrets:
+      APPLE_SIGNING_CERTIFICATE: ${{ secrets.APPLE_SIGNING_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: extension/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: extension/pnpm-lock.yaml
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: quarry-*
+          path: incoming
+          merge-multiple: true
+      - run: pnpm --dir extension install --frozen-lockfile
+      - name: Stage the verified packages and their checksums
+        id: stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir staged
+          packages=()
+          for target in alpine-x64 darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64; do
+            packages+=("quarry-$target-$version.vsix")
+          done
+
+          if gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft > release-state; then
+            gh release download "$GITHUB_REF_NAME" --dir staged --pattern '*.vsix' --pattern SHA256SUMS
+            draft="$(cat release-state)"
+          else
+            (
+              cd incoming
+              sha256sum "${packages[@]}" > SHA256SUMS
+            )
+            for package in "${packages[@]}" SHA256SUMS; do
+              cp -- "incoming/$package" "staged/$package"
+            done
+            gh release create "$GITHUB_REF_NAME" staged/* --verify-tag --draft --generate-notes
+            draft=true
+          fi
+          (
+            cd staged
+            sha256sum "${packages[@]}" | cmp SHA256SUMS -
+            test "$(find . -maxdepth 1 -name '*.vsix' | wc -l)" -eq 7
+          )
+          printf 'draft=%s\n' "$draft" >> "$GITHUB_OUTPUT"
+      - name: Publish to VS Code Marketplace
+        if: steps.stage.outputs.draft == 'true'
+        run: pnpm --dir extension exec vsce publish --oidc --skip-duplicate --packagePath "$PWD"/staged/*.vsix
+      - name: Publish to Open VSX
+        if: steps.stage.outputs.draft == 'true'
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_BOOTSTRAP_PAT }}
+        run: |
+          auth=(--trusted-publishing)
+          if [[ -n "$OVSX_PAT" ]]; then auth=(); fi
+          pnpm --dir extension exec ovsx publish "${auth[@]}" --skip-duplicate --packagePath "$PWD"/staged/*.vsix
+      - name: Publish the GitHub Release
+        if: steps.stage.outputs.draft == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false

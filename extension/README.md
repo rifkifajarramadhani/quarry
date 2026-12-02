@@ -151,3 +151,9 @@ it cannot parse. The database remains authoritative for dialect-specific syntax.
 Catalog reads use the connection reserved for explorer metadata. The core
 caches entries for 60 seconds per live profile. Run **DB Client: Refresh SQL
 Completion Schema** after changing the schema to clear the cache immediately.
+
+### Diagnostics
+
+Run **DB Client: Collect Diagnostics** to save a JSON file containing versions,
+platform, selected settings, and up to 1,000 redacted core log lines. The file
+excludes SQL, connection profiles, credentials, database values, and local paths.

@@ -619,7 +619,7 @@ impl Server {
                 }
             });
         }
-        tracing::info!(profile_id = %p.profile_id, session_id = %info.session_id, "connected");
+        tracing::info!(session_id = %info.session_id, "connected");
         to_value(&wire::ConnectResult {
             session_id: info.session_id.to_string(),
             server_version: info.server_version,

@@ -16,6 +16,7 @@ import {
 } from "../protocol/generated";
 import { resolveCoreBinary } from "./core-binary";
 import { CoreError, toCoreError } from "./core-error";
+import { DiagnosticsLog } from "./diagnostics-log";
 
 const HEALTH_INTERVAL_MS = 30_000;
 const HEALTH_TIMEOUT_MS = 5_000;
@@ -75,6 +76,8 @@ export class CoreClient implements vscode.Disposable {
   private instance: CoreProcess | undefined;
   private lifecycle: Promise<void> = Promise.resolve();
   private disposed = false;
+  private readonly logs = new DiagnosticsLog();
+  private coreVersion: string | undefined;
   private crashes: number[] = [];
   private healthTimer: NodeJS.Timeout | undefined;
 
@@ -105,6 +108,17 @@ export class CoreClient implements vscode.Disposable {
   /** Whether a ready sidecar is currently running without spawning one. */
   get isRunning(): boolean {
     return Boolean(this.instance?.ready && this.instance.client.isRunning());
+  }
+
+  diagnostics() {
+    const { path, logLevel, maxRows, maxMemoryMb } = this.settings();
+    return {
+      coreVersion: this.coreVersion ?? null,
+      protocolVersion: PROTOCOL_VERSION,
+      coreRunning: this.isRunning,
+      coreSettings: { binary: path ? "custom" : "bundled", logLevel, maxRows, maxMemoryMb },
+      stderr: this.logs.recent(),
+    };
   }
 
   async requireFeature(feature: "querySafety" | "sshTunnels"): Promise<void> {
@@ -232,6 +246,15 @@ export class CoreClient implements vscode.Disposable {
       documentSelector: [{ language: "sql" }],
       outputChannel: this.output,
       traceOutputChannel: protocolTrace,
+      stdioOptions: {
+        stdout: discard,
+        stderr: (input, output) => {
+          const lines = this.logs.stream((line) => output.appendLine(JSON.stringify(line)));
+          input.setEncoding("utf8");
+          input.on("data", lines.write);
+          input.on("end", lines.end);
+        },
+      },
       initializationOptions,
       initializationFailedHandler: (error) => {
         this.output.error(`Core initialization failed: ${toCoreError(error).message}`);
@@ -282,6 +305,9 @@ export class CoreClient implements vscode.Disposable {
         );
       }
       this.checkActive();
+      const version = client.initializeResult?.serverInfo?.version;
+      this.coreVersion =
+        typeof version === "string" && /^\d+\.\d+\.\d+$/.test(version) ? version : undefined;
       instance.ready = true;
       this.started.fire();
       this.startHealthChecks();

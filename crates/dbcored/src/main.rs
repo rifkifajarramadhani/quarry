@@ -110,10 +110,21 @@ fn registry() -> DriverRegistry {
 /// Logs go to stderr, filtered by `RUST_LOG` (the extension sets it from
 /// `dbclient.core.logLevel`). Protocol mode logs JSON lines.
 fn init_tracing(mode: Mode) {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| match mode {
-        Mode::Stdio => EnvFilter::new("info"),
-        Mode::Repl => EnvFilter::new("warn"),
-    });
+    let filter = match mode {
+        Mode::Stdio => {
+            std::panic::set_hook(Box::new(|_| tracing::error!("core task panicked")));
+            let configured = std::env::var("RUST_LOG").unwrap_or_default();
+            let level = match configured.as_str() {
+                "error" | "warn" | "info" | "debug" | "trace" => configured.as_str(),
+                _ => "info",
+            };
+            // Third-party trace messages may contain protocol data.
+            EnvFilter::new(format!(
+                "off,dbcored={level},dbcore_engine={level},dbcore_driver_sqlite={level},dbcore_driver_postgres={level},dbcore_driver_mysql={level}"
+            ))
+        }
+        Mode::Repl => EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")),
+    };
     let builder = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr);

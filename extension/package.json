@@ -23,6 +23,10 @@
   "contributes": {
     "commands": [
       {
+        "command": "dbclient.collectDiagnostics",
+        "title": "DB Client: Collect Diagnostics"
+      },
+      {
         "command": "dbclient.refreshSqlSchema",
         "title": "DB Client: Refresh SQL Completion Schema"
       },
@@ -273,6 +277,7 @@
     "@vscode/test-electron": "3.1.0",
     "@vscode/vsce": "4.1.1",
     "esbuild": "0.28.2",
+    "ovsx": "1.4.0",
     "playwright-core": "1.65.1",
     "typescript": "7.0.2",
     "vitest": "5.1.0"

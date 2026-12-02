@@ -417,8 +417,8 @@ impl SessionManager {
     pub async fn disconnect_all(&self) {
         let ids: Vec<_> = lock(&self.shared.sessions).keys().cloned().collect();
         for id in ids {
-            if let Err(err) = self.disconnect(&id).await {
-                tracing::warn!(session_id = %id, error = %err, "disconnect failed during shutdown");
+            if self.disconnect(&id).await.is_err() {
+                tracing::warn!(session_id = %id, "disconnect failed during shutdown");
             }
         }
     }
@@ -1190,7 +1190,7 @@ impl RowSink for StoreSink<'_> {
             match tokio::time::timeout(CANCEL_TIMEOUT, self.cancel.cancel()).await {
                 Ok(Ok(())) => {}
                 Ok(Err(err)) => {
-                    tracing::warn!(query_id = %self.job.query_id, error = %err, "cancelling at the row cap failed");
+                    tracing::warn!(query_id = %self.job.query_id, code = %err.code, "cancelling at the row cap failed");
                 }
                 Err(_) => {
                     tracing::warn!(query_id = %self.job.query_id, "cancelling at the row cap timed out");

@@ -262,10 +262,12 @@ Reuse the existing `vscode-languageclient` <-> `dbcored` LSP channel to make edi
 
 Harden operational supportability and distribution trust before public launch.
 
-- [ ] Implement `DB Client: Collect Diagnostics` command bundling extension/core versions, platform, redacted settings, and the last 1,000 stderr log lines (with automated redaction tests proving no secrets or default SQL text leak)
-- [ ] Respect `vscode.env.isTelemetryEnabled` (if telemetry is added at all, emit only aggregate counts/durations—never SQL, schema names, or hostnames)
+- [x] Implement `DB Client: Collect Diagnostics` command bundling extension/core versions, platform, redacted settings, and the last 1,000 stderr log lines (with automated redaction tests proving no secrets or default SQL text leak)
+- [x] Respect `vscode.env.isTelemetryEnabled` (if telemetry is added at all, emit only aggregate counts/durations—never SQL, schema names, or hostnames)
 - [ ] Validate macOS binary signing & notarization on a clean macOS machine (confirming no Gatekeeper blocks on extracted VSIX binaries) and code-sign Windows binaries (plus document binary path for enterprise antivirus allow-listing)
-- [ ] Automate tagged release workflow: build 7 VSIX packages -> run per-VSIX smoke tests -> publish to VS Code Marketplace and Open VSX -> attach checksums to GitHub Release
+- [x] Automate tagged release workflow: build 7 VSIX packages -> run per-VSIX smoke tests -> publish to VS Code Marketplace and Open VSX -> attach checksums to GitHub Release
+
+Signing and publication are wired in [release.yml](../.github/workflows/release.yml). The [release runbook](release.md) records the setup and clean-machine checks required before the public release.
 
 ### Phase 2 exit gate
 

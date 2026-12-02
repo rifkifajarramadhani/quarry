@@ -52,7 +52,7 @@ jobs:
           cargo test --locked -p dbcored --test stdio postgres_cancel_rpc_stops_server_work
         env:
           QUARRY_REQUIRE_DATABASES: "1"
-          QUARRY_TEST_POSTGRES_URL: postgres://quarry:disposable@127.0.0.1:${{ job.services.postgres.ports[5432] }}/quarry
+          QUARRY_TEST_POSTGRES_URL: postgres://quarry:disposable@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/quarry
       - name: Exercise Testcontainers and TLS fixtures
         if: matrix.version == '17'
         run: |
@@ -93,10 +93,10 @@ jobs:
           cargo test --locked -p dbcored --test stdio mysql_cancel_rpc_stops_server_work
         env:
           QUARRY_REQUIRE_DATABASES: "1"
-          QUARRY_TEST_MYSQL_URL: mysql://quarry:disposable@127.0.0.1:${{ job.services.database.ports[3306] }}/quarry
+          QUARRY_TEST_MYSQL_URL: mysql://quarry:disposable@127.0.0.1:${{ job.services.database.ports['3306'] }}/quarry
       - run: cargo test --locked -p dbcore-driver-mysql --test server -- --ignored
         env:
-          QUARRY_MYSQL_PORT: ${{ job.services.database.ports[3306] }}
+          QUARRY_MYSQL_PORT: ${{ job.services.database.ports['3306'] }}
           QUARRY_MYSQL_USER: quarry
           QUARRY_MYSQL_PASSWORD: disposable
           QUARRY_MYSQL_DATABASE: quarry
