@@ -748,7 +748,13 @@ async fn run_transaction(
     }
     let open = control.manual_transaction.load(Ordering::SeqCst);
     let sql = match (action, open, control.driver) {
-        (TransactionAction::Begin, false, DriverKind::Mysql) => "SET autocommit = 0",
+        (TransactionAction::Begin, false, DriverKind::Mysql) => {
+            // START TRANSACTION implicitly commits an existing MySQL transaction.
+            if conn.is_transaction_open().await? == Some(true) {
+                return Err(DbError::sql("a database transaction is already open", None));
+            }
+            "START TRANSACTION"
+        }
         (TransactionAction::Begin, false, _) => "BEGIN",
         (TransactionAction::Commit, true, _) => "COMMIT",
         (TransactionAction::Rollback, true, _) => "ROLLBACK",
@@ -757,13 +763,17 @@ async fn run_transaction(
         }
         _ => return Err(DbError::sql("no manual transaction is open", None)),
     };
-    if matches!(action, TransactionAction::Commit) && control.driver == DriverKind::Postgres {
-        // Postgres otherwise accepts COMMIT on an aborted transaction and rolls it back.
-        conn.execute_query(&Statement::new("SELECT 1"), &mut DiscardRows)
-            .await?;
+    if matches!(action, TransactionAction::Commit) {
+        ensure_transaction_open(conn).await?;
+        if control.driver == DriverKind::Postgres {
+            // Postgres otherwise accepts COMMIT on an aborted transaction and rolls it back.
+            conn.execute_query(&Statement::new("SELECT 1"), &mut DiscardRows)
+                .await?;
+        }
     }
-    let already_rolled_back =
-        matches!(action, TransactionAction::Rollback) && conn.is_transaction_open() == Some(false);
+    let already_rolled_back = matches!(action, TransactionAction::Rollback)
+        && control.driver == DriverKind::Sqlite
+        && conn.is_transaction_open().await? == Some(false);
     if !already_rolled_back {
         conn.execute_query(&Statement::new(sql), &mut DiscardRows)
             .await?;
@@ -778,6 +788,16 @@ async fn run_transaction(
             })?;
     }
     control.manual_transaction.store(!open, Ordering::SeqCst);
+    Ok(())
+}
+
+async fn ensure_transaction_open(conn: &mut dyn DbConnection) -> Result<(), DbError> {
+    if conn.is_transaction_open().await? == Some(false) {
+        return Err(DbError::sql(
+            "the database ended this transaction; use Rollback to leave manual mode",
+            None,
+        ));
+    }
     Ok(())
 }
 
@@ -827,23 +847,24 @@ async fn run_job(
             StatementKind::Unknown
         };
         if manual {
-            let error = if conn.is_transaction_open() == Some(false) {
-                Some("the database rolled back this transaction; use Rollback to leave manual mode")
-            } else if kind == StatementKind::Tx
+            let state = ensure_transaction_open(conn).await;
+            let invalid_statement = kind == StatementKind::Tx
                 || kind == StatementKind::Unknown
-                || (kind == StatementKind::Ddl && control.driver == DriverKind::Mysql)
-            {
-                Some(
-                    "this statement cannot run in a manual transaction; use the transaction controls first",
-                )
-            } else {
-                None
-            };
-            if let Some(message) = error {
+                || (kind == StatementKind::Ddl && control.driver == DriverKind::Mysql);
+            let allowed = state.and_then(|()| {
+                if invalid_statement {
+                    return Err(DbError::sql(
+                        "this statement cannot run in a manual transaction; use the transaction controls first",
+                        None,
+                    ));
+                }
+                Ok(())
+            });
+            if let Err(error) = allowed {
                 shared.emit(
                     &job.query_id,
                     QueryEventKind::Failed {
-                        error: DbError::sql(message, None),
+                        error,
                         elapsed: started.elapsed(),
                         statement: Some(index),
                     },

@@ -126,8 +126,9 @@ autocommit. Disconnecting through Quarry prompts before dropping an open manual
 transaction. Restarting the core prompts before rolling back any open
 transactions. Use transactional tables on MySQL and MariaDB. Quarry rejects
 MySQL and MariaDB DDL in manual mode because the server can implicitly commit
-it. Use the transaction controls for transaction statements. End manual mode
-before running SQL that Quarry cannot classify.
+it. If the database ends a manual transaction, use **Rollback** to clear the
+mode before running more SQL. Use the transaction controls for transaction
+statements. End manual mode before running SQL that Quarry cannot classify.
 
 ### SSH tunnels
 

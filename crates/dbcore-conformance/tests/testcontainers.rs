@@ -24,7 +24,7 @@ async fn verify(
     driver: Arc<dyn DatabaseDriver>,
     wrap: fn(NetworkConfig) -> ConnectConfig,
 ) {
-    let container = GenericImage::new(image, tag)
+    let fixture = GenericImage::new(image, tag)
         .with_exposed_port(container_port.tcp())
         .with_env_var(format!("{env_prefix}_USER"), USER)
         .with_env_var(format!("{env_prefix}_PASSWORD"), PASSWORD)
@@ -36,10 +36,16 @@ async fn verify(
             },
             DATABASE,
         )
-        .with_env_var("MYSQL_ROOT_PASSWORD", "disposable-root")
-        .start()
-        .await
-        .expect("start fixture container");
+        .with_env_var("MYSQL_ROOT_PASSWORD", "disposable-root");
+    let container = if env_prefix == "MYSQL" {
+        fixture
+            .with_cmd(["--innodb-rollback-on-timeout=ON"])
+            .start()
+            .await
+    } else {
+        fixture.start().await
+    }
+    .expect("start fixture container");
     let target = Target {
         driver,
         config: wrap(NetworkConfig {
@@ -66,7 +72,7 @@ async fn verify(
     wait_for_fixture(&target).await;
     check_basics(&target).await;
     dbcore_conformance::check_network_read_only(&target).await;
-    check_manual_transactions(&target).await;
+    check_manual_transactions(&target, env_prefix == "MYSQL").await;
     check_sql_error(&target, true).await;
     check_connect_errors(&target).await;
     let mut conn = target.connect().await;
@@ -88,12 +94,12 @@ async fn verify(
     }
 }
 
-async fn check_manual_transactions(target: &Target) {
+async fn check_manual_transactions(target: &Target, rolls_back_on_timeout: bool) {
     use dbcore_conformance::run_ok;
     use dbcore_domain::CellValue;
     use dbcore_engine::{
         DriverRegistry, EngineConfig, ExecTarget, QueryEvent, QueryEventKind, QueryEventSink,
-        ResultStore, SessionManager, StoreConfig, TransactionAction,
+        ResultStore, SessionId, SessionManager, StoreConfig, TransactionAction,
     };
 
     struct Events(tokio::sync::mpsc::UnboundedSender<QueryEvent>);
@@ -124,6 +130,31 @@ async fn check_manual_transactions(target: &Target) {
         .await
         .expect("manual session")
         .session_id;
+    async fn run(
+        engine: &SessionManager,
+        id: &SessionId,
+        events: &mut tokio::sync::mpsc::UnboundedReceiver<QueryEvent>,
+        sql: &str,
+    ) -> QueryEventKind {
+        let query = engine
+            .execute_query(id, sql, ExecTarget::Script)
+            .expect("queue statement");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let event = events.recv().await.expect("query event");
+                if event.query_id == query.query_id
+                    && matches!(
+                        event.kind,
+                        QueryEventKind::Finished { .. } | QueryEventKind::Failed { .. }
+                    )
+                {
+                    return event.kind;
+                }
+            }
+        })
+        .await
+        .expect("statement finished")
+    }
     for (value, action) in [
         (1, TransactionAction::Rollback),
         (2, TransactionAction::Commit),
@@ -133,29 +164,17 @@ async fn check_manual_transactions(target: &Target) {
             .expect("queue begin")
             .await
             .expect("begin");
-        let query = engine
-            .execute_query(
-                &id,
-                &format!("INSERT INTO quarry_transaction_probe VALUES ({value})"),
-                ExecTarget::Script,
-            )
-            .expect("insert");
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let event = events.recv().await.expect("query event");
-                if event.query_id == query.query_id {
-                    match event.kind {
-                        QueryEventKind::Finished { .. } => break,
-                        QueryEventKind::Failed { error, .. } => {
-                            panic!("transaction insert failed: {error}")
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        })
-        .await
-        .expect("insert finished");
+        let outcome = run(
+            &engine,
+            &id,
+            &mut events,
+            &format!("INSERT INTO quarry_transaction_probe VALUES ({value})"),
+        )
+        .await;
+        assert!(
+            matches!(outcome, QueryEventKind::Finished { .. }),
+            "{outcome:?}"
+        );
         assert!(
             run_ok(observer.as_mut(), "SELECT n FROM quarry_transaction_probe")
                 .await
@@ -170,6 +189,101 @@ async fn check_manual_transactions(target: &Target) {
     }
     let committed = run_ok(observer.as_mut(), "SELECT n FROM quarry_transaction_probe").await;
     assert_eq!(committed.rows, [vec![CellValue::Int(2)]]);
+    if rolls_back_on_timeout {
+        let outcome = run(
+            &engine,
+            &id,
+            &mut events,
+            "SET SESSION innodb_lock_wait_timeout = 1",
+        )
+        .await;
+        assert!(
+            matches!(outcome, QueryEventKind::Finished { .. }),
+            "{outcome:?}"
+        );
+        // Use a primary key so a lock on row 2 does not block inserting row 3.
+        run_ok(
+            observer.as_mut(),
+            "ALTER TABLE quarry_transaction_probe ADD PRIMARY KEY (n)",
+        )
+        .await;
+        run_ok(observer.as_mut(), "START TRANSACTION").await;
+        run_ok(
+            observer.as_mut(),
+            "SELECT n FROM quarry_transaction_probe WHERE n = 2 FOR UPDATE",
+        )
+        .await;
+        engine
+            .queue_transaction(&id, TransactionAction::Begin)
+            .expect("queue begin")
+            .await
+            .expect("begin");
+        let outcome = run(
+            &engine,
+            &id,
+            &mut events,
+            "INSERT INTO quarry_transaction_probe VALUES (3)",
+        )
+        .await;
+        assert!(
+            matches!(outcome, QueryEventKind::Finished { .. }),
+            "{outcome:?}"
+        );
+        let outcome = run(
+            &engine,
+            &id,
+            &mut events,
+            "UPDATE quarry_transaction_probe SET n = 4 WHERE n = 2",
+        )
+        .await;
+        assert!(
+            matches!(outcome, QueryEventKind::Failed { error, .. } if error.code == dbcore_domain::ErrorCode::Timeout)
+        );
+        run_ok(observer.as_mut(), "ROLLBACK").await;
+        assert!(
+            engine
+                .queue_transaction(&id, TransactionAction::Commit)
+                .expect("queue commit")
+                .await
+                .is_err()
+        );
+        let outcome = run(
+            &engine,
+            &id,
+            &mut events,
+            "INSERT INTO quarry_transaction_probe VALUES (5)",
+        )
+        .await;
+        assert!(
+            matches!(outcome, QueryEventKind::Failed { .. }),
+            "{outcome:?}"
+        );
+        engine
+            .queue_transaction(&id, TransactionAction::Rollback)
+            .expect("queue rollback")
+            .await
+            .expect("rollback");
+        let outcome = run(
+            &engine,
+            &id,
+            &mut events,
+            "INSERT INTO quarry_transaction_probe VALUES (6)",
+        )
+        .await;
+        assert!(
+            matches!(outcome, QueryEventKind::Finished { .. }),
+            "{outcome:?}"
+        );
+        let rows = run_ok(
+            observer.as_mut(),
+            "SELECT n FROM quarry_transaction_probe ORDER BY n",
+        )
+        .await;
+        assert_eq!(
+            rows.rows,
+            [vec![CellValue::Int(2)], vec![CellValue::Int(6)]]
+        );
+    }
     engine.disconnect(&id).await.expect("close manual session");
     run_ok(observer.as_mut(), "DROP TABLE quarry_transaction_probe").await;
 }

@@ -18,6 +18,7 @@ use dbcore_domain::{
 };
 use mysql_async::{
     ClientIdentity, Conn, DriverError, Error, IoError, Opts, OptsBuilder, QueryResult, SslOpts,
+    consts::StatusFlags,
     prelude::{Protocol, Queryable},
 };
 use tokio::sync::Mutex;
@@ -280,6 +281,27 @@ impl MysqlCancelHandle {
 
 #[async_trait]
 impl DbConnection for MysqlConnection {
+    async fn is_transaction_open(&mut self) -> Result<Option<bool>, DbError> {
+        let conn = self.conn.as_mut().ok_or_else(lost_connection)?;
+        if conn.last_ok_packet().is_none() {
+            // ERR packets carry no status flags. COM_PING obtains them without
+            // executing SQL or implicitly starting a transaction.
+            let password = self.credentials.password();
+            match tokio::time::timeout(DEADLINE, conn.ping()).await {
+                Ok(result) => result.map_err(|error| map_error(error, true, password))?,
+                Err(_) => {
+                    self.conn.take();
+                    return Err(lost_connection());
+                }
+            }
+        }
+        let status = conn
+            .last_ok_packet()
+            .ok_or_else(lost_connection)?
+            .status_flags();
+        Ok(Some(status.contains(StatusFlags::SERVER_STATUS_IN_TRANS)))
+    }
+
     fn cancel_handle(&mut self) -> Arc<dyn CancelHandle> {
         if let Some(previous) = self.pending.take() {
             previous.finished.store(true, Ordering::Release);

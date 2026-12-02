@@ -31,9 +31,10 @@ pub trait DbConnection: Send + std::fmt::Debug {
     /// execution so a cancel remains scoped to that statement.
     fn cancel_handle(&mut self) -> Arc<dyn CancelHandle>;
 
-    /// Reports native transaction state when available.
-    fn is_transaction_open(&self) -> Option<bool> {
-        None
+    /// Reports native transaction state when available. A driver may need to
+    /// check the server after a statement error resets the protocol status.
+    async fn is_transaction_open(&mut self) -> Result<Option<bool>, DbError> {
+        Ok(None)
     }
 
     /// The server version string, for display.
