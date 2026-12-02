@@ -241,7 +241,13 @@ async function run() {
       assert(container && /^[a-f0-9]{64}$/.test(container));
       execFileSync("docker", ["stop", "--time", "0", container], { timeout: 10_000 });
       await grid.getByText("Result discarded", { exact: true }).waitFor();
-      await window.getByText("The SSH tunnel for SSH fixture closed.", { exact: true }).waitFor();
+      // A new Run must try to connect, even though the fixture is now offline.
+      // A stale session ID would instead produce a session-lost execution error.
+      await runStatement();
+      await grid
+        .getByRole("alert")
+        .filter({ hasText: "Could not connect to SSH fixture" })
+        .waitFor();
     }
 
     const config = vscode.workspace.getConfiguration("dbclient.core");
