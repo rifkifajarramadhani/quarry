@@ -1,0 +1,55 @@
+Quarry Phase 1 remote QA
+Git revision: c6bff951e90149e91254de2bb4399690f8680973
+VS Code 1.148.0 (Linux x64 desktop)
+Extension: ms-vscode-remote.remote-containers@0.481.0
+Extension: ms-vscode-remote.remote-ssh@0.128.0
+Extension: ms-vscode-remote.remote-ssh-edit@0.87.0
+Extension: ms-vscode.remote-explorer@0.5.0
+PostgreSQL: PostgreSQL 17.12 (Debian 17.12-1.pgdg13+1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+Package SHA-256: 49ad941c0c804f930163bcefff2b8f17ac8f28fbfc11254ae8d285ed93a0ded8
+
+[fixture-auth]
+PASS fixture rejects passwordless PostgreSQL clients over the workspace network
+
+[ssh-first]
+PASS connection wizard masked the disposable password
+PASS editor-to-grid marker, authenticated role and container-side client IP 172.18.0.3
+PASS remote process /proc/614 /root/.vscode-server/extensions/quarry-dev.quarry-0.1.0/bin/dbcored --stdio
+PASS pg_stat_activity confirmed workspace IP 172.18.0.3
+[ssh-reload]
+PASS editor-to-grid marker, authenticated role and container-side client IP 172.18.0.3
+PASS remote process /proc/841 /root/.vscode-server/extensions/quarry-dev.quarry-0.1.0/bin/dbcored --stdio
+PASS post-reload query used the saved password
+[ssh-pickers]
+PASS ssh CSV Show Local rejected (/tmp/quarry-qa-desktop-blocked-ssh.csv): Choose a path on the remote workspace filesystem: the Quarry core runs remotely and cannot write to a local file path.
+CHECK no CSV file written on either side for desktop-local destination
+PASS ssh CSV exported to remote /workspace/quarry-qa-output.csv (Exported 1 rows.)
+CHECK remote CSV contents: marker,role,client_ip | quarry-remote-fixture-8472,quarryqa,172.18.0.3
+CHECK desktop has no /workspace/quarry-qa-output.csv
+PASS ssh SQLite opened /workspace/remote-fixture.sqlite via remote picker and SELECT n FROM smoke returned 8472
+
+[dev-first]
+PASS connection wizard masked the disposable password
+PASS editor-to-grid marker, authenticated role and container-side client IP 172.18.0.4
+PASS remote process /proc/1060 /root/.vscode-server/extensions/quarry-dev.quarry-0.1.0/bin/dbcored --stdio
+PASS pg_stat_activity confirmed workspace IP 172.18.0.4
+[dev-reload]
+PASS editor-to-grid marker, authenticated role and container-side client IP 172.18.0.4
+PASS remote process /proc/1656 /root/.vscode-server/extensions/quarry-dev.quarry-0.1.0/bin/dbcored --stdio
+PASS post-reload query used the saved password
+[dev-pickers]
+PASS dev CSV Show Local rejected (/tmp/quarry-qa-desktop-blocked-dev.csv): Choose a path on the remote workspace filesystem: the Quarry core runs remotely and cannot write to a local file path.
+CHECK no CSV file written on either side for desktop-local destination
+PASS dev CSV exported to remote /workspace/quarry-qa-output.csv (Exported 1 rows.)
+CHECK remote CSV contents: marker,role,client_ip | quarry-remote-fixture-8472,quarryqa,172.18.0.4
+CHECK desktop has no /workspace/quarry-qa-output.csv
+PASS dev SQLite opened /workspace/remote-fixture.sqlite via remote picker and SELECT n FROM smoke returned 8472
+
+[credentials]
+PASS desktop state.vscdb has 2 encrypted SecretStorage entries and zero plaintext occurrences
+PASS ssh scanned 49 remote VS Code state, log and workspace files, plus sidecar args and environment
+PASS dev scanned 55 remote VS Code state, log and workspace files, plus sidecar args and environment
+PASS synthetic password absent from 51 inspected desktop logs
+
+[window-close]
+PASS both remote windows closed, both workspace-side sidecars exited, and PostgreSQL reported zero remaining TCP sessions for the fixture role
