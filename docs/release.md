@@ -61,11 +61,12 @@ outcomes before closing the clean install gate.
 
 The publish job stages the seven VSIX files and `SHA256SUMS` in a draft
 GitHub Release. Both registries receive those exact files. An existing
-registry version fails the first publication attempt. A retry verifies
-the staged checksums, skips versions already uploaded, and publishes the
-GitHub Release after both registries succeed. If the draft has an incomplete
-asset set, complete the staged set from the same successful build before
-retrying.
+registry version fails the first publication attempt. A retry verifies the
+staged checksums. If an upload fails, it downloads that exact platform and
+version from the registry and proceeds only if the VSIX matches the staged
+file byte for byte. A mismatch or failed download leaves the GitHub Release
+in draft. If the draft has an incomplete asset set, complete the staged set
+from the same successful build before retrying.
 
 After publication, confirm the listing and platform packages in both
 registries. Record the publication date. Phase 2 closes after 30 days

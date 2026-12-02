@@ -113,20 +113,13 @@ jobs:
         if: steps.stage.outputs.draft == 'true'
         env:
           RETRY: ${{ steps.stage.outputs.retry }}
-        run: |
-          options=(--oidc)
-          if [[ "$RETRY" == true ]]; then options+=(--skip-duplicate); fi
-          pnpm --dir extension exec vsce publish "${options[@]}" --packagePath "$PWD"/staged/*.vsix
+        run: bash extension/scripts/publish-vsix.sh marketplace "$RETRY" "$PWD"/staged/*.vsix
       - name: Publish to Open VSX
         if: steps.stage.outputs.draft == 'true'
         env:
           OVSX_PAT: ${{ secrets.OVSX_BOOTSTRAP_PAT }}
           RETRY: ${{ steps.stage.outputs.retry }}
-        run: |
-          options=()
-          if [[ -z "$OVSX_PAT" ]]; then options+=(--trusted-publishing); fi
-          if [[ "$RETRY" == true ]]; then options+=(--skip-duplicate); fi
-          pnpm --dir extension exec ovsx publish "${options[@]}" --packagePath "$PWD"/staged/*.vsix
+        run: bash extension/scripts/publish-vsix.sh open-vsx "$RETRY" "$PWD"/staged/*.vsix
       - name: Publish the GitHub Release
         if: steps.stage.outputs.draft == 'true'
         env:
