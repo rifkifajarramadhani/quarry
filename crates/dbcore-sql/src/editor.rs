@@ -10,12 +10,26 @@ use crate::classify::{parse_statement, parser_dialect};
 use crate::{Dialect, split_statements};
 
 const MAX_RELATIONS: usize = 12;
+const MAX_PARENT_SCOPES: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelationRef {
     pub namespace: Option<String>,
     pub name: String,
     pub alias: Option<String>,
+}
+
+impl RelationRef {
+    #[must_use]
+    pub fn matches_qualifier(&self, qualifier: &str, dialect: Dialect) -> bool {
+        let name = self.alias.as_deref().unwrap_or(&self.name);
+        if dialect == Dialect::Postgres {
+            // The tokenizer already folds unquoted PostgreSQL identifiers.
+            name == qualifier
+        } else {
+            name.eq_ignore_ascii_case(qualifier)
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,11 +75,21 @@ pub fn cursor_context(sql: &str, cursor: usize, dialect: Dialect) -> Option<Curs
         },
         _ => CompletionTarget::Column { qualifier: None },
     };
-    let relations = relation_starts
+    let mut relations: Vec<_> = relation_starts
         .into_iter()
         .filter_map(|index| relation_at(&tokens_full[scope.start + index..scope.end], dialect))
         .take(MAX_RELATIONS)
         .collect();
+    if let CompletionTarget::Column {
+        qualifier: Some(qualifier),
+    } = &target
+        && !relations
+            .iter()
+            .any(|relation| relation.matches_qualifier(qualifier, dialect))
+        && let Some(outer) = outer_relation(&tokens_full, scope, qualifier, dialect)
+    {
+        relations.push(outer);
+    }
     Some(CursorContext {
         target,
         prefix: prefix.into(),
@@ -127,6 +151,45 @@ fn query_scope(tokens: &[Token], anchor: usize) -> Range<usize> {
         .rev()
         .find(|&open| open < anchor && begins_query(open));
     start.map_or(0, |open| open + 1)..tokens.len()
+}
+
+fn outer_relation(
+    tokens: &[Token],
+    mut inner: Range<usize>,
+    qualifier: &str,
+    dialect: Dialect,
+) -> Option<RelationRef> {
+    for _ in 0..MAX_PARENT_SCOPES {
+        let open = inner.start.checked_sub(1)?;
+        let parent = query_scope(tokens, open);
+        let parent_tokens = &tokens[parent.clone()];
+        let starts = relation_starts(parent_tokens);
+        let opening = open - parent.start;
+        let before_open = opening
+            .checked_sub(1)
+            .map(|index| keyword(&parent_tokens[index]));
+        // A plain derived table or CTE cannot use bindings from its parent.
+        if starts.contains(&opening)
+            || matches!(before_open, Some(Keyword::AS | Keyword::MATERIALIZED))
+        {
+            return None;
+        }
+        let visible_end = if before_open == Some(Keyword::LATERAL) {
+            opening
+        } else {
+            parent_tokens.len()
+        };
+        if let Some(relation) = starts
+            .into_iter()
+            .filter(|&start| start < visible_end)
+            .filter_map(|start| relation_at(&parent_tokens[start..], dialect))
+            .find(|relation| relation.matches_qualifier(qualifier, dialect))
+        {
+            return Some(relation);
+        }
+        inner = parent;
+    }
+    None
 }
 
 fn relation_starts(tokens: &[Token]) -> Vec<usize> {
@@ -310,5 +373,31 @@ mod tests {
                 namespace: Some("other".into())
             }
         );
+    }
+
+    #[test]
+    fn qualified_completion_sees_visible_outer_aliases() {
+        for (sql, expected) in [
+            (
+                "SELECT 1 FROM outer_table o WHERE EXISTS (SELECT o.id FROM inner_table i)",
+                true,
+            ),
+            (
+                "SELECT 1 FROM outer_table o WHERE EXISTS (SELECT o.id FROM inner_table o)",
+                false,
+            ),
+            (
+                "SELECT 1 FROM outer_table o, (SELECT o.id FROM inner_table i) AS derived",
+                false,
+            ),
+        ] {
+            let cursor = sql.find("o.id").expect("qualified column") + 2;
+            let context = cursor_context(sql, cursor, Dialect::Postgres).expect("cursor");
+            assert_eq!(
+                context.relations.iter().any(|r| r.name == "outer_table"),
+                expected,
+                "{sql}"
+            );
+        }
     }
 }

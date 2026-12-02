@@ -243,7 +243,9 @@ impl SqlLanguage {
             }
             CompletionTarget::Column { qualifier } => {
                 let mut items = Vec::new();
-                for relation in matching_relations(&context.relations, qualifier.as_deref()) {
+                for relation in
+                    matching_relations(&context.relations, qualifier.as_deref(), dialect)
+                {
                     let nodes = self.columns(engine, &session, binding, relation).await;
                     items.extend(
                         nodes
@@ -281,7 +283,11 @@ impl SqlLanguage {
         }
         let detail = tokio::time::timeout(COLD_WAIT, async {
             let mut matches = Vec::new();
-            for relation in matching_relations(&context.relations, qualifier.as_deref()) {
+            for relation in matching_relations(
+                &context.relations,
+                qualifier.as_deref(),
+                dialect(binding.driver),
+            ) {
                 let nodes = self.columns(engine, &session, &binding, relation).await;
                 let Some(column) = nodes.iter().find(|node| {
                     node.kind == Kind::Column && node.name.eq_ignore_ascii_case(&context.word)
@@ -563,15 +569,10 @@ fn item(
 fn matching_relations<'a>(
     relations: &'a [RelationRef],
     qualifier: Option<&'a str>,
+    dialect: Dialect,
 ) -> impl Iterator<Item = &'a RelationRef> {
     relations.iter().filter(move |relation| {
-        qualifier.is_none_or(|qualifier| {
-            relation
-                .alias
-                .as_deref()
-                .unwrap_or(&relation.name)
-                .eq_ignore_ascii_case(qualifier)
-        })
+        qualifier.is_none_or(|name| relation.matches_qualifier(name, dialect))
     })
 }
 
