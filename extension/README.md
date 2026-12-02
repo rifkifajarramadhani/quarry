@@ -103,3 +103,24 @@ verifies that restarting the sidecar leaves the database unchanged.
 
 The core logs to the **DB Client: Core** output channel. It never logs SQL
 text, parameter values, or credentials.
+
+### Production safety and transactions
+
+Set a connection's environment and access mode in **DB Client: Edit Connection**.
+The tree and status bar show its environment. By default, Quarry asks for
+confirmation before running `DROP`, `TRUNCATE`, `ALTER`, and `UPDATE` or `DELETE`
+without a `WHERE` on production profiles. Set `dbclient.confirmDestructive` to
+`always` to prompt for all profiles or `never` to disable the prompt. Legacy
+profiles display as dev until you assign an environment.
+
+Read-only profiles open SQLite files read-only and set the transaction default
+to read-only on PostgreSQL, MySQL, and MariaDB. On network databases, use a
+database role with read-only permissions when you need a restriction that SQL
+cannot change.
+
+Use **Begin** beside the active connection in the status bar to enter manual
+transaction mode. **Commit** and **Rollback** end the mode and return to
+autocommit. Disconnecting through Quarry prompts before dropping an open manual
+transaction. Use transactional tables on MySQL and MariaDB. Quarry rejects
+MySQL and MariaDB DDL in manual mode because the server can implicitly commit
+it. Use the transaction controls for transaction statements while in manual mode.

@@ -50,6 +50,9 @@ pub struct InitializeResult {
     pub server_info: ServerInfo,
     pub protocol_version: u32,
     pub drivers: Vec<DriverName>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub query_safety: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -110,6 +113,9 @@ pub struct NetworkConnectConfig {
     #[serde(default)]
     #[ts(optional)]
     pub tls: Option<TlsSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub read_only: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -183,6 +189,21 @@ pub struct DisconnectParams {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct EmptyResult {}
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum TransactionAction {
+    Begin,
+    Commit,
+    Rollback,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TransactionParams {
+    pub session_id: String,
+    pub action: TransactionAction,
+}
+
 // ---------------------------------------------------------------------------
 // db/execute, db/cancel
 // ---------------------------------------------------------------------------
@@ -200,6 +221,13 @@ pub struct ExecuteParams {
     #[serde(default)]
     #[ts(optional)]
     pub cursor_offset: Option<u32>,
+    /// Apply the extension's effective confirmation policy to this execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub confirm_destructive: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub destructive_confirmed: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

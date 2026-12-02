@@ -9,4 +9,4 @@ export type NetworkConnectConfig = { host: string, port: number, user: string, d
 /**
  * Defaults to `verify-full` when absent.
  */
-tls?: TlsSettings, };
+tls?: TlsSettings, readOnly?: boolean, };

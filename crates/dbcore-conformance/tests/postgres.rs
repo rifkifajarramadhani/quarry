@@ -28,6 +28,7 @@ macro_rules! pg_test {
 }
 
 pg_test!(basics, |t| check_basics(&t));
+pg_test!(database_enforces_read_only, |t| check_network_read_only(&t));
 pg_test!(timestamp_offsets_follow_the_session_zone, |t| async move {
     let mut conn = t.connect().await;
     run_ok(conn.as_mut(), "SET TIME ZONE 'America/New_York'").await;

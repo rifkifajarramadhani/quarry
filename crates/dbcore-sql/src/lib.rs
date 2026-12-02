@@ -9,5 +9,5 @@ mod classify;
 pub mod offsets;
 mod split;
 
-pub use classify::{StatementKind, classify};
+pub use classify::{StatementKind, classify, is_destructive};
 pub use split::{Dialect, StatementSpan, split_statements, statement_at};

@@ -40,6 +40,13 @@ pub(crate) struct PostgresConnection {
 }
 
 impl PostgresConnection {
+    pub(crate) async fn set_read_only(&self) -> Result<(), DbError> {
+        self.client
+            .batch_execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
+            .await
+            .map_err(|err| map_error(&err, self.credentials.password()))
+    }
+
     /// Wraps a connected client and starts the task that drives the
     /// connection and forwards server notices.
     pub(crate) async fn start<S, T>(

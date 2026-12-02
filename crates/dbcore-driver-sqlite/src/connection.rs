@@ -92,6 +92,10 @@ impl std::fmt::Debug for SqliteConnection {
 
 #[async_trait]
 impl DbConnection for SqliteConnection {
+    fn is_transaction_open(&self) -> Option<bool> {
+        self.conn.as_ref().map(|conn| !conn.is_autocommit())
+    }
+
     fn cancel_handle(&mut self) -> Arc<dyn CancelHandle> {
         let handle = self.new_cancel_handle();
         if let Some(previous) = self.prepared_cancel.replace(handle.clone()) {

@@ -14,6 +14,7 @@ pub enum ErrorCode {
     Cancelled,
     SessionLost,
     Internal,
+    ConfirmationRequired,
 }
 
 impl ErrorCode {
@@ -28,6 +29,7 @@ impl ErrorCode {
             Self::SqlError => "SQL_ERROR",
             Self::Cancelled => "CANCELLED",
             Self::SessionLost => "SESSION_LOST",
+            Self::ConfirmationRequired => "CONFIRMATION_REQUIRED",
             Self::Internal => "INTERNAL",
         }
     }

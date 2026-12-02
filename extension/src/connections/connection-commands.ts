@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
 import { toCoreError } from "../core/core-error";
 import type { TlsMode, TlsSettings } from "../protocol/generated";
-import { type ConnectionStore, type Profile, profileDescription } from "./connection-store";
+import {
+  type ConnectionStore,
+  type Environment,
+  type Profile,
+  profileDescription,
+} from "./connection-store";
 import type { ConnectionsView, Entry } from "./connections-view";
 import type { Sessions } from "./sessions";
 
@@ -98,6 +103,27 @@ async function configure(
   if (label === undefined) {
     return;
   }
+  const environments: Environment[] = ["dev", "staging", "production"];
+  const current = existing?.environment ?? "dev";
+  const environment = (
+    await vscode.window.showQuickPick(
+      [current, ...environments.filter((environment) => environment !== current)].map(
+        (environment) => ({ label: environment, environment }),
+      ),
+      { placeHolder: "Connection environment" },
+    )
+  )?.environment;
+  if (environment === undefined) {
+    return;
+  }
+  const access = await vscode.window.showQuickPick(
+    existing?.readOnly ? ["Read only", "Read and write"] : ["Read and write", "Read only"],
+    { placeHolder: "Database access mode" },
+  );
+  if (access === undefined) {
+    return;
+  }
+  const readOnly = access === "Read only";
   const trimmedLabel = label.trim();
   if (driver === "sqlite") {
     const path = await vscode.window.showInputBox({
@@ -110,7 +136,9 @@ async function configure(
     }
     const trimmedPath = path.trim();
     const id = existing?.id ?? `sqlite:${trimmedPath}`;
-    return { profile: { id, driver, label: trimmedLabel, path: trimmedPath } };
+    return {
+      profile: { id, driver, label: trimmedLabel, path: trimmedPath, environment, readOnly },
+    };
   }
   const id = existing?.id ?? randomUUID();
 
@@ -179,6 +207,8 @@ async function configure(
     id,
     driver,
     label: trimmedLabel,
+    environment,
+    readOnly,
     config: {
       host: host.trim(),
       port: Number(port),
@@ -225,7 +255,9 @@ export function registerConnectionCommands(
   const save = async (existing?: Profile) => {
     const result = await configure(existing);
     if (result) {
-      await sessions.closeProfile(result.profile.id);
+      if (!(await sessions.closeProfile(result.profile.id))) {
+        return;
+      }
       await store.save(result.profile, result.password);
       sessions.notifyProfilesChanged();
       view.refresh();
@@ -251,7 +283,9 @@ export function registerConnectionCommands(
       ) {
         return;
       }
-      await sessions.closeProfile(profile.id);
+      if (!(await sessions.closeProfile(profile.id))) {
+        return;
+      }
       await store.remove(profile.id);
       await sessions.pruneBindings(profile.id);
       view.refresh();
@@ -265,8 +299,7 @@ export function registerConnectionCommands(
     }),
     command("dbclient.disconnectConnection", async (arg) => {
       const profile = await pick(arg);
-      if (profile) {
-        await sessions.closeProfile(profile.id);
+      if (profile && (await sessions.closeProfile(profile.id))) {
         view.refresh();
         void vscode.window.setStatusBarMessage(`Disconnected ${profile.label}`, 3000);
       }

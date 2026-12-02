@@ -23,6 +23,18 @@
   "contributes": {
     "commands": [
       {
+        "command": "dbclient.beginTransaction",
+        "title": "DB Client: Begin Manual Transaction"
+      },
+      {
+        "command": "dbclient.commitTransaction",
+        "title": "DB Client: Commit Transaction"
+      },
+      {
+        "command": "dbclient.rollbackTransaction",
+        "title": "DB Client: Roll Back Transaction"
+      },
+      {
         "command": "dbclient.openSqlite",
         "title": "Open SQLite Database…",
         "category": "DB Client"
@@ -189,6 +201,17 @@
     "configuration": {
       "title": "Quarry",
       "properties": {
+        "dbclient.confirmDestructive": {
+          "type": "string",
+          "enum": [
+            "always",
+            "productionOnly",
+            "never"
+          ],
+          "default": "productionOnly",
+          "scope": "application",
+          "description": "Require confirmation before running potentially destructive SQL."
+        },
         "dbclient.core.path": {
           "type": "string",
           "default": "",

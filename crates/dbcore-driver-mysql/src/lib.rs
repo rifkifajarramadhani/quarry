@@ -130,7 +130,7 @@ impl DatabaseDriver for MysqlDriver {
         let secure = base
             .clone()
             .ssl_opts((tls.mode != TlsMode::Disable).then_some(ssl));
-        let (conn, opts) = tokio::time::timeout(DEADLINE, async {
+        let (mut conn, opts) = tokio::time::timeout(DEADLINE, async {
             match Conn::new(secure.clone()).await {
                 Ok(conn) => Ok((conn, secure.into())),
                 Err(Error::Driver(DriverError::NoClientSslFlagFromServer))
@@ -145,6 +145,11 @@ impl DatabaseDriver for MysqlDriver {
         .await
         .map_err(|_| DbError::new(ErrorCode::Timeout, "MySQL connection timed out"))?
         .map_err(|error| map_error(error, false, credentials.password()))?;
+        if config.read_only {
+            conn.query_drop("SET SESSION TRANSACTION READ ONLY")
+                .await
+                .map_err(|error| map_error(error, true, credentials.password()))?;
+        }
         Ok(Box::new(MysqlConnection {
             conn: Some(conn),
             opts,

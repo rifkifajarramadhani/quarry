@@ -240,14 +240,14 @@ Support bastion-hosted databases natively across all OSes without relying on an 
 
 Protect users from accidental data loss on live databases.
 
-- [ ] Add environment tags (`dev` / `staging` / `production`) to connection profiles with distinct color badges in `ConnectionsView` and `StatusBar`
-- [ ] Extend `dbcore-sql` classification to flag destructive statements (`UPDATE` / `DELETE` without `WHERE`, `DROP`, `TRUNCATE`, `ALTER`) and enforce `dbclient.confirmDestructive` (`always` / `productionOnly` / `never`) with an explicit confirmation prompt before execution
-- [ ] Implement database-enforced read-only profile mode:
+- [x] Add environment tags (`dev` / `staging` / `production`) to connection profiles with distinct color badges in `ConnectionsView` and `StatusBar`
+- [x] Extend `dbcore-sql` classification to flag destructive statements (`UPDATE` / `DELETE` without `WHERE`, `DROP`, `TRUNCATE`, `ALTER`) and enforce `dbclient.confirmDestructive` (`always` / `productionOnly` / `never`) with an explicit confirmation prompt before execution
+- [x] Implement database-enforced read-only profile mode:
   - Postgres: `SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY`
   - MySQL/MariaDB: `SET SESSION TRANSACTION READ ONLY`
   - SQLite: open with `SQLITE_OPEN_READ_ONLY`
-- [ ] Add opt-in manual transaction mode per session with explicit `Commit` and `Rollback` actions in `StatusBar`, a persistent warning badge while a transaction is open, and disconnect confirmation if uncommitted work exists
-- [ ] Add integration tests proving read-only profiles reject writes at the database level (even if SQL classification cannot parse the statement)
+- [x] Add opt-in manual transaction mode per session with explicit `Commit` and `Rollback` actions in `StatusBar`, a persistent warning badge while a transaction is open, and disconnect confirmation if uncommitted work exists
+- [x] Add integration tests proving read-only profiles reject writes at the database level (even if SQL classification cannot parse the statement)
 
 ### Milestone 2.3: Schema-aware SQL completion over LSP
 

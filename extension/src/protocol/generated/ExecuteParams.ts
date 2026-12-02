@@ -11,4 +11,8 @@ sql: string,
  * every statement in `sql` in order, each exactly as written; the
  * script stops at the first failing statement.
  */
-cursorOffset?: number, };
+cursorOffset?: number,
+/**
+ * Apply the extension's effective confirmation policy to this execution.
+ */
+confirmDestructive?: boolean, destructiveConfirmed?: boolean, };

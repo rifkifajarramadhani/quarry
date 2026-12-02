@@ -8,4 +8,4 @@ export type InitializeResult = {
  * LSP server capabilities. Empty in Phase 0: the core offers no
  * language features yet.
  */
-capabilities: LspServerCapabilities, serverInfo: ServerInfo, protocolVersion: number, drivers: Array<DriverName>, };
+capabilities: LspServerCapabilities, serverInfo: ServerInfo, protocolVersion: number, drivers: Array<DriverName>, querySafety?: boolean, };

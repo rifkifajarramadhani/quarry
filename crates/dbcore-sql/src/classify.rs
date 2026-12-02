@@ -1,16 +1,15 @@
 //! Best-effort statement classification with `sqlparser`.
 //!
-//! Classification informs the UI (and, later, safety prompts). It never
-//! gates execution: anything the parser cannot read is `Unknown`, and the
-//! statement still runs exactly as written.
+//! Classification labels statements and supports pre-execution safety prompts.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use sqlparser::ast::Statement;
+use sqlparser::ast::{Query, SetExpr, Statement};
 use sqlparser::dialect::{
     Dialect as ParserDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect,
 };
 use sqlparser::parser::Parser;
+use sqlparser::tokenizer::{Token, Tokenizer};
 
 use crate::Dialect;
 
@@ -46,19 +45,95 @@ impl StatementKind {
 /// exactly one statement.
 #[must_use]
 pub fn classify(sql: &str, dialect: Dialect) -> StatementKind {
-    let parser_dialect: &dyn ParserDialect = match dialect {
+    parse_statement(sql, dialect)
+        .as_ref()
+        .map_or(StatementKind::Unknown, kind_of)
+}
+
+pub fn parser_dialect(dialect: Dialect) -> &'static dyn ParserDialect {
+    match dialect {
         Dialect::Sqlite => &SQLiteDialect {},
         Dialect::Postgres => &PostgreSqlDialect {},
         Dialect::Mysql => &MySqlDialect {},
         Dialect::Mssql => &MsSqlDialect {},
-    };
-    // The parser is third-party code fed arbitrary user text; a bug there
-    // must not take down the core.
-    let parsed = catch_unwind(AssertUnwindSafe(|| Parser::parse_sql(parser_dialect, sql)));
-    match parsed {
-        Ok(Ok(statements)) if statements.len() == 1 => kind_of(&statements[0]),
-        _ => StatementKind::Unknown,
     }
+}
+
+pub fn parse_statement(sql: &str, dialect: Dialect) -> Option<Statement> {
+    let parsed = catch_unwind(AssertUnwindSafe(|| {
+        Parser::parse_sql(parser_dialect(dialect), sql)
+    }));
+    match parsed {
+        Ok(Ok(mut statements)) if statements.len() == 1 => statements.pop(),
+        _ => None,
+    }
+}
+
+/// The fallback errs toward a prompt for unparsed writes and MySQL executable
+/// comments. A string, quoted identifier, or nested WHERE never clears a warning.
+#[must_use]
+pub fn is_destructive(sql: &str, dialect: Dialect) -> bool {
+    if dialect == Dialect::Mysql && (sql.contains("/*!") || sql.contains("/*M!")) {
+        return true;
+    }
+    let Ok(tokens) = Tokenizer::new(parser_dialect(dialect), sql).tokenize() else {
+        return true;
+    };
+    let mut depth = 0usize;
+    for token in &tokens {
+        match token {
+            Token::LParen => depth += 1,
+            Token::RParen => depth = depth.saturating_sub(1),
+            Token::Word(word) if depth == 0 && word.quote_style.is_none() => {
+                match word.value.to_ascii_uppercase().as_str() {
+                    "DROP" | "ALTER" | "TRUNCATE" => return true,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    parse_statement(sql, dialect).as_ref().map_or_else(
+        || {
+            tokens.iter().any(|token| {
+                matches!(token, Token::Word(word) if word.quote_style.is_none()
+            && ["UPDATE", "DELETE"].iter().any(|v| word.value.eq_ignore_ascii_case(v)))
+            })
+        },
+        destructive_statement,
+    )
+}
+
+fn destructive_statement(statement: &Statement) -> bool {
+    match statement {
+        Statement::Update(update) => update.selection.is_none(),
+        Statement::Delete(delete) => delete.selection.is_none(),
+        Statement::Query(query) => destructive_query(query),
+        Statement::Explain {
+            statement,
+            analyze: true,
+            ..
+        } => destructive_statement(statement),
+        _ => false,
+    }
+}
+
+fn destructive_query(query: &Query) -> bool {
+    fn destructive_body(body: &SetExpr) -> bool {
+        match body {
+            SetExpr::Update(stmt) | SetExpr::Delete(stmt) => destructive_statement(stmt),
+            SetExpr::Query(query) => destructive_query(query),
+            SetExpr::SetOperation { left, right, .. } => {
+                destructive_body(left) || destructive_body(right)
+            }
+            _ => false,
+        }
+    }
+    query.with.as_ref().is_some_and(|with| {
+        with.cte_tables
+            .iter()
+            .any(|cte| destructive_query(&cte.query))
+    }) || destructive_body(&query.body)
 }
 
 fn kind_of(statement: &Statement) -> StatementKind {
@@ -105,6 +180,29 @@ fn kind_of(statement: &Statement) -> StatementKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identifies_destructive_statements_by_scope() {
+        for sql in [
+            "UPDATE items SET name = (SELECT name FROM t WHERE id = 1)",
+            "DELETE FROM items",
+            "DROP TABLE items",
+            "ALTER TABLE items ADD COLUMN flag int",
+            "TRUNCATE TABLE items",
+            "WITH removed AS (DELETE FROM items RETURNING *) SELECT * FROM removed",
+            "EXPLAIN ANALYZE DELETE FROM items",
+        ] {
+            assert!(is_destructive(sql, Dialect::Postgres), "{sql}");
+        }
+        for sql in [
+            "UPDATE items SET name = 'WHERE' WHERE id = 1",
+            "DELETE FROM items WHERE id = 1",
+            "SELECT 'DROP TABLE items', \"truncate\" FROM items",
+        ] {
+            assert!(!is_destructive(sql, Dialect::Postgres), "{sql}");
+        }
+        assert!(is_destructive("/*! DELETE */ FROM items", Dialect::Mysql));
+    }
 
     #[test]
     fn classifies_common_statements() {

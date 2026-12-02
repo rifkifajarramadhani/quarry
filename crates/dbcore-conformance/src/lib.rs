@@ -104,6 +104,7 @@ pub fn network_target(
             user: user.to_owned(),
             database: (!database.is_empty()).then(|| database.to_owned()),
             // Test containers serve plaintext; TLS checks set their own mode.
+            read_only: false,
             tls: TlsConfig {
                 mode: TlsMode::Disable,
                 ..TlsConfig::default()
@@ -347,4 +348,23 @@ pub fn scratch_name(prefix: &str) -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos());
     format!("{prefix}_{}_{nanos}", std::process::id())
+}
+
+/// Verifies server enforcement directly through the driver. A disposable
+/// target provides a writable schema for this probe.
+pub async fn check_network_read_only(target: &Target) {
+    let target = Target {
+        config: target.with_network(|cfg| cfg.read_only = true),
+        driver: target.driver.clone(),
+        password: target.password.clone(),
+    };
+    let mut reader = target.connect().await;
+    run_ok(reader.as_mut(), "SELECT 1").await;
+    let error = run(
+        reader.as_mut(),
+        "CREATE TABLE quarry_read_only_probe (id INT)",
+    )
+    .await
+    .expect_err("database must reject the write");
+    assert_eq!(error.sqlstate.as_deref(), Some("25006"), "{error}");
 }

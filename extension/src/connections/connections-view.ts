@@ -7,7 +7,7 @@ import {
   type SchemaNode,
   type SchemaNodeKind,
 } from "../protocol/generated";
-import { type Profile, profileDescription } from "./connection-store";
+import { environmentColors, type Profile, profileDescription } from "./connection-store";
 import type { Sessions } from "./sessions";
 
 export interface Entry {
@@ -93,19 +93,35 @@ export class ConnectionsView implements vscode.TreeDataProvider<Entry>, vscode.D
       return item;
     }
     item.contextValue = "profile";
-    item.description = profileDescription(profile);
+    const environment = profile.environment ?? "dev";
+    item.description = `${environment} · ${profile.readOnly ? "read only · " : ""}${profileDescription(profile)}`;
     const tls =
       profile.driver === "sqlite" ? undefined : (profile.config.tls?.mode ?? "verify-full");
     if (tls === undefined) {
-      item.iconPath = new vscode.ThemeIcon("database");
+      item.iconPath = new vscode.ThemeIcon(
+        "database",
+        new vscode.ThemeColor(environmentColors[environment]),
+      );
     } else if (tls === "verify-full") {
-      item.iconPath = new vscode.ThemeIcon("shield");
+      item.iconPath = new vscode.ThemeIcon(
+        "shield",
+        new vscode.ThemeColor(environmentColors[environment]),
+      );
     } else if (tls === "verify-ca") {
-      item.iconPath = new vscode.ThemeIcon("lock");
+      item.iconPath = new vscode.ThemeIcon(
+        "lock",
+        new vscode.ThemeColor(environmentColors[environment]),
+      );
     } else if (tls === "disable") {
-      item.iconPath = new vscode.ThemeIcon("warning", new vscode.ThemeColor("charts.yellow"));
+      item.iconPath = new vscode.ThemeIcon(
+        "warning",
+        new vscode.ThemeColor(environmentColors[environment]),
+      );
     } else {
-      item.iconPath = new vscode.ThemeIcon("unlock");
+      item.iconPath = new vscode.ThemeIcon(
+        "unlock",
+        new vscode.ThemeColor(environmentColors[environment]),
+      );
     }
     if (tls !== undefined) {
       item.tooltip = `TLS policy: ${tls}`;

@@ -105,6 +105,17 @@ export class CoreClient implements vscode.Disposable {
     return Boolean(this.instance?.ready && this.instance.client.isRunning());
   }
 
+  async requireQuerySafety(): Promise<void> {
+    const client = await this.ensureStarted();
+    const result = client.initializeResult;
+    if (result === undefined || !("querySafety" in result) || result["querySafety"] !== true) {
+      throw new CoreError(
+        "Update the Quarry core to use production query safeguards.",
+        "UNSUPPORTED_PROTOCOL",
+      );
+    }
+  }
+
   async request<R>(method: string, params: unknown, token?: vscode.CancellationToken): Promise<R> {
     const client = await this.ensureStarted();
     try {

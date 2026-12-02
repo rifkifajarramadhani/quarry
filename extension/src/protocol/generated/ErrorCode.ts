@@ -4,4 +4,4 @@
  * Stable error codes. The UI branches on these, never on message text.
  * Add codes; never rename them within a protocol major version.
  */
-export type ErrorCode = "AUTH_FAILED" | "NETWORK" | "TLS" | "TIMEOUT" | "SQL_ERROR" | "CANCELLED" | "SESSION_LOST" | "INTERNAL" | "INVALID_PARAMS" | "NOT_FOUND" | "UNSUPPORTED_PROTOCOL" | "METHOD_NOT_FOUND";
+export type ErrorCode = "AUTH_FAILED" | "NETWORK" | "TLS" | "TIMEOUT" | "SQL_ERROR" | "CANCELLED" | "SESSION_LOST" | "INTERNAL" | "CONFIRMATION_REQUIRED" | "INVALID_PARAMS" | "NOT_FOUND" | "UNSUPPORTED_PROTOCOL" | "METHOD_NOT_FOUND";

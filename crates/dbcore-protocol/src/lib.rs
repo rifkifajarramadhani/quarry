@@ -34,6 +34,7 @@ pub mod methods {
     pub const CONNECT: &str = "db/connect";
     pub const DISCONNECT: &str = "db/disconnect";
     pub const INTROSPECT: &str = "db/introspect";
+    pub const TRANSACTION: &str = "db/transaction";
     pub const EXECUTE: &str = "db/execute";
     pub const SPLIT: &str = "db/split";
     pub const QUERY_EVENT: &str = "db/queryEvent";

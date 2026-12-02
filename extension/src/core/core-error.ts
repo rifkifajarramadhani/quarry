@@ -9,6 +9,7 @@ const KNOWN_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "TIMEOUT",
   "SQL_ERROR",
   "CANCELLED",
+  "CONFIRMATION_REQUIRED",
   "SESSION_LOST",
   "INTERNAL",
   "INVALID_PARAMS",

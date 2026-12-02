@@ -20,6 +20,7 @@ fn target() -> Option<Target> {
 async fn shared_driver_contract() {
     let Some(target) = target() else { return };
     check_basics(&target).await;
+    dbcore_conformance::check_network_read_only(&target).await;
     check_sql_error(&target, true).await;
     check_connect_errors(&target).await;
 }

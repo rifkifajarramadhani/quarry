@@ -54,6 +54,7 @@ async fn verify(
                 .expect("fixture port"),
             user: USER.into(),
             database: Some(DATABASE.into()),
+            read_only: false,
             tls: TlsConfig {
                 mode: TlsMode::Disable,
                 ..TlsConfig::default()
@@ -63,6 +64,7 @@ async fn verify(
     };
     wait_for_fixture(&target).await;
     check_basics(&target).await;
+    dbcore_conformance::check_network_read_only(&target).await;
     check_sql_error(&target, true).await;
     check_connect_errors(&target).await;
     let mut conn = target.connect().await;
@@ -249,6 +251,7 @@ mv "$PGDATA/quarry-pg_hba.conf" "$PGDATA/pg_hba.conf"
                 .expect("fixture port"),
             database: Some(DATABASE.into()),
             user: USER.into(),
+            read_only: false,
             tls: TlsConfig {
                 mode: TlsMode::Disable,
                 ..TlsConfig::default()

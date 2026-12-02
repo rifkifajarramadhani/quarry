@@ -18,6 +18,7 @@ pub enum ErrorCode {
     Cancelled,
     SessionLost,
     Internal,
+    ConfirmationRequired,
     /// The request was malformed or asked for something the core refuses,
     /// such as a page larger than the limit.
     InvalidParams,
@@ -39,6 +40,7 @@ impl From<DomainCode> for ErrorCode {
             DomainCode::SqlError => Self::SqlError,
             DomainCode::Cancelled => Self::Cancelled,
             DomainCode::SessionLost => Self::SessionLost,
+            DomainCode::ConfirmationRequired => Self::ConfirmationRequired,
             DomainCode::Internal => Self::Internal,
         }
     }

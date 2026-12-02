@@ -396,6 +396,7 @@ impl Server {
                 version: env!("CARGO_PKG_VERSION").into(),
             },
             protocol_version: PROTOCOL_VERSION,
+            query_safety: Some(true),
             drivers: drivers.into_iter().map(convert::driver_name).collect(),
         })
     }
@@ -414,6 +415,19 @@ impl Server {
     async fn dispatch(&self, method: &str, params: Option<Value>) -> Result<Value, RpcError> {
         match method {
             methods::CONNECT => self.connect(params).await,
+            methods::TRANSACTION => {
+                let p: wire::TransactionParams = parse(params)?;
+                let action = match p.action {
+                    wire::TransactionAction::Begin => dbcore_engine::TransactionAction::Begin,
+                    wire::TransactionAction::Commit => dbcore_engine::TransactionAction::Commit,
+                    wire::TransactionAction::Rollback => dbcore_engine::TransactionAction::Rollback,
+                };
+                self.core()?
+                    .engine
+                    .transaction(&SessionId::from(p.session_id), action)
+                    .await?;
+                to_value(&wire::EmptyResult {})
+            }
             methods::SPLIT => {
                 let p: wire::SplitParams = parse(params)?;
                 let dialect = match p.driver {
@@ -522,10 +536,12 @@ impl Server {
                     .ok_or_else(|| RpcError::invalid_params("cursorOffset is outside the text"))?,
             },
         };
-        let execution =
-            self.core()?
-                .engine
-                .prepare_query(&SessionId::from(p.session_id), &p.sql, target)?;
+        let execution = self.core()?.engine.prepare_confirmed_query(
+            &SessionId::from(p.session_id),
+            &p.sql,
+            target,
+            p.confirm_destructive == Some(true) && p.destructive_confirmed != Some(true),
+        )?;
         let accepted = execution.accepted();
         let statements = text_ranges(&p.sql, accepted.statements.iter().cloned())?;
         let statement_range = wire::TextRange {

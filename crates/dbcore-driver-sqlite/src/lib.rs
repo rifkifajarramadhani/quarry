@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use dbcore_domain::{
     Capabilities, ConnectConfig, Credentials, DatabaseDriver, DbConnection, DbError, DriverKind,
 };
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, OpenFlags};
 
 use crate::connection::SqliteConnection;
@@ -58,6 +59,7 @@ impl DatabaseDriver for SqliteDriver {
             )));
         };
         let path = cfg.path.clone();
+        let read_only = cfg.read_only;
         let mut flags = OpenFlags::SQLITE_OPEN_NO_MUTEX;
         if cfg.read_only {
             flags |= OpenFlags::SQLITE_OPEN_READ_ONLY;
@@ -69,7 +71,20 @@ impl DatabaseDriver for SqliteDriver {
         }
 
         let conn = tokio::task::spawn_blocking(move || -> Result<Connection, DbError> {
-            let conn = Connection::open_with_flags(&path, flags).map_err(map_error)?;
+            let mut conn = Connection::open_with_flags(&path, flags).map_err(map_error)?;
+            if read_only {
+                conn.pragma_update(None, "query_only", true)
+                    .map_err(map_error)?;
+                conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+                    AuthAction::Attach { .. } => Authorization::Deny,
+                    AuthAction::Pragma {
+                        pragma_name,
+                        pragma_value: Some(_),
+                    } if pragma_name.eq_ignore_ascii_case("query_only") => Authorization::Deny,
+                    _ => Authorization::Allow,
+                }))
+                .map_err(map_error)?;
+            }
             conn.busy_timeout(BUSY_TIMEOUT).map_err(map_error)?;
             Ok(conn)
         })

@@ -63,6 +63,7 @@ fn initialize() {
     assert_golden(
         "initialize_result",
         &InitializeResult {
+            query_safety: None,
             capabilities: LspServerCapabilities {},
             server_info: ServerInfo {
                 name: "dbcored".into(),
@@ -110,6 +111,7 @@ fn connect_to_network_databases() {
     assert_eq!(
         params.config,
         ConnectConfig::Postgres(NetworkConnectConfig {
+            read_only: None,
             host: "db.example.com".into(),
             port: 5432,
             user: "app".into(),
@@ -147,6 +149,8 @@ fn execute_and_cancel() {
     assert_golden(
         "execute_params",
         &ExecuteParams {
+            confirm_destructive: None,
+            destructive_confirmed: None,
             session_id: "s-1".into(),
             sql: "SELECT 1;\nSELECT 2;".into(),
             cursor_offset: Some(12),

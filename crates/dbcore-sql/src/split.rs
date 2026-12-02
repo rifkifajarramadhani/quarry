@@ -176,7 +176,16 @@ impl<'a> Splitter<'a> {
                     self.skip_line_comment();
                 }
                 b'#' if self.dialect == Dialect::Mysql => self.skip_line_comment(),
-                b'/' if self.peek(1) == Some(b'*') => self.skip_block_comment(),
+                b'/' if self.peek(1) == Some(b'*') => {
+                    if self.dialect == Dialect::Mysql
+                        && (self.sql[self.pos..].starts_with("/*!")
+                            || self.sql[self.pos..].starts_with("/*M!"))
+                    {
+                        self.token(Self::skip_block_comment);
+                    } else {
+                        self.skip_block_comment();
+                    }
+                }
                 b'\'' => {
                     let _ = self.resolve_pending(None);
                     self.token(|s| s.skip_string(b'\'', s.has_backslash_strings(), true));

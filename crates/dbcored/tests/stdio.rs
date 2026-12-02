@@ -711,3 +711,84 @@ fn network_cancel_rpc(driver: &str, env: &str, sql: &str, observer_sql: &str) {
         "secret leaked to stderr"
     );
 }
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn guarded_sqlite_execution_and_manual_transactions() {
+    let dir = tempfile::tempdir().expect("database dir");
+    let mut core = Core::spawn();
+    core.initialize();
+    let path = dir.path().join("manual.db");
+    let session = core.result(
+        "db/connect",
+        json!({
+            "profileId": "manual",
+            "config": {"driver": "sqlite", "path": path, "createIfMissing": true}
+        }),
+    )["sessionId"]
+        .clone();
+    fn execute(core: &mut Core, session: &Value, sql: &str) -> Value {
+        let query = core.result("db/execute", json!({"sessionId": session, "sql": sql}));
+        core.outcome(query["queryId"].as_str().expect("query id"))
+    }
+    assert_eq!(
+        execute(&mut core, &session, "CREATE TABLE items (id INT)")["kind"],
+        "finished"
+    );
+    core.result(
+        "db/transaction",
+        json!({"sessionId": session, "action":"begin"}),
+    );
+    assert_eq!(
+        execute(&mut core, &session, "INSERT INTO items VALUES (1)")["kind"],
+        "finished"
+    );
+    core.result(
+        "db/transaction",
+        json!({"sessionId": session, "action":"rollback"}),
+    );
+    core.result(
+        "db/transaction",
+        json!({"sessionId": session, "action":"begin"}),
+    );
+    assert_eq!(
+        execute(&mut core, &session, "INSERT INTO items VALUES (2)")["kind"],
+        "finished"
+    );
+    core.result(
+        "db/transaction",
+        json!({"sessionId": session, "action":"commit"}),
+    );
+    assert_eq!(core.error_code("db/execute", json!({
+        "sessionId": session, "sql": "SELECT 1; DELETE FROM items", "confirmDestructive": true
+    })), "CONFIRMATION_REQUIRED");
+    let safe = core.result(
+        "db/execute",
+        json!({
+            "sessionId": session, "sql": "SELECT id FROM items; DELETE FROM items",
+            "cursorOffset": 1, "confirmDestructive": true,
+        }),
+    );
+    let done = core.outcome(safe["queryId"].as_str().expect("query id"));
+    let rows = core.result(
+        "db/fetchRows",
+        json!({"resultId": done["resultId"], "offset": 0, "limit": 10}),
+    );
+    assert_eq!(rows["rows"], json!([[2]]));
+    let reader = core.result(
+        "db/connect",
+        json!({
+            "profileId": "read-only",
+            "config": {"driver": "sqlite", "path": path, "readOnly": true}
+        }),
+    )["sessionId"]
+        .clone();
+    // Drive the real database without requesting classification.
+    assert_eq!(
+        execute(&mut core, &reader, "REPLACE INTO items VALUES (3)")["error"]["code"],
+        "SQL_ERROR"
+    );
+    core.call("shutdown", Value::Null);
+    core.notify("exit", Value::Null);
+    assert_eq!(core.finish().0, 0);
+}

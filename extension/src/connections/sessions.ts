@@ -1,8 +1,14 @@
 import { basename } from "node:path";
 import * as vscode from "vscode";
 import type { CoreClient } from "../core/core-client";
-import { CoreError } from "../core/core-error";
-import type { ConnectParams, ConnectResult, DisconnectParams } from "../protocol/generated";
+import { CoreError, toCoreError } from "../core/core-error";
+import type {
+  ConnectParams,
+  ConnectResult,
+  DisconnectParams,
+  TransactionAction,
+  TransactionParams,
+} from "../protocol/generated";
 import { Methods } from "../protocol/generated";
 
 import type { ConnectionStore, Profile, SqliteProfile } from "./connection-store";
@@ -17,6 +23,9 @@ export class Sessions implements vscode.Disposable {
   private readonly bound = new vscode.EventEmitter<void>();
   readonly onDidBind = this.bound.event;
   private readonly live = new Map<string, string>();
+  private readonly openTransactions = new Set<string>();
+  private readonly changingTransactions = new Set<string>();
+  private readonly closing = new Set<string>();
   private readonly connecting = new Map<string, Promise<string>>();
 
   constructor(
@@ -88,6 +97,9 @@ export class Sessions implements vscode.Disposable {
 
   /** Returns the live session for a profile, connecting when needed. */
   async session(profile: Profile, options: { createIfMissing?: boolean } = {}): Promise<string> {
+    if (this.closing.has(profile.id)) {
+      throw new CoreError("The connection is closing.", "SESSION_LOST");
+    }
     const existing = this.live.get(profile.id);
     if (existing !== undefined) {
       return existing;
@@ -102,6 +114,7 @@ export class Sessions implements vscode.Disposable {
             throw new CoreError("The core restarted while connecting.", "SESSION_LOST");
           }
           this.live.set(profile.id, id);
+          this.bound.fire();
           return id;
         })
         .finally(() => {
@@ -120,6 +133,8 @@ export class Sessions implements vscode.Disposable {
     for (const [profileId, id] of this.live) {
       if (id === sessionId) {
         this.live.delete(profileId);
+        this.openTransactions.delete(sessionId);
+        this.bound.fire();
       }
     }
   }
@@ -130,21 +145,79 @@ export class Sessions implements vscode.Disposable {
       .map((id) => this.profile(id))
       .filter((p): p is Profile => p !== undefined);
     this.live.clear();
+    this.openTransactions.clear();
+    this.bound.fire();
     this.connecting.clear();
     return lost;
   }
 
-  async closeProfile(profileId: string): Promise<void> {
-    this.connecting.delete(profileId);
+  hasOpenTransaction(profileId: string): boolean {
     const id = this.live.get(profileId);
-    if (id !== undefined) {
-      this.live.delete(profileId);
-      const params: DisconnectParams = { sessionId: id };
-      try {
-        await this.core.request(Methods.disconnect, params);
-      } catch {
-        // Core may already be stopped or unreachable; still allow profile edits/deletes.
+    return id !== undefined && this.openTransactions.has(id);
+  }
+
+  async changeTransaction(profile: Profile, action: TransactionAction): Promise<void> {
+    if (this.changingTransactions.has(profile.id) || this.closing.has(profile.id)) {
+      throw new CoreError("Wait for the connection operation to finish.", "INVALID_PARAMS");
+    }
+    this.changingTransactions.add(profile.id);
+    try {
+      const id = action === "begin" ? await this.session(profile) : this.live.get(profile.id);
+      if (id === undefined) {
+        return;
       }
+      const params: TransactionParams = { sessionId: id, action };
+      try {
+        await this.core.request(Methods.transaction, params);
+      } catch (error) {
+        if (toCoreError(error).code === "SESSION_LOST") {
+          this.forget(id);
+        }
+        throw error;
+      }
+      if (this.live.get(profile.id) === id) {
+        if (action === "begin") {
+          this.openTransactions.add(id);
+        } else {
+          this.openTransactions.delete(id);
+        }
+        this.bound.fire();
+      }
+    } finally {
+      this.changingTransactions.delete(profile.id);
+    }
+  }
+
+  async closeProfile(profileId: string): Promise<boolean> {
+    if (this.changingTransactions.has(profileId) || this.closing.has(profileId)) {
+      void vscode.window.showWarningMessage("Wait for the connection operation to finish.");
+      return false;
+    }
+    this.closing.add(profileId);
+    try {
+      const id = this.live.get(profileId);
+      if (
+        id !== undefined &&
+        this.openTransactions.has(id) &&
+        (await vscode.window.showWarningMessage(
+          "Disconnect and roll back the open transaction?",
+          { modal: true },
+          "Disconnect and Roll Back",
+        )) !== "Disconnect and Roll Back"
+      ) {
+        return false;
+      }
+      this.connecting.delete(profileId);
+      if (id !== undefined) {
+        this.forget(id);
+        const params: DisconnectParams = { sessionId: id };
+        if (this.core.isRunning) {
+          await this.core.request(Methods.disconnect, params);
+        }
+      }
+      return true;
+    } finally {
+      this.closing.delete(profileId);
     }
   }
 
@@ -159,14 +232,22 @@ export class Sessions implements vscode.Disposable {
       profileId: profile.id,
       config:
         profile.driver === "sqlite"
-          ? { driver: "sqlite", path: profile.path, createIfMissing }
-          : { driver: profile.driver, ...profile.config },
+          ? {
+              driver: "sqlite",
+              path: profile.path,
+              createIfMissing,
+              readOnly: profile.readOnly ?? false,
+            }
+          : { driver: profile.driver, ...profile.config, readOnly: profile.readOnly ?? false },
     };
     if (profile.driver !== "sqlite") {
       const password = await this.store.password(profile.id);
       if (password !== undefined) {
         params.secret = password;
       }
+    }
+    if (profile.readOnly) {
+      await this.core.requireQuerySafety();
     }
     const result = await this.core.request<ConnectResult>(Methods.connect, params);
     return result.sessionId;

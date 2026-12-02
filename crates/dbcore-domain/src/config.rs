@@ -63,6 +63,7 @@ pub struct NetworkConfig {
     /// The database to open. `None` uses the server's default for the user.
     pub database: Option<String>,
     pub tls: TlsConfig,
+    pub read_only: bool,
 }
 
 /// How a driver secures the connection.
@@ -179,6 +180,7 @@ mod tests {
             port: 5432,
             user: "app".into(),
             database: Some("app".into()),
+            read_only: false,
             tls: TlsConfig::default(),
         });
         assert_eq!(pg.driver(), DriverKind::Postgres);

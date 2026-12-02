@@ -8,7 +8,7 @@ import type { Sessions } from "../connections/sessions";
 import type { CoreClient } from "../core/core-client";
 import { toCoreError } from "../core/core-error";
 import { resolveCoreHostPath } from "../core/host-path";
-import { type ExecuteResult, Methods } from "../protocol/generated";
+import { type ExecuteParams, type ExecuteResult, Methods } from "../protocol/generated";
 import type { ResultsPanel } from "../results/results-panel";
 import { buildExecuteParams, statementPreview } from "./execute-params";
 import type { HistoryEntry, HistoryStore } from "./history-store";
@@ -238,7 +238,10 @@ export class QueryRunner implements vscode.Disposable {
     const timestamp = new Date().toISOString();
     this.results.beginExecute();
     try {
-      const accepted = await this.core.request<ExecuteResult>(Methods.execute, params);
+      const accepted = await this.executeWithConfirmation(profile, document.uri, params);
+      if (accepted === undefined) {
+        return;
+      }
       const executedSql =
         params.cursorOffset === undefined
           ? params.sql
@@ -282,6 +285,43 @@ export class QueryRunner implements vscode.Disposable {
       this.results.endExecute();
     }
     await this.results.reveal();
+  }
+
+  private async executeWithConfirmation(
+    profile: Profile,
+    uri: vscode.Uri,
+    params: ExecuteParams,
+  ): Promise<ExecuteResult | undefined> {
+    const policy = vscode.workspace
+      .getConfiguration("dbclient", uri)
+      .get<string>("confirmDestructive", "productionOnly");
+    const request: ExecuteParams = {
+      ...params,
+      confirmDestructive:
+        policy === "always" || (policy !== "never" && profile.environment === "production"),
+    };
+    if (request.confirmDestructive) {
+      await this.core.requireQuerySafety();
+    }
+    try {
+      return await this.core.request<ExecuteResult>(Methods.execute, request);
+    } catch (error) {
+      if (toCoreError(error).code !== "CONFIRMATION_REQUIRED") {
+        throw error;
+      }
+      const decision = await vscode.window.showWarningMessage(
+        `Run potentially destructive SQL on ${profile.label} (${profile.environment ?? "dev"})?`,
+        { modal: true, detail: "Quarry will run the SQL captured when you invoked the command." },
+        "Run SQL",
+      );
+      if (decision === "Run SQL") {
+        return this.core.request<ExecuteResult>(Methods.execute, {
+          ...request,
+          destructiveConfirmed: true,
+        });
+      }
+      return undefined;
+    }
   }
 
   private recordHistory(

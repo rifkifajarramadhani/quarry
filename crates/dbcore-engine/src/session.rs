@@ -166,6 +166,8 @@ struct MetadataConnection {
 }
 
 struct SessionControl {
+    driver: DriverKind,
+    manual_transaction: AtomicBool,
     /// The query the actor is running. Cancel checks it under this lock so it
     /// never interrupts a different query that started in the meantime.
     running: tokio::sync::Mutex<Option<RunningQuery>>,
@@ -187,7 +189,15 @@ struct QueryControl {
     cancelled: AtomicBool,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum TransactionAction {
+    Begin,
+    Commit,
+    Rollback,
+}
+
 enum Command {
+    Transaction(TransactionAction, oneshot::Sender<Result<(), DbError>>),
     Execute(Job),
     Close(oneshot::Sender<()>),
 }
@@ -266,6 +276,8 @@ impl SessionManager {
             capabilities: driver.capabilities(),
         };
         let control = Arc::new(SessionControl {
+            driver: kind,
+            manual_transaction: AtomicBool::new(false),
             running: tokio::sync::Mutex::new(None),
             closing: AtomicBool::new(false),
             closed: Mutex::new(false),
@@ -415,11 +427,32 @@ impl SessionManager {
         sql: &str,
         target: ExecTarget,
     ) -> Result<PreparedExecution, EngineError> {
+        self.prepare_confirmed_query(session_id, sql, target, false)
+    }
+
+    pub fn prepare_confirmed_query(
+        &self,
+        session_id: &SessionId,
+        sql: &str,
+        target: ExecTarget,
+        needs_confirmation: bool,
+    ) -> Result<PreparedExecution, EngineError> {
         let handle = lock(&self.shared.sessions)
             .get(session_id)
             .cloned()
             .ok_or_else(|| EngineError::SessionNotFound(session_id.to_string()))?;
         let ranges = resolve_statements(sql, target, handle.dialect)?;
+        if needs_confirmation
+            && ranges
+                .iter()
+                .any(|r| dbcore_sql::is_destructive(&sql[r.clone()], handle.dialect))
+        {
+            return Err(DbError::new(
+                ErrorCode::ConfirmationRequired,
+                "the selected SQL contains a potentially destructive statement",
+            )
+            .into());
+        }
         let statements = ranges
             .iter()
             .map(|r| Statement::new(&sql[r.clone()]))
@@ -460,6 +493,33 @@ impl SessionManager {
             session_control: handle.control,
             shared: self.shared.clone(),
         })
+    }
+
+    pub async fn transaction(
+        &self,
+        session_id: &SessionId,
+        action: TransactionAction,
+    ) -> Result<(), EngineError> {
+        let handle = lock(&self.shared.sessions)
+            .get(session_id)
+            .cloned()
+            .ok_or_else(|| EngineError::SessionNotFound(session_id.to_string()))?;
+        let (reply, received) = oneshot::channel();
+        handle
+            .commands
+            .try_send(Command::Transaction(action, reply))
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => {
+                    EngineError::InvalidRequest("the session queue is full".into())
+                }
+                mpsc::error::TrySendError::Closed(_) => {
+                    EngineError::SessionNotFound(session_id.to_string())
+                }
+            })?;
+        received
+            .await
+            .map_err(|_| EngineError::SessionNotFound(session_id.to_string()))??;
+        Ok(())
     }
 
     /// Cancels a query. Safe to repeat, and a no-op for finished or unknown
@@ -571,6 +631,23 @@ async fn run_session(
                     break None;
                 }
             }
+            Command::Transaction(action, reply) => {
+                let result = AssertUnwindSafe(run_transaction(conn.as_mut(), action, &control))
+                    .catch_unwind()
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(DbError::session_lost(
+                            "transaction control failed; reconnect to continue",
+                        ))
+                    });
+                let lost = result
+                    .as_ref()
+                    .is_err_and(|error| error.code == ErrorCode::SessionLost);
+                let _ = reply.send(result);
+                if lost {
+                    break None;
+                }
+            }
             Command::Close(done) => break Some(done),
         }
     };
@@ -596,6 +673,7 @@ async fn run_session(
                 lock(&shared.queries).remove(&job.query_id);
                 drained_jobs.push(job.query_id);
             }
+            Command::Transaction(_, _) => {}
             Command::Close(done) => extra_close.push(done),
         }
     }
@@ -636,6 +714,61 @@ async fn run_session(
     }
 }
 
+async fn run_transaction(
+    conn: &mut dyn DbConnection,
+    action: TransactionAction,
+    control: &SessionControl,
+) -> Result<(), DbError> {
+    if control.closing.load(Ordering::SeqCst) {
+        return Err(DbError::session_lost("the session was closed"));
+    }
+    let open = control.manual_transaction.load(Ordering::SeqCst);
+    let sql = match (action, open, control.driver) {
+        (TransactionAction::Begin, false, DriverKind::Mysql) => "SET autocommit = 0",
+        (TransactionAction::Begin, false, _) => "BEGIN",
+        (TransactionAction::Commit, true, _) => "COMMIT",
+        (TransactionAction::Rollback, true, _) => "ROLLBACK",
+        (TransactionAction::Begin, true, _) => {
+            return Err(DbError::sql("a manual transaction is already open", None));
+        }
+        _ => return Err(DbError::sql("no manual transaction is open", None)),
+    };
+    if matches!(action, TransactionAction::Commit) && control.driver == DriverKind::Postgres {
+        // Postgres otherwise accepts COMMIT on an aborted transaction and rolls it back.
+        conn.execute_query(&Statement::new("SELECT 1"), &mut DiscardRows)
+            .await?;
+    }
+    let already_rolled_back =
+        matches!(action, TransactionAction::Rollback) && conn.is_transaction_open() == Some(false);
+    if !already_rolled_back {
+        conn.execute_query(&Statement::new(sql), &mut DiscardRows)
+            .await?;
+    }
+    if open && control.driver == DriverKind::Mysql {
+        conn.execute_query(&Statement::new("SET autocommit = 1"), &mut DiscardRows)
+            .await
+            .map_err(|_| {
+                DbError::session_lost(
+                    "transaction ended, but restoring autocommit failed; reconnect to continue",
+                )
+            })?;
+    }
+    control.manual_transaction.store(!open, Ordering::SeqCst);
+    Ok(())
+}
+
+struct DiscardRows;
+
+#[async_trait]
+impl RowSink for DiscardRows {
+    async fn columns(&mut self, _: Vec<ColumnMeta>) -> Result<(), SinkError> {
+        Ok(())
+    }
+    async fn row(&mut self, _: ResultRow) -> Result<(), SinkError> {
+        Ok(())
+    }
+}
+
 /// Statements longer than this are not classified: parsing them would
 /// delay the script for a label nobody needs.
 const MAX_CLASSIFY_BYTES: usize = 64 * 1024;
@@ -662,7 +795,38 @@ async fn run_job(
     let mut affected: Option<u64> = None;
     let mut truncated = false;
 
+    let manual = control.manual_transaction.load(Ordering::SeqCst);
     for (index, statement) in job.statements.iter().enumerate() {
+        let kind = if statement.sql.len() <= MAX_CLASSIFY_BYTES || manual {
+            dbcore_sql::classify(&statement.sql, job.dialect)
+        } else {
+            StatementKind::Unknown
+        };
+        if manual {
+            let error = if conn.is_transaction_open() == Some(false) {
+                Some("the database rolled back this transaction; use Rollback to leave manual mode")
+            } else if kind == StatementKind::Tx
+                || kind == StatementKind::Unknown
+                || (kind == StatementKind::Ddl && control.driver == DriverKind::Mysql)
+            {
+                Some(
+                    "this statement cannot run in a manual transaction; use the transaction controls first",
+                )
+            } else {
+                None
+            };
+            if let Some(message) = error {
+                shared.emit(
+                    &job.query_id,
+                    QueryEventKind::Failed {
+                        error: DbError::sql(message, None),
+                        elapsed: started.elapsed(),
+                        statement: Some(index),
+                    },
+                );
+                return;
+            }
+        }
         let cancel = match admit(conn, job, control).await {
             Ok(cancel) => cancel,
             Err(error) => {
@@ -684,11 +848,6 @@ async fn run_job(
         if index == 0 {
             shared.emit(&job.query_id, QueryEventKind::Started);
         }
-        let kind = if statement.sql.len() <= MAX_CLASSIFY_BYTES {
-            dbcore_sql::classify(&statement.sql, job.dialect)
-        } else {
-            StatementKind::Unknown
-        };
         shared.emit(
             &job.query_id,
             QueryEventKind::StatementStarted {

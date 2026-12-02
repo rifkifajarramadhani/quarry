@@ -44,4 +44,6 @@ export type { StatementKind } from "./StatementKind";
 export type { TextRange } from "./TextRange";
 export type { TlsMode } from "./TlsMode";
 export type { TlsSettings } from "./TlsSettings";
+export type { TransactionAction } from "./TransactionAction";
+export type { TransactionParams } from "./TransactionParams";
 export type { TruncatedText } from "./TruncatedText";

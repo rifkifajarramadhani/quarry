@@ -1,14 +1,21 @@
 import type { Memento, SecretStorage } from "vscode";
 import type { NetworkConnectConfig } from "../protocol/generated";
 
-export interface SqliteProfile {
+export type Environment = "dev" | "staging" | "production";
+
+interface ProfileOptions {
+  environment?: Environment;
+  readOnly?: boolean;
+}
+
+export interface SqliteProfile extends ProfileOptions {
   id: string;
   driver: "sqlite";
   path: string;
   label: string;
 }
 
-export interface NetworkProfile {
+export interface NetworkProfile extends ProfileOptions {
   id: string;
   driver: "postgres" | "mysql";
   config: NetworkConnectConfig;
@@ -16,6 +23,12 @@ export interface NetworkProfile {
 }
 
 export type Profile = SqliteProfile | NetworkProfile;
+export const environmentColors: Record<Environment, string> = {
+  dev: "charts.green",
+  staging: "charts.yellow",
+  production: "charts.red",
+};
+
 const PROFILES_KEY = "dbclient.profiles";
 
 export function profileDescription(profile: Profile): string {

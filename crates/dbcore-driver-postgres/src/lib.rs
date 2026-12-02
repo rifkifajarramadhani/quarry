@@ -98,6 +98,9 @@ impl DatabaseDriver for PostgresDriver {
             .await
             .map_err(|err| map_error(&err, credentials.password()))?;
         let conn = PostgresConnection::start(client, connection, tls, credentials).await?;
+        if cfg.read_only {
+            conn.set_read_only().await?;
+        }
         tracing::debug!(
             driver = "postgres",
             tls = cfg.tls.mode.as_str(),

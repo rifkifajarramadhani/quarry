@@ -1,6 +1,8 @@
 import * as vscode from "vscode";
+import { environmentColors } from "../connections/connection-store";
 import type { Sessions } from "../connections/sessions";
 import type { CoreClient } from "../core/core-client";
+import { toCoreError } from "../core/core-error";
 import { Methods, type SplitParams, type TextRange } from "../protocol/generated";
 import type { ResultsPanel } from "../results/results-panel";
 import { type QueryRunner, RUN_LENS_COMMAND } from "./query-runner";
@@ -71,6 +73,31 @@ export function queryStatus(
     10,
   );
   item.name = "Quarry connection and query";
+  const begin = vscode.window.createStatusBarItem(
+    "dbclient.beginTransaction",
+    vscode.StatusBarAlignment.Left,
+    9,
+  );
+  const commit = vscode.window.createStatusBarItem(
+    "dbclient.commitTransaction",
+    vscode.StatusBarAlignment.Left,
+    8,
+  );
+  const rollback = vscode.window.createStatusBarItem(
+    "dbclient.rollbackTransaction",
+    vscode.StatusBarAlignment.Left,
+    7,
+  );
+  begin.text = "$(play) Begin";
+  begin.tooltip = "Begin a manual transaction";
+  begin.command = "dbclient.beginTransaction";
+  commit.text = "$(warning) Commit";
+  commit.tooltip = "Commit the open transaction";
+  commit.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground");
+  commit.command = "dbclient.commitTransaction";
+  rollback.text = "$(discard) Rollback";
+  rollback.tooltip = "Roll back the open transaction";
+  rollback.command = "dbclient.rollbackTransaction";
   let running: string | undefined;
   let startedAt = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -87,6 +114,22 @@ export function queryStatus(
       }
     }
     const profile = editor && sessions.boundProfile(editor.document.uri);
+    const environment = profile?.environment ?? "dev";
+    item.color = profile ? new vscode.ThemeColor(environmentColors[environment]) : undefined;
+    const open = profile && sessions.hasOpenTransaction(profile.id);
+    if (open) {
+      begin.hide();
+      commit.show();
+      rollback.show();
+    } else {
+      commit.hide();
+      rollback.hide();
+      if (profile) {
+        begin.show();
+      } else {
+        begin.hide();
+      }
+    }
     if (running) {
       const elapsed = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
       item.text = `$(sync~spin) ${profile?.label ?? "Quarry"} · ${elapsed}s`;
@@ -94,7 +137,7 @@ export function queryStatus(
       item.command = "dbclient.cancelQuery";
       item.show();
     } else if (profile) {
-      item.text = `$(database) ${profile.label}`;
+      item.text = `$(database) ${profile.label} · ${environment}${profile.readOnly ? " · read only" : ""}`;
       item.tooltip = "Active Quarry connection (click to switch)";
       item.command = "dbclient.selectConnection";
       item.show();
@@ -110,6 +153,22 @@ export function queryStatus(
   refresh();
   return vscode.Disposable.from(
     item,
+    begin,
+    commit,
+    rollback,
+    ...(["begin", "commit", "rollback"] as const).map((action) =>
+      vscode.commands.registerCommand(`dbclient.${action}Transaction`, async () => {
+        const document = vscode.window.activeTextEditor?.document;
+        const profile = document && sessions.boundProfile(document.uri);
+        if (profile) {
+          try {
+            await sessions.changeTransaction(profile, action);
+          } catch (error) {
+            void vscode.window.showErrorMessage(toCoreError(error).message);
+          }
+        }
+      }),
+    ),
     vscode.window.onDidChangeActiveTextEditor(refresh),
     sessions.onDidBind(refresh),
     results.onDidChangeQuery(refresh),
