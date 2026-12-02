@@ -60,7 +60,8 @@ outcomes before closing the clean install gate.
 ## Recover a partial publication
 
 The publish job stages the seven VSIX files and `SHA256SUMS` in a draft
-GitHub Release. Both registries receive those exact files. A retry verifies
+GitHub Release. Both registries receive those exact files. An existing
+registry version fails the first publication attempt. A retry verifies
 the staged checksums, skips versions already uploaded, and publishes the
 GitHub Release after both registries succeed. If the draft has an incomplete
 asset set, complete the staged set from the same successful build before

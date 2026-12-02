@@ -90,6 +90,7 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft > release-state; then
             gh release download "$GITHUB_REF_NAME" --dir staged --pattern '*.vsix' --pattern SHA256SUMS
             draft="$(cat release-state)"
+            retry=true
           else
             (
               cd incoming
@@ -100,24 +101,32 @@ jobs:
             done
             gh release create "$GITHUB_REF_NAME" staged/* --verify-tag --draft --generate-notes
             draft=true
+            retry=false
           fi
           (
             cd staged
             sha256sum "${packages[@]}" | cmp SHA256SUMS -
             test "$(find . -maxdepth 1 -name '*.vsix' | wc -l)" -eq 7
           )
-          printf 'draft=%s\n' "$draft" >> "$GITHUB_OUTPUT"
+          printf 'draft=%s\nretry=%s\n' "$draft" "$retry" >> "$GITHUB_OUTPUT"
       - name: Publish to VS Code Marketplace
         if: steps.stage.outputs.draft == 'true'
-        run: pnpm --dir extension exec vsce publish --oidc --skip-duplicate --packagePath "$PWD"/staged/*.vsix
+        env:
+          RETRY: ${{ steps.stage.outputs.retry }}
+        run: |
+          options=(--oidc)
+          if [[ "$RETRY" == true ]]; then options+=(--skip-duplicate); fi
+          pnpm --dir extension exec vsce publish "${options[@]}" --packagePath "$PWD"/staged/*.vsix
       - name: Publish to Open VSX
         if: steps.stage.outputs.draft == 'true'
         env:
           OVSX_PAT: ${{ secrets.OVSX_BOOTSTRAP_PAT }}
+          RETRY: ${{ steps.stage.outputs.retry }}
         run: |
-          auth=(--trusted-publishing)
-          if [[ -n "$OVSX_PAT" ]]; then auth=(); fi
-          pnpm --dir extension exec ovsx publish "${auth[@]}" --skip-duplicate --packagePath "$PWD"/staged/*.vsix
+          options=()
+          if [[ -z "$OVSX_PAT" ]]; then options+=(--trusted-publishing); fi
+          if [[ "$RETRY" == true ]]; then options+=(--skip-duplicate); fi
+          pnpm --dir extension exec ovsx publish "${options[@]}" --packagePath "$PWD"/staged/*.vsix
       - name: Publish the GitHub Release
         if: steps.stage.outputs.draft == 'true'
         env:

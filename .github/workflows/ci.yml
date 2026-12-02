@@ -197,8 +197,9 @@ jobs:
         run: |
           $package = Get-Item quarry-win32-x64-*.vsix
           python -m zipfile -e $package.FullName "$env:RUNNER_TEMP/quarry-signed"
-          if ((Get-AuthenticodeSignature "$env:RUNNER_TEMP/quarry-signed/extension/bin/dbcored.exe").Status -ne 'Valid') {
-            throw "Invalid signature on the packaged sidecar."
+          $signature = Get-AuthenticodeSignature "$env:RUNNER_TEMP/quarry-signed/extension/bin/dbcored.exe"
+          if ($signature.Status -ne 'Valid' -or $null -eq $signature.TimeStamperCertificate) {
+            throw "The packaged sidecar needs a valid timestamped signature."
           }
       - name: Run SQLite and SSH end to end in VS Code
         if: matrix.target == 'linux-x64'
@@ -232,7 +233,8 @@ jobs:
           $package = Get-Item signed/quarry-win32-arm64-*.vsix
           python -m zipfile -e $package.FullName "$env:RUNNER_TEMP/quarry-signed"
           $binary = "$env:RUNNER_TEMP/quarry-signed/extension/bin/dbcored.exe"
-          if ((Get-AuthenticodeSignature $binary).Status -ne 'Valid') {
-            throw "Invalid signature on the packaged sidecar."
+          $signature = Get-AuthenticodeSignature $binary
+          if ($signature.Status -ne 'Valid' -or $null -eq $signature.TimeStamperCertificate) {
+            throw "The packaged sidecar needs a valid timestamped signature."
           }
           node extension/scripts/smoke-core.mjs $binary
