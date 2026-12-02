@@ -40,6 +40,8 @@ export type { SchemaNodeKind } from "./SchemaNodeKind";
 export type { ServerInfo } from "./ServerInfo";
 export type { SplitParams } from "./SplitParams";
 export type { SqliteConnectConfig } from "./SqliteConnectConfig";
+export type { SshAuthentication } from "./SshAuthentication";
+export type { SshSettings } from "./SshSettings";
 export type { StatementKind } from "./StatementKind";
 export type { TextRange } from "./TextRange";
 export type { TlsMode } from "./TlsMode";

@@ -166,6 +166,7 @@ struct MetadataConnection {
 }
 
 struct SessionControl {
+    resource: Mutex<Option<Box<dyn Send>>>,
     driver: DriverKind,
     manual_transaction: AtomicBool,
     /// The query the actor is running. Cancel checks it under this lock so it
@@ -248,6 +249,17 @@ impl SessionManager {
         config: ConnectConfig,
         credentials: Credentials,
     ) -> Result<SessionInfo, EngineError> {
+        self.connect_with_resource(config, credentials, None).await
+    }
+
+    /// Holds a transport resource until the session and its cancellation and
+    /// metadata channels have finished with it.
+    pub async fn connect_with_resource(
+        &self,
+        config: ConnectConfig,
+        credentials: Credentials,
+        resource: Option<Box<dyn Send>>,
+    ) -> Result<SessionInfo, EngineError> {
         let kind = config.driver();
         let driver = self
             .registry
@@ -276,6 +288,7 @@ impl SessionManager {
             capabilities: driver.capabilities(),
         };
         let control = Arc::new(SessionControl {
+            resource: Mutex::new(resource),
             driver: kind,
             manual_transaction: AtomicBool::new(false),
             running: tokio::sync::Mutex::new(None),
@@ -387,6 +400,7 @@ impl SessionManager {
             cancellation
         })
         .await;
+        lock(&handle.control.resource).take();
         if outcome.is_err() {
             // Ensure spill files for this session are freed even if the driver
             // hung during close.
@@ -683,6 +697,7 @@ async fn run_session(
     let dispose_id = session_id.clone();
     let _ = tokio::task::spawn_blocking(move || store.dispose_session(&dispose_id)).await;
     drop(conn);
+    lock(&control.resource).take();
     if let Some((query_id, elapsed)) = panicked {
         shared.emit(
             &query_id,

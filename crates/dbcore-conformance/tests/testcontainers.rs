@@ -54,6 +54,7 @@ async fn verify(
                 .expect("fixture port"),
             user: USER.into(),
             database: Some(DATABASE.into()),
+            forward_address: None,
             read_only: false,
             tls: TlsConfig {
                 mode: TlsMode::Disable,
@@ -251,6 +252,7 @@ mv "$PGDATA/quarry-pg_hba.conf" "$PGDATA/pg_hba.conf"
                 .expect("fixture port"),
             database: Some(DATABASE.into()),
             user: USER.into(),
+            forward_address: None,
             read_only: false,
             tls: TlsConfig {
                 mode: TlsMode::Disable,

@@ -105,12 +105,12 @@ export class CoreClient implements vscode.Disposable {
     return Boolean(this.instance?.ready && this.instance.client.isRunning());
   }
 
-  async requireQuerySafety(): Promise<void> {
+  async requireFeature(feature: "querySafety" | "sshTunnels"): Promise<void> {
     const client = await this.ensureStarted();
     const result = client.initializeResult;
-    if (result === undefined || !("querySafety" in result) || result["querySafety"] !== true) {
+    if (result?.[feature] !== true) {
       throw new CoreError(
-        "Update the Quarry core to use production query safeguards.",
+        "Update the Quarry core to use this connection feature.",
         "UNSUPPORTED_PROTOCOL",
       );
     }

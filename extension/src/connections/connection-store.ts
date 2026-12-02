@@ -1,5 +1,5 @@
 import type { Memento, SecretStorage } from "vscode";
-import type { NetworkConnectConfig } from "../protocol/generated";
+import type { NetworkConnectConfig, SshSettings } from "../protocol/generated";
 
 export type Environment = "dev" | "staging" | "production";
 
@@ -19,6 +19,7 @@ export interface NetworkProfile extends ProfileOptions {
   id: string;
   driver: "postgres" | "mysql";
   config: NetworkConnectConfig;
+  ssh?: SshSettings;
   label: string;
 }
 
@@ -67,10 +68,26 @@ export class ConnectionStore {
     return this.cached;
   }
 
-  save(profile: Profile, password?: string): Promise<void> {
+  save(profile: Profile, password?: string, sshSecret?: string): Promise<void> {
     return this.write(async () => {
       if (password !== undefined) {
         await this.secrets.store(this.secretKey(profile.id), password);
+      }
+      const previous = this.all()[profile.id];
+      const oldSsh = previous?.driver !== "sqlite" ? previous?.ssh : undefined;
+      const ssh = profile.driver !== "sqlite" ? profile.ssh : undefined;
+      if (sshSecret !== undefined) {
+        await this.secrets.store(this.sshSecretKey(profile.id), sshSecret);
+      } else if (
+        oldSsh &&
+        (!ssh ||
+          ssh.authentication !== oldSsh.authentication ||
+          ssh.host !== oldSsh.host ||
+          ssh.port !== oldSsh.port ||
+          ssh.user !== oldSsh.user ||
+          ssh.privateKeyPath !== oldSsh.privateKeyPath)
+      ) {
+        await this.secrets.delete(this.sshSecretKey(profile.id));
       }
       const next = { ...this.all(), [profile.id]: profile };
       await this.globalState.update(PROFILES_KEY, next);
@@ -83,6 +100,7 @@ export class ConnectionStore {
       // Remove the credential from SecretStorage before dropping the profile
       // so a keychain error cannot leave an orphaned secret behind.
       await this.secrets.delete(this.secretKey(id));
+      await this.secrets.delete(this.sshSecretKey(id));
       const next = { ...this.all() };
       delete next[id];
       await this.globalState.update(PROFILES_KEY, next);
@@ -92,6 +110,14 @@ export class ConnectionStore {
 
   password(id: string): Thenable<string | undefined> {
     return this.secrets.get(this.secretKey(id));
+  }
+
+  sshSecret(id: string): Thenable<string | undefined> {
+    return this.secrets.get(this.sshSecretKey(id));
+  }
+
+  private sshSecretKey(id: string): string {
+    return `${this.secretKey(id)}.ssh`;
   }
 
   private write(update: () => Promise<void>): Promise<void> {

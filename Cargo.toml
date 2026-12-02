@@ -34,6 +34,7 @@ panic = "unwind"
 
 [workspace.dependencies]
 dbcore-domain = { path = "crates/dbcore-domain" }
+dbcore-tunnel = { path = "crates/dbcore-tunnel" }
 dbcore-engine = { path = "crates/dbcore-engine" }
 dbcore-sql = { path = "crates/dbcore-sql" }
 dbcore-protocol = { path = "crates/dbcore-protocol" }

@@ -53,6 +53,9 @@ pub struct InitializeResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub query_safety: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ssh_tunnels: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -87,6 +90,35 @@ pub struct ConnectParams {
     #[serde(default)]
     #[ts(optional, type = "string")]
     pub secret: Option<SecretString>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub ssh: Option<SshSettings>,
+    #[serde(default)]
+    #[ts(optional, type = "string")]
+    pub ssh_secret: Option<SecretString>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub approved_ssh_fingerprint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SshSettings {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub authentication: SshAuthentication,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub private_key_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SshAuthentication {
+    Password,
+    PrivateKey,
+    Agent,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -247,7 +247,61 @@ export class Sessions implements vscode.Disposable {
       }
     }
     if (profile.readOnly) {
-      await this.core.requireQuerySafety();
+      await this.core.requireFeature("querySafety");
+    }
+    if (profile.driver !== "sqlite" && profile.ssh) {
+      const ssh = profile.ssh;
+      await this.core.requireFeature("sshTunnels");
+      params.ssh = ssh;
+      if (ssh.authentication !== "agent") {
+        const sshSecret = await this.store.sshSecret(profile.id);
+        if (sshSecret !== undefined) {
+          params.sshSecret = sshSecret;
+        }
+      }
+      return vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: "Connecting through SSH",
+          cancellable: true,
+        },
+        async (_progress, token) => {
+          try {
+            return (await this.core.request<ConnectResult>(Methods.connect, params, token))
+              .sessionId;
+          } catch (error) {
+            const reason = toCoreError(error);
+            if (
+              reason.code !== "SSH_HOST_UNTRUSTED" ||
+              !reason.sshFingerprint ||
+              token.isCancellationRequested
+            ) {
+              throw error;
+            }
+            const approval = await vscode.window.showWarningMessage(
+              `Trust the SSH host key for ${ssh.host}:${ssh.port}?`,
+              {
+                modal: true,
+                detail: `Compare this fingerprint with a trusted copy before accepting.\n${reason.sshFingerprint}`,
+              },
+              "Trust SSH Host Key",
+            );
+            if (approval !== "Trust SSH Host Key" || token.isCancellationRequested) {
+              throw new CoreError("SSH connection canceled.", "CANCELLED");
+            }
+            return (
+              await this.core.request<ConnectResult>(
+                Methods.connect,
+                {
+                  ...params,
+                  approvedSshFingerprint: reason.sshFingerprint,
+                },
+                token,
+              )
+            ).sessionId;
+          }
+        },
+      );
     }
     const result = await this.core.request<ConnectResult>(Methods.connect, params);
     return result.sessionId;

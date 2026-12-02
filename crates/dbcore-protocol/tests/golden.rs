@@ -64,6 +64,7 @@ fn initialize() {
         "initialize_result",
         &InitializeResult {
             query_safety: None,
+            ssh_tunnels: None,
             capabilities: LspServerCapabilities {},
             server_info: ServerInfo {
                 name: "dbcored".into(),
@@ -365,6 +366,7 @@ fn error_data() {
     assert_golden(
         "error_data",
         &ErrorData {
+            ssh_fingerprint: None,
             code: ErrorCode::InvalidParams,
             sqlstate: None,
             position: None,

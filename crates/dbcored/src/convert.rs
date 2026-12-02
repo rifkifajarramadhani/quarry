@@ -40,6 +40,7 @@ fn network_config(cfg: wire::NetworkConnectConfig) -> NetworkConfig {
         port: cfg.port,
         user: cfg.user,
         database: cfg.database.filter(|d| !d.is_empty()),
+        forward_address: None,
         read_only: cfg.read_only.unwrap_or(false),
         tls,
     }

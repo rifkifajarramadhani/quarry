@@ -13,9 +13,11 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 dbcore-domain.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
 
 [dev-dependencies]
+dbcore-tunnel.workspace = true
+secrecy.workspace = true
 dbcore-engine.workspace = true
 tempfile.workspace = true
 testcontainers = { version = "0.28.0", default-features = false }

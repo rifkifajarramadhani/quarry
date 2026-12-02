@@ -34,6 +34,7 @@ async fn streams_exact_values_and_cancels_without_losing_session() {
         port: std::env::var("QUARRY_MYSQL_PORT").unwrap().parse().unwrap(),
         user: std::env::var("QUARRY_MYSQL_USER").unwrap(),
         database: Some(database.clone()),
+        forward_address: None,
         read_only: false,
         tls: TlsConfig {
             mode: TlsMode::Prefer,

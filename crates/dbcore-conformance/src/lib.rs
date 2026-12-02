@@ -104,6 +104,7 @@ pub fn network_target(
             user: user.to_owned(),
             database: (!database.is_empty()).then(|| database.to_owned()),
             // Test containers serve plaintext; TLS checks set their own mode.
+            forward_address: None,
             read_only: false,
             tls: TlsConfig {
                 mode: TlsMode::Disable,

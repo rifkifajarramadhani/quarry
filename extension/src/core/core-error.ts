@@ -10,6 +10,8 @@ const KNOWN_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "SQL_ERROR",
   "CANCELLED",
   "CONFIRMATION_REQUIRED",
+  "SSH_HOST_UNTRUSTED",
+  "SSH_HOST_KEY_CHANGED",
   "SESSION_LOST",
   "INTERNAL",
   "INVALID_PARAMS",
@@ -25,6 +27,7 @@ export class CoreError extends Error {
     readonly code: CoreErrorCode,
     readonly position: number | null = null,
     readonly sqlstate: string | null = null,
+    readonly sshFingerprint?: string,
   ) {
     super(message);
     this.name = "CoreError";
@@ -50,7 +53,16 @@ export function toCoreError(err: unknown): CoreError {
       const code = KNOWN_CODES.has(data["code"]) ? (data["code"] as ErrorCode) : "INTERNAL";
       const position = typeof data["position"] === "number" ? data["position"] : null;
       const sqlstate = typeof data["sqlstate"] === "string" ? data["sqlstate"] : null;
-      return new CoreError(message, code, position, sqlstate);
+      const fingerprint = data["sshFingerprint"];
+      return new CoreError(
+        message,
+        code,
+        position,
+        sqlstate,
+        typeof fingerprint === "string" && /^SHA256:[a-zA-Z0-9+/]{43}$/.test(fingerprint)
+          ? fingerprint
+          : undefined,
+      );
     }
     return new CoreError(message, "CORE_UNAVAILABLE");
   }

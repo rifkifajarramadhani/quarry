@@ -59,6 +59,8 @@ pub struct SqliteConfig {
 pub struct NetworkConfig {
     pub host: String,
     pub port: u16,
+    /// Local TCP destination when tunneled. The host still identifies the database for TLS.
+    pub forward_address: Option<std::net::SocketAddr>,
     pub user: String,
     /// The database to open. `None` uses the server's default for the user.
     pub database: Option<String>,
@@ -180,6 +182,7 @@ mod tests {
             port: 5432,
             user: "app".into(),
             database: Some("app".into()),
+            forward_address: None,
             read_only: false,
             tls: TlsConfig::default(),
         });

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
 import { toCoreError } from "../core/core-error";
-import type { TlsMode, TlsSettings } from "../protocol/generated";
+import type { SshSettings, TlsMode, TlsSettings } from "../protocol/generated";
 import {
   type ConnectionStore,
   type Environment,
@@ -76,9 +76,115 @@ async function certificateSettings(
   };
 }
 
+async function configureSsh(previous?: SshSettings): Promise<
+  | {
+      ssh?: SshSettings;
+      sshSecret?: string;
+    }
+  | undefined
+> {
+  const modes = ["Direct", "SSH tunnel"];
+  const route = await vscode.window.showQuickPick(previous ? modes.reverse() : modes, {
+    placeHolder: "How should Quarry reach the database?",
+  });
+  if (route === "Direct") {
+    return {};
+  }
+  if (route === undefined) {
+    return;
+  }
+  const host = await vscode.window.showInputBox({
+    prompt: "SSH bastion host",
+    value: previous?.host ?? "",
+    validateInput: (value) =>
+      value.trim() && !/\s/.test(value.trim()) ? undefined : "Enter a hostname or IP address.",
+  });
+  if (host === undefined) {
+    return;
+  }
+  const port = await vscode.window.showInputBox({
+    prompt: "SSH port",
+    value: String(previous?.port ?? 22),
+    validateInput: (value) =>
+      /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 65535
+        ? undefined
+        : "Enter a port between 1 and 65535.",
+  });
+  if (port === undefined) {
+    return;
+  }
+  const user = await vscode.window.showInputBox({
+    prompt: "SSH user",
+    value: previous?.user ?? "",
+    validateInput: (value) => (value.trim() ? undefined : "Enter the SSH user."),
+  });
+  if (user === undefined) {
+    return;
+  }
+  const modesByAuth = [
+    { label: "SSH agent", authentication: "agent" as const },
+    { label: "Private key", authentication: "privateKey" as const },
+    { label: "Password", authentication: "password" as const },
+  ];
+  const picked = await vscode.window.showQuickPick(
+    modesByAuth.toSorted(
+      (a, b) =>
+        Number(b.authentication === previous?.authentication) -
+        Number(a.authentication === previous?.authentication),
+    ),
+    { placeHolder: "SSH authentication" },
+  );
+  if (picked === undefined) {
+    return;
+  }
+  const ssh: SshSettings = {
+    host: host.trim(),
+    port: Number(port),
+    user: user.trim(),
+    authentication: picked.authentication,
+  };
+  if (ssh.authentication === "agent") {
+    return { ssh };
+  }
+  if (ssh.authentication === "privateKey") {
+    const path = await vscode.window.showInputBox({
+      prompt: "Private key path on the machine running Quarry",
+      value: previous?.privateKeyPath ?? "",
+      validateInput: (value) => (value.trim() ? undefined : "Enter the private key path."),
+    });
+    if (path === undefined) {
+      return;
+    }
+    ssh.privateKeyPath = path.trim();
+  }
+  const sameIdentity =
+    previous?.host === ssh.host &&
+    previous.port === ssh.port &&
+    previous.user === ssh.user &&
+    previous.authentication === ssh.authentication &&
+    previous.privateKeyPath === ssh.privateKeyPath;
+  const sshSecret = await vscode.window.showInputBox({
+    prompt:
+      ssh.authentication === "password"
+        ? sameIdentity
+          ? "SSH password (leave blank to keep saved password)"
+          : "SSH password"
+        : sameIdentity
+          ? "Private key passphrase (leave blank to keep saved passphrase)"
+          : "Private key passphrase (optional)",
+    password: true,
+    ignoreFocusOut: true,
+    validateInput: (value) =>
+      !value && !sameIdentity && ssh.authentication === "password"
+        ? "Enter the SSH password."
+        : undefined,
+  });
+  return sshSecret === undefined ? undefined : { ssh, ...(sshSecret ? { sshSecret } : {}) };
+}
+
 async function configure(
   existing?: Profile,
-): Promise<{ profile: Profile; password?: string } | undefined> {
+): Promise<{ profile: Profile; password?: string; sshSecret?: string } | undefined> {
   const driver =
     existing?.driver ??
     (
@@ -201,6 +307,10 @@ async function configure(
   if (password === undefined) {
     return;
   }
+  const route = await configureSsh(existing?.driver !== "sqlite" ? existing?.ssh : undefined);
+  if (route === undefined) {
+    return;
+  }
   const trimmedUser = user.trim();
   const trimmedDatabase = database.trim();
   const profile: Profile = {
@@ -209,6 +319,7 @@ async function configure(
     label: trimmedLabel,
     environment,
     readOnly,
+    ...(route.ssh ? { ssh: route.ssh } : {}),
     config: {
       host: host.trim(),
       port: Number(port),
@@ -217,7 +328,11 @@ async function configure(
       tls: certificates,
     },
   };
-  return password ? { profile, password } : { profile };
+  return {
+    profile,
+    ...(password ? { password } : {}),
+    ...(route.sshSecret ? { sshSecret: route.sshSecret } : {}),
+  };
 }
 
 function profileFromArg(arg: unknown): Profile | undefined {
@@ -258,7 +373,7 @@ export function registerConnectionCommands(
       if (!(await sessions.closeProfile(result.profile.id))) {
         return;
       }
-      await store.save(result.profile, result.password);
+      await store.save(result.profile, result.password, result.sshSecret);
       sessions.notifyProfilesChanged();
       view.refresh();
     }

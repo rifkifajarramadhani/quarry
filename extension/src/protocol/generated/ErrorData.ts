@@ -4,4 +4,4 @@ import type { ErrorCode } from "./ErrorCode";
 /**
  * The `data` member of a JSON-RPC error response.
  */
-export type ErrorData = { code: ErrorCode, sqlstate: string | null, position: number | null, };
+export type ErrorData = { code: ErrorCode, sqlstate: string | null, position: number | null, sshFingerprint?: string, };

@@ -10,6 +10,7 @@ mod framing;
 mod repl;
 mod rpc;
 mod server;
+mod ssh;
 
 use std::io::Write as _;
 use std::process::ExitCode;

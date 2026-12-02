@@ -67,7 +67,9 @@ impl DatabaseDriver for PostgresDriver {
         };
         let mut pg = tokio_postgres::Config::new();
         // A host starting with `/` is a Unix socket directory, as in libpq.
-        if cfg.host.starts_with('/') {
+        if let Some(address) = cfg.forward_address {
+            pg.host(&cfg.host).hostaddr(address.ip());
+        } else if cfg.host.starts_with('/') {
             #[cfg(unix)]
             pg.host_path(&cfg.host);
             #[cfg(not(unix))]
@@ -75,16 +77,19 @@ impl DatabaseDriver for PostgresDriver {
         } else {
             pg.host(&cfg.host);
         }
-        pg.port(cfg.port)
-            .user(&cfg.user)
-            .application_name(APPLICATION_NAME)
-            .keepalives(true)
-            .keepalives_idle(KEEPALIVE_IDLE)
-            .ssl_mode(match cfg.tls.mode {
-                TlsMode::Disable => SslMode::Disable,
-                TlsMode::Prefer => SslMode::Prefer,
-                TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull => SslMode::Require,
-            });
+        pg.port(
+            cfg.forward_address
+                .map_or(cfg.port, |address| address.port()),
+        )
+        .user(&cfg.user)
+        .application_name(APPLICATION_NAME)
+        .keepalives(true)
+        .keepalives_idle(KEEPALIVE_IDLE)
+        .ssl_mode(match cfg.tls.mode {
+            TlsMode::Disable => SslMode::Disable,
+            TlsMode::Prefer => SslMode::Prefer,
+            TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull => SslMode::Require,
+        });
         if let Some(database) = &cfg.database {
             pg.dbname(database);
         }

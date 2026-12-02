@@ -70,6 +70,7 @@ impl RpcError {
                 code,
                 sqlstate: None,
                 position: None,
+                ssh_fingerprint: None,
             },
         }
     }

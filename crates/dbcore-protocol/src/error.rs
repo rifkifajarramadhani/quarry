@@ -19,6 +19,8 @@ pub enum ErrorCode {
     SessionLost,
     Internal,
     ConfirmationRequired,
+    SshHostUntrusted,
+    SshHostKeyChanged,
     /// The request was malformed or asked for something the core refuses,
     /// such as a page larger than the limit.
     InvalidParams,
@@ -53,6 +55,9 @@ pub struct ErrorData {
     pub code: ErrorCode,
     pub sqlstate: Option<String>,
     pub position: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ssh_fingerprint: Option<String>,
 }
 
 /// A failure reported inside a `db/queryEvent` notification.
@@ -82,6 +87,7 @@ impl From<&DbError> for ErrorData {
             code: err.code.into(),
             sqlstate: err.sqlstate.clone(),
             position: err.position,
+            ssh_fingerprint: None,
         }
     }
 }

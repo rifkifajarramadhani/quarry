@@ -22,6 +22,7 @@ dbcore-driver-sqlite = { workspace = true, optional = true }
 dbcore-driver-postgres = { workspace = true, optional = true }
 dbcore-driver-mysql = { workspace = true, optional = true }
 dbcore-engine.workspace = true
+dbcore-tunnel.workspace = true
 dbcore-protocol.workspace = true
 dbcore-sql.workspace = true
 futures.workspace = true

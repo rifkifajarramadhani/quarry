@@ -301,7 +301,7 @@ export class QueryRunner implements vscode.Disposable {
         policy === "always" || (policy !== "never" && profile.environment === "production"),
     };
     if (request.confirmDestructive) {
-      await this.core.requireQuerySafety();
+      await this.core.requireFeature("querySafety");
     }
     try {
       return await this.core.request<ExecuteResult>(Methods.execute, request);

@@ -230,11 +230,11 @@ Scale packaging and CI to every target platform supported in v1.
 
 Support bastion-hosted databases natively across all OSes without relying on an external `ssh` binary.
 
-- [ ] Implement `crates/dbcore-tunnel` using `russh` (pure Rust, async) binding local forwards on `127.0.0.1:0` and routing driver TCP connections through the tunnel
-- [ ] Support password, private key (with passphrase stored in `SecretStorage`), and `ssh-agent` authentication
-- [ ] Implement strict `known_hosts` verification with interactive trust-on-first-use (TOFU) host key fingerprint confirmation in VS Code; never silently accept unknown or mismatched host keys
-- [ ] Tie tunnel lifecycle cleanly to both session and metadata connections, ensuring automatic teardown on disconnect/cancel and clean error reporting (`NETWORK` / `AUTH_FAILED`)
-- [ ] Add integration tests against a containerized OpenSSH server covering all auth modes, host key rejection, and tunnel drop recovery
+- [x] Implement `crates/dbcore-tunnel` using `russh` (pure Rust, async) binding local forwards on `127.0.0.1:0` and routing driver TCP connections through the tunnel
+- [x] Support password, private key (with passphrase stored in `SecretStorage`), and `ssh-agent` authentication
+- [x] Implement strict `known_hosts` verification with interactive trust-on-first-use (TOFU) host key fingerprint confirmation in VS Code; never silently accept unknown or mismatched host keys
+- [x] Tie tunnel lifecycle cleanly to both session and metadata connections, ensuring automatic teardown on disconnect/cancel and clean error reporting (`NETWORK` / `AUTH_FAILED`)
+- [x] Add integration tests against a containerized OpenSSH server covering all auth modes, host key rejection, and tunnel drop recovery
 
 ### Milestone 2.2: Production safety rails and manual transaction mode
 

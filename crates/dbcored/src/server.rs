@@ -86,11 +86,12 @@ struct Server {
     registry: Mutex<Option<DriverRegistry>>,
     out: Outbox,
     shutdown_requested: AtomicBool,
-    metadata_requests: Mutex<HashMap<Value, Option<oneshot::Sender<()>>>>,
+    cancel_requests: Mutex<HashMap<Value, Option<oneshot::Sender<()>>>>,
 }
 
 #[derive(Debug)]
 struct Core {
+    known_hosts: Option<PathBuf>,
     engine: SessionManager,
     results: Arc<ResultStore>,
 }
@@ -124,7 +125,7 @@ where
         registry: Mutex::new(Some(registry)),
         out: out.clone(),
         shutdown_requested: AtomicBool::new(false),
-        metadata_requests: Mutex::new(HashMap::new()),
+        cancel_requests: Mutex::new(HashMap::new()),
     });
 
     let mut reader = BufReader::new(reader);
@@ -249,16 +250,16 @@ impl Server {
             return Flow::Continue;
         }
 
-        let cancellation = if method == methods::INTROSPECT {
+        let cancellation = if matches!(method.as_str(), methods::INTROSPECT | methods::CONNECT) {
             let (sender, receiver) = oneshot::channel();
             let mut requests = self
-                .metadata_requests
+                .cancel_requests
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if requests.contains_key(&id) {
                 self.out.respond(
                     id,
-                    Err(RpcError::invalid_params("duplicate schema request ID")),
+                    Err(RpcError::invalid_params("duplicate cancellable request ID")),
                 );
                 return Flow::Continue;
             }
@@ -285,9 +286,9 @@ impl Server {
             })
             .catch_unwind()
             .await;
-            if method == methods::INTROSPECT {
+            if matches!(method.as_str(), methods::INTROSPECT | methods::CONNECT) {
                 server
-                    .metadata_requests
+                    .cancel_requests
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .remove(&id);
@@ -325,7 +326,7 @@ impl Server {
             methods::CANCEL_REQUEST => {
                 if let Some(id) = params.as_ref().and_then(|params| params.get("id"))
                     && let Some(Some(sender)) = self
-                        .metadata_requests
+                        .cancel_requests
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .get_mut(id)
@@ -379,7 +380,13 @@ impl Server {
         );
         let drivers = engine.drivers();
         self.core
-            .set(Core { engine, results })
+            .set(Core {
+                engine,
+                results,
+                known_hosts: options
+                    .global_storage_path
+                    .map(|path| PathBuf::from(path).join("ssh").join("known_hosts")),
+            })
             .map_err(|_| already())?;
         // Remove spill files left by crashed cores, off the startup path.
         tokio::task::spawn_blocking(move || {
@@ -397,6 +404,7 @@ impl Server {
             },
             protocol_version: PROTOCOL_VERSION,
             query_safety: Some(true),
+            ssh_tunnels: Some(true),
             drivers: drivers.into_iter().map(convert::driver_name).collect(),
         })
     }
@@ -412,7 +420,11 @@ impl Server {
         })
     }
 
-    async fn dispatch(&self, method: &str, params: Option<Value>) -> Result<Value, RpcError> {
+    async fn dispatch(
+        self: &Arc<Self>,
+        method: &str,
+        params: Option<Value>,
+    ) -> Result<Value, RpcError> {
         match method {
             methods::CONNECT => self.connect(params).await,
             methods::TRANSACTION => {
@@ -500,7 +512,7 @@ impl Server {
         }
     }
 
-    async fn connect(&self, params: Option<Value>) -> Result<Value, RpcError> {
+    async fn connect(self: &Arc<Self>, params: Option<Value>) -> Result<Value, RpcError> {
         // Parse errors can echo field values, so never include serde's
         // message: the params carry a secret.
         let p: wire::ConnectParams = params
@@ -512,11 +524,39 @@ impl Server {
             .map_or_else(Credentials::none, |secret: SecretString| {
                 Credentials::with_password(secret)
             });
-        let info = self
-            .core()?
+        let core = self.core()?;
+        let mut config = convert::connect_config(p.config);
+        let tunnel = match p.ssh {
+            Some(ssh) => Some(
+                crate::ssh::open(
+                    &mut config,
+                    ssh,
+                    p.ssh_secret,
+                    p.approved_ssh_fingerprint,
+                    core.known_hosts.clone(),
+                )
+                .await?,
+            ),
+            None => None,
+        };
+        let closed = tunnel.as_ref().map(dbcore_tunnel::Tunnel::close_listener);
+        let resource = tunnel.map(|tunnel| -> Box<dyn Send> { Box::new(tunnel) });
+        let info = core
             .engine
-            .connect(convert::connect_config(p.config), credentials)
+            .connect_with_resource(config, credentials, resource)
             .await?;
+        if let Some(mut closed) = closed {
+            let server = Arc::downgrade(self);
+            let session_id = info.session_id.clone();
+            tokio::spawn(async move {
+                let _ = closed.changed().await;
+                if let Some(server) = server.upgrade()
+                    && let Ok(core) = server.core()
+                {
+                    let _ = core.engine.disconnect(&session_id).await;
+                }
+            });
+        }
         tracing::info!(profile_id = %p.profile_id, session_id = %info.session_id, "connected");
         to_value(&wire::ConnectResult {
             session_id: info.session_id.to_string(),

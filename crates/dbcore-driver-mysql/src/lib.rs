@@ -83,9 +83,13 @@ impl DatabaseDriver for MysqlDriver {
         let ConnectConfig::Mysql(config) = config else {
             return Err(DbError::internal("expected a MySQL profile"));
         };
+        let (host, port) = config.forward_address.map_or_else(
+            || (config.host.clone(), config.port),
+            |address| (address.ip().to_string(), address.port()),
+        );
         let base = OptsBuilder::default()
-            .ip_or_hostname(config.host.clone())
-            .tcp_port(config.port)
+            .ip_or_hostname(host)
+            .tcp_port(port)
             .user(Some(config.user.clone()))
             .pass(credentials.password().map(str::to_owned))
             .db_name(config.database.clone())
@@ -97,6 +101,9 @@ impl DatabaseDriver for MysqlDriver {
                 TlsMode::Prefer | TlsMode::Require
             ))
             .with_danger_skip_domain_validation(tls.mode != TlsMode::VerifyFull);
+        if config.forward_address.is_some() {
+            ssl = ssl.with_danger_tls_hostname_override(Some(config.host.clone()));
+        }
         if let Some(path) = &tls.ca_file {
             ssl = ssl
                 .with_root_certs(vec![path.clone().into()])

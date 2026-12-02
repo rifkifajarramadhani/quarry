@@ -124,3 +124,18 @@ autocommit. Disconnecting through Quarry prompts before dropping an open manual
 transaction. Use transactional tables on MySQL and MariaDB. Quarry rejects
 MySQL and MariaDB DDL in manual mode because the server can implicitly commit
 it. Use the transaction controls for transaction statements while in manual mode.
+
+### SSH tunnels
+
+Select **SSH tunnel** when adding or editing a PostgreSQL, MySQL, or MariaDB
+connection. Enter the database address as seen from the bastion. Quarry applies
+the database's TLS policy to that address.
+
+Use a password, a private key on the workspace host, or its SSH agent. Private
+key passphrases and SSH passwords are stored in VS Code SecretStorage. Agent
+authentication uses `SSH_AUTH_SOCK` on Unix and the OpenSSH agent service on
+Windows. Quarry checks the workspace host's `~/.ssh/known_hosts` and stores
+approved host keys under its workspace-host global storage. Compare the first
+connection's SHA-256 fingerprint to a trusted copy before approving it. A host
+key mismatch stops the connection. When a tunnel drops, run a command again
+to reconnect. Quarry never replays SQL.
