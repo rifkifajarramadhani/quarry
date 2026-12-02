@@ -4,7 +4,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use sqlparser::ast::{Query, SetExpr, Statement};
+use sqlparser::ast::{Expr, Query, SetExpr, Statement, Value};
 use sqlparser::dialect::{
     Dialect as ParserDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect,
 };
@@ -111,11 +111,34 @@ fn destructive_statement(statement: &Statement) -> bool {
         Statement::Query(query) => destructive_query(query),
         Statement::Explain {
             statement,
-            analyze: true,
+            analyze,
+            options,
             ..
-        } => destructive_statement(statement),
+        } => {
+            (*analyze
+                || options.iter().flatten().any(|option| {
+                    option.name.value.eq_ignore_ascii_case("analyze")
+                        && !option.arg.as_ref().is_some_and(is_disabled_option)
+                }))
+                && destructive_statement(statement)
+        }
         _ => false,
     }
+}
+
+fn is_disabled_option(argument: &Expr) -> bool {
+    let value = match argument {
+        Expr::Identifier(identifier) => &identifier.value,
+        Expr::Value(value) => match &value.value {
+            Value::Boolean(enabled) => return !enabled,
+            Value::Number(value, _) | Value::SingleQuotedString(value) => value,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    ["false", "off", "no", "0"]
+        .iter()
+        .any(|disabled| value.eq_ignore_ascii_case(disabled))
 }
 
 fn destructive_query(query: &Query) -> bool {
@@ -202,6 +225,22 @@ mod tests {
             assert!(!is_destructive(sql, Dialect::Postgres), "{sql}");
         }
         assert!(is_destructive("/*! DELETE */ FROM items", Dialect::Mysql));
+    }
+
+    #[test]
+    fn distinguishes_executing_postgres_explain_from_planning() {
+        for (options, expected) in [
+            ("", false),
+            ("ANALYZE", true),
+            ("(VERBOSE, ANALYZE)", true),
+            ("(ANALYZE TRUE)", true),
+            ("(ANALYZE FALSE)", false),
+            ("(ANALYZE OFF)", false),
+            ("(ANALYZE 0)", false),
+        ] {
+            let sql = format!("EXPLAIN {options} UPDATE fixture SET n = 0");
+            assert_eq!(is_destructive(&sql, Dialect::Postgres), expected, "{sql}");
+        }
     }
 
     #[test]
