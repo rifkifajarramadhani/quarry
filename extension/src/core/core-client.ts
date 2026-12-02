@@ -13,6 +13,7 @@ import {
   Methods,
   PROTOCOL_VERSION,
   type QueryEventParams,
+  type SessionLostParams,
 } from "../protocol/generated";
 import { resolveCoreBinary } from "./core-binary";
 import { CoreError, toCoreError } from "./core-error";
@@ -83,6 +84,8 @@ export class CoreClient implements vscode.Disposable {
 
   private readonly started = new vscode.EventEmitter<void>();
   readonly onDidStart = this.started.event;
+  private readonly lostSession = new vscode.EventEmitter<string>();
+  readonly onDidLoseSession = this.lostSession.event;
   private readonly queryEvents = new vscode.EventEmitter<QueryEventParams>();
   private readonly lostState = new vscode.EventEmitter<CoreStopReason>();
 
@@ -182,6 +185,7 @@ export class CoreClient implements vscode.Disposable {
     this.disposed = true;
     await this.transition(() => this.stop());
     this.started.dispose();
+    this.lostSession.dispose();
     this.queryEvents.dispose();
     this.lostState.dispose();
   }
@@ -281,6 +285,12 @@ export class CoreClient implements vscode.Disposable {
     client.onNotification(Methods.queryEvent, (params: QueryEventParams) => {
       if (this.instance === instance && instance.ready) {
         this.queryEvents.fire(params);
+      }
+    });
+
+    client.onNotification(Methods.sessionLost, ({ sessionId }: SessionLostParams) => {
+      if (this.instance === instance && instance.ready) {
+        this.lostSession.fire(sessionId);
       }
     });
 

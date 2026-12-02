@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   downloadAndUnzipVSCode,
@@ -14,6 +16,29 @@ import {
 const vsix = process.argv[2];
 assert(vsix && process.argv.length === 3, "usage: smoke-vsix.mjs <path-to-linux-x64.vsix>");
 
+const docker = (args) => execFileSync("docker", args, { encoding: "utf8", timeout: 90_000 }).trim();
+
+async function waitForSsh(port) {
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    const ready = await new Promise((resolve) => {
+      const socket = connect(port, "127.0.0.1");
+      socket.setTimeout(500);
+      socket.on("timeout", () => socket.destroy());
+      socket.on("error", () => resolve(false));
+      socket.on("close", () => resolve(false));
+      socket.once("data", (banner) => {
+        resolve(banner.toString().startsWith("SSH-"));
+        socket.destroy();
+      });
+    });
+    if (ready) return;
+    await delay(100);
+  }
+  throw new Error("Disposable SSH server did not start.");
+}
+
+let bastion;
 const root = await mkdtemp(join(tmpdir(), "quarry-vsix-"));
 try {
   const extensions = join(root, "extensions");
@@ -43,6 +68,36 @@ try {
     db.close();
   }
 
+  let sshPort;
+  if (process.env["QUARRY_SMOKE_SSH"] === "1") {
+    bastion = docker([
+      "run",
+      "--detach",
+      "--publish",
+      "127.0.0.1::22",
+      "--env",
+      "POSTGRES_USER=quarry",
+      "--env",
+      "POSTGRES_PASSWORD=test-only-database-password",
+      "--entrypoint",
+      "/bin/sh",
+      "postgres:17-alpine",
+      "-ec",
+      `
+        apk add --no-cache openssh-server openssh-keygen >/dev/null
+        adduser -D -s /bin/sh quarry_ssh
+        echo 'quarry_ssh:test-only-ssh-password' | chpasswd
+        ssh-keygen -A
+        docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1 &
+        until pg_isready -q -h 127.0.0.1 -U quarry; do sleep 0.1; done
+        exec /usr/sbin/sshd -D -e -o PasswordAuthentication=yes -o AllowTcpForwarding=local
+      `,
+    ]);
+    sshPort = Number(docker(["port", bastion, "22/tcp"]).split(":").at(-1));
+    assert(sshPort, "expected a published SSH port");
+    await waitForSsh(sshPort);
+  }
+
   const vscodeExecutablePath =
     process.env["QUARRY_VSCODE_EXECUTABLE"] ??
     (await downloadAndUnzipVSCode({
@@ -68,6 +123,8 @@ try {
     extensionTestsPath: fileURLToPath(new URL("../test/e2e/phase-zero.cjs", import.meta.url)),
     extensionTestsEnv: {
       QUARRY_SMOKE_ROOT: root,
+      QUARRY_SMOKE_SSH_PORT: sshPort?.toString(),
+      QUARRY_SMOKE_SSH_CONTAINER: bastion,
       ELECTRON_RUN_AS_NODE: undefined,
     },
     launchArgs: [
@@ -79,5 +136,9 @@ try {
     ],
   });
 } finally {
-  await rm(root, { recursive: true, force: true });
+  try {
+    if (bastion) docker(["rm", "-f", bastion]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 }

@@ -37,6 +37,7 @@ const MAX_EARLY_QUERIES = 16;
 export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposable {
   private view: vscode.WebviewView | undefined;
   private state: QueryViewState | null = null;
+  private sessionId: string | undefined;
   private lastRunningId: string | undefined;
   private pendingExecutes = 0;
   private readonly earlyEvents = new Map<string, QueryEventParams[]>();
@@ -53,7 +54,17 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
   ) {
     this.disposables.push(
       core.onQueryEvent((event) => this.onQueryEvent(event)),
-      core.onDidLoseState(() => this.onCoreLost()),
+      core.onDidLoseState(() => {
+        this.earlyEvents.clear();
+        this.discardLostResult(
+          "The core restarted, so this result was discarded. Run the query again to see it.",
+        );
+      }),
+      core.onDidLoseSession((sessionId) => {
+        if (this.sessionId === sessionId) {
+          this.discardLostResult("The SSH tunnel closed. Reconnect and run the query again.");
+        }
+      }),
     );
   }
 
@@ -120,8 +131,9 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
   }
 
   /** Starts tracking a new query and frees the previous result. */
-  beginQuery(queryId: string, statement: string): void {
+  beginQuery(queryId: string, statement: string, sessionId: string): void {
     this.disposeCurrentResult();
+    this.sessionId = sessionId;
     this.state = {
       queryId,
       results: [],
@@ -150,6 +162,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
   /** Shows a failure that happened before the core accepted the query. */
   showFailure(statement: string, code: QueryViewState["error"], queryId = "local"): void {
     this.disposeCurrentResult();
+    this.sessionId = undefined;
     this.state = {
       queryId,
       status: "failed",
@@ -277,8 +290,8 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
     }
   }
 
-  private onCoreLost(): void {
-    this.earlyEvents.clear();
+  private discardLostResult(message: string): void {
+    this.sessionId = undefined;
     this.selectedResult = undefined;
     if (this.state) {
       this.state = {
@@ -288,8 +301,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
         resultId: null,
         error: {
           code: "SESSION_LOST",
-          message:
-            "The core restarted, so this result was discarded. Run the query again to see it.",
+          message,
           position: null,
         },
       };

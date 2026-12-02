@@ -41,6 +41,7 @@ export type { QueryEventParams } from "./QueryEventParams";
 export type { SchemaNode } from "./SchemaNode";
 export type { SchemaNodeKind } from "./SchemaNodeKind";
 export type { ServerInfo } from "./ServerInfo";
+export type { SessionLostParams } from "./SessionLostParams";
 export type { SplitParams } from "./SplitParams";
 export type { SqliteConnectConfig } from "./SqliteConnectConfig";
 export type { SshAuthentication } from "./SshAuthentication";

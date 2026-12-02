@@ -6,10 +6,11 @@ import {
 } from "../connections/connection-store";
 import type { Sessions } from "../connections/sessions";
 import type { CoreClient } from "../core/core-client";
-import { toCoreError } from "../core/core-error";
+import { CoreError, toCoreError } from "../core/core-error";
 import { resolveCoreHostPath } from "../core/host-path";
 import { type ExecuteParams, type ExecuteResult, Methods } from "../protocol/generated";
 import type { ResultsPanel } from "../results/results-panel";
+import { type ConfirmWarning, confirmWarning } from "../shared/confirm-warning";
 import { buildExecuteParams, statementPreview } from "./execute-params";
 import type { HistoryEntry, HistoryStore } from "./history-store";
 
@@ -37,6 +38,7 @@ export class QueryRunner implements vscode.Disposable {
     private readonly results: ResultsPanel,
     private readonly output: vscode.LogOutputChannel,
     private readonly history: HistoryStore,
+    private readonly confirm: ConfirmWarning = confirmWarning,
   ) {
     this.subscriptions = vscode.Disposable.from(
       core.onQueryEvent((event) => {
@@ -250,6 +252,12 @@ export class QueryRunner implements vscode.Disposable {
       if (accepted === undefined) {
         return;
       }
+      if (this.sessions.liveSessionId(profile.id) !== sessionId) {
+        throw new CoreError(
+          "The connection closed. Run the statement again to reconnect.",
+          "SESSION_LOST",
+        );
+      }
       const executedSql =
         params.cursorOffset === undefined
           ? params.sql
@@ -268,7 +276,7 @@ export class QueryRunner implements vscode.Disposable {
       } else {
         this.recording.set(accepted.queryId, historyEntry);
       }
-      this.results.beginQuery(accepted.queryId, statement);
+      this.results.beginQuery(accepted.queryId, statement, sessionId);
       if (document.version === version) {
         this.highlight(editor, params.cursorOffset === undefined, accepted);
       }
@@ -317,12 +325,12 @@ export class QueryRunner implements vscode.Disposable {
       if (toCoreError(error).code !== "CONFIRMATION_REQUIRED") {
         throw error;
       }
-      const decision = await vscode.window.showWarningMessage(
+      const approved = await this.confirm(
         `Run potentially destructive SQL on ${profile.label} (${profile.environment ?? "dev"})?`,
-        { modal: true, detail: "Quarry will run the SQL captured when you invoked the command." },
         "Run SQL",
+        "Quarry will run the SQL captured when you invoked the command.",
       );
-      if (decision === "Run SQL") {
+      if (approved) {
         return this.core.request<ExecuteResult>(Methods.execute, {
           ...request,
           destructiveConfirmed: true,
@@ -351,13 +359,15 @@ export class QueryRunner implements vscode.Disposable {
   }
 
   /** Offers to reconnect profiles whose sessions died with the core. */
-  async offerReconnect(lost: Profile[]): Promise<void> {
+  async offerReconnect(lost: Profile[], tunnelClosed = false): Promise<void> {
     if (lost.length === 0) {
       return;
     }
     const names = lost.map((p) => p.label).join(", ");
     const choice = await vscode.window.showWarningMessage(
-      `The Quarry core restarted and closed ${lost.length === 1 ? "a session" : `${lost.length} sessions`} (${names}). Nothing was re-run.`,
+      tunnelClosed
+        ? `The SSH tunnel for ${names} closed.`
+        : `The Quarry core restarted and closed ${lost.length === 1 ? "a session" : `${lost.length} sessions`} (${names}). Nothing was re-run.`,
       "Reconnect",
     );
     if (choice !== "Reconnect") {

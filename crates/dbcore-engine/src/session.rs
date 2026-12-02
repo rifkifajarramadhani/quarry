@@ -374,6 +374,11 @@ impl SessionManager {
         }
     }
 
+    #[must_use]
+    pub fn has_session(&self, session_id: &SessionId) -> bool {
+        lock(&self.shared.sessions).contains_key(session_id)
+    }
+
     /// Cancels the running query, skips queued ones, and closes the session.
     /// Closing an unknown session succeeds, so retries are safe.
     pub async fn disconnect(&self, session_id: &SessionId) -> Result<(), EngineError> {
@@ -457,9 +462,10 @@ impl SessionManager {
             .ok_or_else(|| EngineError::SessionNotFound(session_id.to_string()))?;
         let ranges = resolve_statements(sql, target, handle.dialect)?;
         if needs_confirmation
-            && ranges
-                .iter()
-                .any(|r| dbcore_sql::is_destructive(&sql[r.clone()], handle.dialect))
+            && (ranges.iter().map(Range::len).sum::<usize>() > MAX_CLASSIFY_BYTES
+                || ranges
+                    .iter()
+                    .any(|r| dbcore_sql::is_destructive(&sql[r.clone()], handle.dialect)))
         {
             return Err(DbError::new(
                 ErrorCode::ConfirmationRequired,
@@ -509,11 +515,11 @@ impl SessionManager {
         })
     }
 
-    pub async fn transaction(
+    pub fn queue_transaction(
         &self,
         session_id: &SessionId,
         action: TransactionAction,
-    ) -> Result<(), EngineError> {
+    ) -> Result<impl Future<Output = Result<(), EngineError>> + use<>, EngineError> {
         let handle = lock(&self.shared.sessions)
             .get(session_id)
             .cloned()
@@ -530,10 +536,13 @@ impl SessionManager {
                     EngineError::SessionNotFound(session_id.to_string())
                 }
             })?;
-        received
-            .await
-            .map_err(|_| EngineError::SessionNotFound(session_id.to_string()))??;
-        Ok(())
+        let session_id = session_id.clone();
+        Ok(async move {
+            received
+                .await
+                .map_err(|_| EngineError::SessionNotFound(session_id.to_string()))??;
+            Ok(())
+        })
     }
 
     /// Cancels a query. Safe to repeat, and a no-op for finished or unknown

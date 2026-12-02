@@ -82,6 +82,7 @@ function fakeCore() {
         },
       };
     },
+    onDidLoseSession: () => ({ dispose: () => {} }),
     request,
     notify,
   } as unknown as CoreClient;
@@ -182,7 +183,7 @@ describe("remote file pickers", () => {
     request.mockResolvedValue({ rowsWritten: 1 });
     const panel = new ResultsPanel({} as vscode.Uri, core, () => 200);
 
-    panel.beginQuery("q-1", "SELECT 1");
+    panel.beginQuery("q-1", "SELECT 1", "s-1");
     emitQueryEvent({
       kind: "columns",
       queryId: "q-1",
@@ -224,7 +225,7 @@ describe("remote file pickers", () => {
     const { core, request, emitQueryEvent } = fakeCore();
     const panel = new ResultsPanel({} as vscode.Uri, core, () => 200);
 
-    panel.beginQuery("q-2", "SELECT 1");
+    panel.beginQuery("q-2", "SELECT 1", "s-2");
     emitQueryEvent({
       kind: "columns",
       queryId: "q-2",

@@ -200,9 +200,9 @@ jobs:
           if ((Get-AuthenticodeSignature "$env:RUNNER_TEMP/quarry-signed/extension/bin/dbcored.exe").Status -ne 'Valid') {
             throw "Invalid signature on the packaged sidecar."
           }
-      - name: Run SQLite end to end in VS Code
+      - name: Run SQLite and SSH end to end in VS Code
         if: matrix.target == 'linux-x64'
-        run: xvfb-run -a node scripts/smoke-vsix.mjs quarry-linux-x64-*.vsix
+        run: QUARRY_SMOKE_SSH=1 xvfb-run -a node scripts/smoke-vsix.mjs quarry-linux-x64-*.vsix
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: quarry-${{ matrix.target }}

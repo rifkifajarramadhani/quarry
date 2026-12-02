@@ -252,6 +252,23 @@ impl Server {
             return Flow::Continue;
         }
 
+        if method == methods::TRANSACTION {
+            match self.queue_transaction(params) {
+                Ok(transaction) => {
+                    let out = self.out.clone();
+                    tokio::spawn(async move {
+                        let result = match transaction.await {
+                            Ok(()) => to_value(&wire::EmptyResult {}),
+                            Err(error) => Err(error.into()),
+                        };
+                        out.respond(id, result);
+                    });
+                }
+                Err(error) => self.out.respond(id, Err(error)),
+            }
+            return Flow::Continue;
+        }
+
         let cancellation = if matches!(method.as_str(), methods::INTROSPECT | methods::CONNECT) {
             let (sender, receiver) = oneshot::channel();
             let mut requests = self
@@ -277,6 +294,7 @@ impl Server {
             let outcome = AssertUnwindSafe(async {
                 if let Some(cancellation) = cancellation {
                     tokio::select! {
+                        biased;
                         _ = cancellation => Err(RpcError::from(dbcore_engine::EngineError::from(
                             dbcore_domain::DbError::cancelled()
                         ))),
@@ -471,7 +489,18 @@ impl Server {
         params: Option<Value>,
     ) -> Result<Value, RpcError> {
         match method {
-            methods::CONNECT => self.connect(params).await,
+            methods::CONNECT => tokio::time::timeout(
+                EngineConfig::default().connect_timeout,
+                self.connect(params),
+            )
+            .await
+            .map_err(|_| {
+                RpcError::new(
+                    rpc_codes::SERVER_ERROR,
+                    ErrorCode::Timeout,
+                    "connecting timed out",
+                )
+            })?,
             methods::COMPLETION => {
                 let core = self.core()?;
                 let items = core.language.complete(&core.engine, parse(params)?).await;
@@ -487,19 +516,6 @@ impl Server {
                 self.core()?
                     .language
                     .refresh(&SessionId::from(p.session_id));
-                to_value(&wire::EmptyResult {})
-            }
-            methods::TRANSACTION => {
-                let p: wire::TransactionParams = parse(params)?;
-                let action = match p.action {
-                    wire::TransactionAction::Begin => dbcore_engine::TransactionAction::Begin,
-                    wire::TransactionAction::Commit => dbcore_engine::TransactionAction::Commit,
-                    wire::TransactionAction::Rollback => dbcore_engine::TransactionAction::Rollback,
-                };
-                self.core()?
-                    .engine
-                    .transaction(&SessionId::from(p.session_id), action)
-                    .await?;
                 to_value(&wire::EmptyResult {})
             }
             methods::SPLIT => {
@@ -614,8 +630,17 @@ impl Server {
                 let _ = closed.changed().await;
                 if let Some(server) = server.upgrade()
                     && let Ok(core) = server.core()
+                    && core.engine.has_session(&session_id)
                 {
+                    core.language.refresh(&session_id);
                     let _ = core.engine.disconnect(&session_id).await;
+                    server.out.send_json(&Notification {
+                        jsonrpc: "2.0",
+                        method: methods::SESSION_LOST,
+                        params: wire::SessionLostParams {
+                            session_id: session_id.to_string(),
+                        },
+                    });
                 }
             });
         }
@@ -625,6 +650,24 @@ impl Server {
             server_version: info.server_version,
             capabilities: convert::capabilities(info.capabilities),
         })
+    }
+
+    fn queue_transaction(
+        &self,
+        params: Option<Value>,
+    ) -> Result<impl Future<Output = Result<(), dbcore_engine::EngineError>> + use<>, RpcError>
+    {
+        use dbcore_engine::TransactionAction;
+        let p: wire::TransactionParams = parse(params)?;
+        let action = match p.action {
+            wire::TransactionAction::Begin => TransactionAction::Begin,
+            wire::TransactionAction::Commit => TransactionAction::Commit,
+            wire::TransactionAction::Rollback => TransactionAction::Rollback,
+        };
+        Ok(self
+            .core()?
+            .engine
+            .queue_transaction(&SessionId::from(p.session_id), action)?)
     }
 
     fn prepare_query(&self, params: Option<Value>) -> Result<(Value, PreparedExecution), RpcError> {

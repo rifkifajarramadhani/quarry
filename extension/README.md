@@ -111,7 +111,9 @@ The tree and status bar show its environment. By default, Quarry asks for
 confirmation before running `DROP`, `TRUNCATE`, `ALTER`, and `UPDATE` or `DELETE`
 without a `WHERE` on production profiles. Set `dbclient.confirmDestructive` to
 `always` to prompt for all profiles or `never` to disable the prompt. Legacy
-profiles display as dev until you assign an environment.
+profiles display as dev until you assign an environment. Quarry also prompts
+if the selected SQL exceeds the size it can classify within the execution
+request.
 
 Read-only profiles open SQLite files read-only and set the transaction default
 to read-only on PostgreSQL, MySQL, and MariaDB. On network databases, use a
@@ -121,9 +123,11 @@ cannot change.
 Use **Begin** beside the active connection in the status bar to enter manual
 transaction mode. **Commit** and **Rollback** end the mode and return to
 autocommit. Disconnecting through Quarry prompts before dropping an open manual
-transaction. Use transactional tables on MySQL and MariaDB. Quarry rejects
+transaction. Restarting the core prompts before rolling back any open
+transactions. Use transactional tables on MySQL and MariaDB. Quarry rejects
 MySQL and MariaDB DDL in manual mode because the server can implicitly commit
-it. Use the transaction controls for transaction statements while in manual mode.
+it. Use the transaction controls for transaction statements. End manual mode
+before running SQL that Quarry cannot classify.
 
 ### SSH tunnels
 

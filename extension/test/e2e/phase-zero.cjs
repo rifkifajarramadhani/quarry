@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const { readFile } = require("node:fs/promises");
 const { join } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
@@ -84,6 +85,10 @@ async function run() {
 
     await grid.getByTestId("data-grid-canvas").waitFor();
     await cell("<script>literal</script>").waitFor({ state: "attached" });
+    // A compact workbench can virtualize the second row out of the first viewport.
+    await grid.locator(".dvn-scroller").evaluate((node) => {
+      node.scrollTop = 160;
+    });
     await cell("NULL").first().waitFor({ state: "attached" });
     await grid.locator(".dvn-scroller").evaluate((node) => {
       node.scrollTop = node.scrollHeight;
@@ -136,11 +141,27 @@ async function run() {
       }
     }, "query history persistence");
 
+    // A production profile must ask before executing an unqualified UPDATE.
     const counter = await openEditor(
       "UPDATE counter SET executions = executions + 1 RETURNING executions;",
     );
-    assert(await vscode.commands.executeCommand("dbclient.openSqlite", database));
+    const profile = await vscode.commands.executeCommand("dbclient.openSqlite", database);
+    assert(profile);
+    await api.saveProfile({ ...profile, environment: "production" });
+    // VS Code disables blocking dialogs in extension test mode. Record the
+    // prompt at the adapter, and exercise both choices through the real core.
+    let approve = false;
+    const confirmations = [];
+    api.setConfirmationHandler(async (message, action, detail) => {
+      confirmations.push({ message, action, detail });
+      return approve;
+    });
     await runStatement();
+    assert.match(confirmations.at(-1).message, /Run potentially destructive SQL .*production/);
+    assert.equal(confirmations.at(-1).action, "Run SQL");
+    approve = true;
+    await runStatement();
+    assert.equal(confirmations.filter((prompt) => prompt.action === "Run SQL").length, 2);
     await grid.getByText(/^1 row[s]? in /).waitFor();
 
     const oldPid = api.corePid();
@@ -171,6 +192,58 @@ async function run() {
       .waitFor({ state: "attached" });
     await cell(/^1$/).waitFor({ state: "attached" });
 
+    await vscode.commands.executeCommand("dbclient.beginTransaction");
+    const warning = window.getByText("Transaction open", { exact: true });
+    await warning.waitFor();
+    await openEditor("SELECT 1");
+    await warning.waitFor();
+    approve = false;
+    await vscode.commands.executeCommand("dbclient.restartCore");
+    assert.equal(confirmations.at(-1).action, "Restart and Roll Back");
+    await warning.waitFor();
+    await vscode.window.showTextDocument(counter.document);
+    await vscode.commands.executeCommand("dbclient.rollbackTransaction");
+    await warning.waitFor({ state: "hidden" });
+
+    const sshPort = Number(process.env["QUARRY_SMOKE_SSH_PORT"]);
+    if (sshPort) {
+      const ssh = {
+        id: "smoke-ssh",
+        label: "SSH fixture",
+        driver: "postgres",
+        environment: "dev",
+        config: {
+          host: "127.0.0.1",
+          port: 5432,
+          user: "quarry",
+          database: "quarry",
+          tls: { mode: "disable" },
+        },
+        ssh: { host: "127.0.0.1", port: sshPort, user: "quarry_ssh", authentication: "password" },
+      };
+      await api.saveProfile(ssh, "test-only-database-password", "test-only-ssh-password");
+      const testConnection = () =>
+        vscode.commands.executeCommand("dbclient.testConnection", { profile: ssh });
+      await testConnection();
+      assert.equal(confirmations.at(-1).action, "Trust SSH Host Key");
+      assert.match(confirmations.at(-1).detail, /SHA256:[A-Za-z0-9+/]{43}/);
+      approve = true;
+      await testConnection();
+      const tunneled = await openEditor("SELECT 42 AS via_ssh");
+      await api.bindEditor(tunneled.document.uri, ssh.id);
+      await runStatement();
+      await cell(/^42$/).waitFor({ state: "attached" });
+      assert.equal(
+        confirmations.filter((prompt) => prompt.action === "Trust SSH Host Key").length,
+        2,
+      );
+      const container = process.env["QUARRY_SMOKE_SSH_CONTAINER"];
+      assert(container && /^[a-f0-9]{64}$/.test(container));
+      execFileSync("docker", ["stop", "--time", "0", container], { timeout: 10_000 });
+      await grid.getByText("Result discarded", { exact: true }).waitFor();
+      await window.getByText("The SSH tunnel for SSH fixture closed.", { exact: true }).waitFor();
+    }
+
     const config = vscode.workspace.getConfiguration("dbclient.core");
     const setBinary = (path) => config.update("path", path, vscode.ConfigurationTarget.Global);
     const restart = () => vscode.commands.executeCommand("dbclient.restartCore");
@@ -186,7 +259,7 @@ async function run() {
     assert(api.corePid() && api.corePid() !== silentPid, "restart must replace the timed-out core");
     assert.throws(() => process.kill(silentPid, 0), { code: "ESRCH" });
     process.stdout.write(
-      "Packaged SQLite editor, paging, crash recovery, and startup checks passed.\n",
+      "Packaged editor, query safeguards, completion, and lifecycle checks passed.\n",
     );
   } finally {
     await browser.close();

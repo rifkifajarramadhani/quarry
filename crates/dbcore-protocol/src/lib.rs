@@ -36,6 +36,7 @@ pub mod methods {
     pub const DISCONNECT: &str = "db/disconnect";
     pub const INTROSPECT: &str = "db/introspect";
     pub const TRANSACTION: &str = "db/transaction";
+    pub const SESSION_LOST: &str = "db/sessionLost";
     pub const BIND_DOCUMENT: &str = "db/bindDocument";
     pub const REFRESH_SCHEMA: &str = "db/refreshSchema";
     pub const COMPLETION: &str = "textDocument/completion";

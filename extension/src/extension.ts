@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { registerConnectionCommands } from "./connections/connection-commands";
-import { ConnectionStore } from "./connections/connection-store";
+import { ConnectionStore, type Profile } from "./connections/connection-store";
 import { ConnectionsView } from "./connections/connections-view";
 import { Sessions } from "./connections/sessions";
 import { CoreClient } from "./core/core-client";
@@ -11,10 +11,14 @@ import { HistoryStore } from "./query/history-store";
 import { type OpenSqliteArgs, QueryRunner } from "./query/query-runner";
 import { sqlLanguage } from "./query/sql-language";
 import { RESULTS_VIEW_ID, ResultsPanel } from "./results/results-panel";
+import { type ConfirmWarning, confirmWarning } from "./shared/confirm-warning";
 
 /** Hooks exposed only when VS Code runs the extension under test. */
 export interface TestApi {
   corePid(): number | undefined;
+  saveProfile(profile: Profile, password?: string, sshSecret?: string): Promise<void>;
+  bindEditor(uri: vscode.Uri, profileId: string): Promise<void>;
+  setConfirmationHandler(handler: ConfirmWarning): void;
 }
 
 const LOG_LEVELS = new Set(["error", "warn", "info", "debug", "trace"]);
@@ -61,14 +65,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
     context.secrets,
   );
   await connections.migrateLegacyProfiles();
-  sessions = new Sessions(context.workspaceState, core, connections);
+  let confirm = confirmWarning;
+  const ask: ConfirmWarning = (message, action, detail) => confirm(message, action, detail);
+  sessions = new Sessions(context.workspaceState, core, connections, ask);
   const connectionsView = new ConnectionsView(sessions, core);
   const tree = vscode.window.createTreeView("dbclient.connections", {
     treeDataProvider: connectionsView,
   });
   const results = new ResultsPanel(context.extensionUri, core, pageSize);
   const history = new HistoryStore(context.globalStorageUri.fsPath);
-  const runner = new QueryRunner(core, sessions, results, output, history);
+  const runner = new QueryRunner(core, sessions, results, output, history, ask);
   const liveSessions = sessions;
 
   context.subscriptions.push(
@@ -93,6 +99,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
     vscode.window.registerWebviewViewProvider(RESULTS_VIEW_ID, results, {
       webviewOptions: { retainContextWhenHidden: false },
     }),
+    core.onDidLoseSession((sessionId) => {
+      const profile = liveSessions.tunnelClosed(sessionId);
+      if (profile) {
+        connectionsView.refresh();
+        void runner.offerReconnect([profile], true);
+      }
+    }),
     core.onDidLoseState(() => {
       connectionsView.refresh();
       void runner.offerReconnect(liveSessions.invalidateAll());
@@ -114,8 +127,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
     ),
     vscode.commands.registerCommand("dbclient.restartCore", async () => {
       try {
-        await core.restart();
-        void vscode.window.setStatusBarMessage("Quarry core restarted", 3000);
+        if (await liveSessions.restartCore()) {
+          void vscode.window.setStatusBarMessage("Quarry core restarted", 3000);
+        }
       } catch (err) {
         void vscode.window.showErrorMessage(
           `Restarting the core failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -125,7 +139,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
   );
 
   if (context.extensionMode === vscode.ExtensionMode.Test) {
-    return { corePid: () => core.pid };
+    return {
+      corePid: () => core.pid,
+      bindEditor: (uri, profileId) => liveSessions.bind(uri, profileId),
+      setConfirmationHandler: (handler) => {
+        confirm = handler;
+      },
+      saveProfile: async (profile, password, sshSecret) => {
+        await connections.save(profile, password, sshSecret);
+        liveSessions.notifyProfilesChanged();
+        connectionsView.refresh();
+      },
+    };
   }
   return undefined;
 }

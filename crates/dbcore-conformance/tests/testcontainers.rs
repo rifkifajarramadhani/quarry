@@ -66,6 +66,7 @@ async fn verify(
     wait_for_fixture(&target).await;
     check_basics(&target).await;
     dbcore_conformance::check_network_read_only(&target).await;
+    check_manual_transactions(&target).await;
     check_sql_error(&target, true).await;
     check_connect_errors(&target).await;
     let mut conn = target.connect().await;
@@ -85,6 +86,92 @@ async fn verify(
             .expect("copy the fixture's generated CA");
         mysql_tls_modes(&target, &ca).await;
     }
+}
+
+async fn check_manual_transactions(target: &Target) {
+    use dbcore_conformance::run_ok;
+    use dbcore_domain::CellValue;
+    use dbcore_engine::{
+        DriverRegistry, EngineConfig, ExecTarget, QueryEvent, QueryEventKind, QueryEventSink,
+        ResultStore, SessionManager, StoreConfig, TransactionAction,
+    };
+
+    struct Events(tokio::sync::mpsc::UnboundedSender<QueryEvent>);
+    impl QueryEventSink for Events {
+        fn emit(&self, event: QueryEvent) {
+            let _ = self.0.send(event);
+        }
+    }
+
+    let mut observer = target.connect().await;
+    run_ok(
+        observer.as_mut(),
+        "CREATE TABLE quarry_transaction_probe (n INT)",
+    )
+    .await;
+    let mut registry = DriverRegistry::new();
+    registry.register(target.driver.clone());
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let store = Arc::new(ResultStore::new(StoreConfig::default()));
+    let engine = SessionManager::new(
+        registry,
+        store,
+        Arc::new(Events(tx)),
+        EngineConfig::default(),
+    );
+    let id = engine
+        .connect(target.config.clone(), target.credentials())
+        .await
+        .expect("manual session")
+        .session_id;
+    for (value, action) in [
+        (1, TransactionAction::Rollback),
+        (2, TransactionAction::Commit),
+    ] {
+        engine
+            .queue_transaction(&id, TransactionAction::Begin)
+            .expect("queue begin")
+            .await
+            .expect("begin");
+        let query = engine
+            .execute_query(
+                &id,
+                &format!("INSERT INTO quarry_transaction_probe VALUES ({value})"),
+                ExecTarget::Script,
+            )
+            .expect("insert");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let event = events.recv().await.expect("query event");
+                if event.query_id == query.query_id {
+                    match event.kind {
+                        QueryEventKind::Finished { .. } => break,
+                        QueryEventKind::Failed { error, .. } => {
+                            panic!("transaction insert failed: {error}")
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        })
+        .await
+        .expect("insert finished");
+        assert!(
+            run_ok(observer.as_mut(), "SELECT n FROM quarry_transaction_probe")
+                .await
+                .rows
+                .is_empty()
+        );
+        engine
+            .queue_transaction(&id, action)
+            .expect("queue transaction outcome")
+            .await
+            .expect("finish transaction");
+    }
+    let committed = run_ok(observer.as_mut(), "SELECT n FROM quarry_transaction_probe").await;
+    assert_eq!(committed.rows, [vec![CellValue::Int(2)]]);
+    engine.disconnect(&id).await.expect("close manual session");
+    run_ok(observer.as_mut(), "DROP TABLE quarry_transaction_probe").await;
 }
 
 async fn mysql_tls_modes(target: &Target, ca: &std::path::Path) {

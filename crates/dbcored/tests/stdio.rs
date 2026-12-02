@@ -735,14 +735,16 @@ fn guarded_sqlite_execution_and_manual_transactions() {
         execute(&mut core, &session, "CREATE TABLE items (id INT)")["kind"],
         "finished"
     );
-    core.result(
-        "db/transaction",
-        json!({"sessionId": session, "action":"begin"}),
-    );
+    // Submit BEGIN and EXECUTE without waiting for BEGIN's response.
+    core.send(&json!({
+        "jsonrpc": "2.0", "id": 1000, "method": "db/transaction",
+        "params": {"sessionId": session, "action": "begin"}
+    }));
     assert_eq!(
         execute(&mut core, &session, "INSERT INTO items VALUES (1)")["kind"],
         "finished"
     );
+    assert!(core.wait(|response| response["id"] == 1000)["error"].is_null());
     core.result(
         "db/transaction",
         json!({"sessionId": session, "action":"rollback"}),

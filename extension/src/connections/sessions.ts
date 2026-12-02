@@ -11,6 +11,7 @@ import type {
 } from "../protocol/generated";
 import { Methods } from "../protocol/generated";
 
+import { type ConfirmWarning, confirmWarning } from "../shared/confirm-warning";
 import type { ConnectionStore, Profile, SqliteProfile } from "./connection-store";
 
 const BINDINGS_KEY = "dbclient.bindings";
@@ -23,6 +24,8 @@ export class Sessions implements vscode.Disposable {
   private readonly bound = new vscode.EventEmitter<void>();
   readonly onDidBind = this.bound.event;
   private readonly live = new Map<string, string>();
+  private readonly lost = new Set<string>();
+  private restarting = false;
   private readonly openTransactions = new Set<string>();
   private readonly changingTransactions = new Set<string>();
   private readonly closing = new Set<string>();
@@ -32,6 +35,7 @@ export class Sessions implements vscode.Disposable {
     private readonly state: vscode.Memento,
     private readonly core: CoreClient,
     private readonly store: ConnectionStore,
+    private readonly confirm: ConfirmWarning = confirmWarning,
   ) {}
 
   dispose(): void {
@@ -101,7 +105,7 @@ export class Sessions implements vscode.Disposable {
 
   /** Returns the live session for a profile, connecting when needed. */
   async session(profile: Profile, options: { createIfMissing?: boolean } = {}): Promise<string> {
-    if (this.closing.has(profile.id)) {
+    if (this.closing.has(profile.id) || this.restarting) {
       throw new CoreError("The connection is closing.", "SESSION_LOST");
     }
     const existing = this.live.get(profile.id);
@@ -116,6 +120,9 @@ export class Sessions implements vscode.Disposable {
             const params: DisconnectParams = { sessionId: id };
             void this.core.request(Methods.disconnect, params).catch(() => {});
             throw new CoreError("The core restarted while connecting.", "SESSION_LOST");
+          }
+          if (this.lost.delete(id)) {
+            throw new CoreError("The SSH tunnel closed while connecting.", "SESSION_LOST");
           }
           this.live.set(profile.id, id);
           this.bound.fire();
@@ -133,14 +140,31 @@ export class Sessions implements vscode.Disposable {
   }
 
   /** Drops a session the core reported as lost. */
-  forget(sessionId: string): void {
+  forget(sessionId: string): Profile | undefined {
     for (const [profileId, id] of this.live) {
       if (id === sessionId) {
         this.live.delete(profileId);
         this.openTransactions.delete(sessionId);
         this.bound.fire();
+        return this.profile(profileId);
       }
     }
+    return undefined;
+  }
+
+  tunnelClosed(sessionId: string): Profile | undefined {
+    const profile = this.forget(sessionId);
+    if (!profile && this.connecting.size > 0) {
+      // A tunnel can disappear before the connect response arrives.
+      this.lost.add(sessionId);
+      if (this.lost.size > 64) {
+        const oldest = this.lost.values().next().value;
+        if (oldest !== undefined) {
+          this.lost.delete(oldest);
+        }
+      }
+    }
+    return profile;
   }
 
   /** Called when the core stops: every session is gone. */
@@ -149,6 +173,7 @@ export class Sessions implements vscode.Disposable {
       .map((id) => this.profile(id))
       .filter((p): p is Profile => p !== undefined);
     this.live.clear();
+    this.lost.clear();
     this.openTransactions.clear();
     this.bound.fire();
     this.connecting.clear();
@@ -160,8 +185,46 @@ export class Sessions implements vscode.Disposable {
     return id !== undefined && this.openTransactions.has(id);
   }
 
+  get openTransactionCount(): number {
+    return this.openTransactions.size;
+  }
+
+  async restartCore(): Promise<boolean> {
+    if (this.changingTransactions.size > 0 || this.closing.size > 0) {
+      void vscode.window.showWarningMessage("Wait for the connection operation to finish.");
+      return false;
+    }
+    if (this.openTransactions.size === 0) {
+      // CoreClient serializes retries and handles a core that is still starting.
+      await this.core.restart();
+      return true;
+    }
+    if (this.restarting) {
+      return false;
+    }
+    this.restarting = true;
+    try {
+      if (
+        !(await this.confirm(
+          "Restart Quarry and roll back all open transactions?",
+          "Restart and Roll Back",
+        ))
+      ) {
+        return false;
+      }
+      await this.core.restart();
+      return true;
+    } finally {
+      this.restarting = false;
+    }
+  }
+
   async changeTransaction(profile: Profile, action: TransactionAction): Promise<void> {
-    if (this.changingTransactions.has(profile.id) || this.closing.has(profile.id)) {
+    if (
+      this.restarting ||
+      this.changingTransactions.has(profile.id) ||
+      this.closing.has(profile.id)
+    ) {
       throw new CoreError("Wait for the connection operation to finish.", "INVALID_PARAMS");
     }
     this.changingTransactions.add(profile.id);
@@ -203,11 +266,10 @@ export class Sessions implements vscode.Disposable {
       if (
         id !== undefined &&
         this.openTransactions.has(id) &&
-        (await vscode.window.showWarningMessage(
+        !(await this.confirm(
           "Disconnect and roll back the open transaction?",
-          { modal: true },
           "Disconnect and Roll Back",
-        )) !== "Disconnect and Roll Back"
+        ))
       ) {
         return false;
       }
@@ -282,15 +344,12 @@ export class Sessions implements vscode.Disposable {
             ) {
               throw error;
             }
-            const approval = await vscode.window.showWarningMessage(
+            const approved = await this.confirm(
               `Trust the SSH host key for ${ssh.host}:${ssh.port}?`,
-              {
-                modal: true,
-                detail: `Compare this fingerprint with a trusted copy before accepting.\n${reason.sshFingerprint}`,
-              },
               "Trust SSH Host Key",
+              `Compare this fingerprint with a trusted copy before accepting.\n${reason.sshFingerprint}`,
             );
-            if (approval !== "Trust SSH Host Key" || token.isCancellationRequested) {
+            if (!approved || token.isCancellationRequested) {
               throw new CoreError("SSH connection canceled.", "CANCELLED");
             }
             return (

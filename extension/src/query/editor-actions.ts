@@ -93,7 +93,13 @@ export function queryStatus(
   begin.command = "dbclient.beginTransaction";
   commit.text = "$(warning) Commit";
   commit.tooltip = "Commit the open transaction";
-  commit.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground");
+  const transactionWarning = vscode.window.createStatusBarItem(
+    "dbclient.transactionWarning",
+    vscode.StatusBarAlignment.Left,
+    9,
+  );
+  transactionWarning.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground");
+  transactionWarning.tooltip = "Switch to the connection's SQL editor to commit or roll back.";
   commit.command = "dbclient.commitTransaction";
   rollback.text = "$(discard) Rollback";
   rollback.tooltip = "Roll back the open transaction";
@@ -117,6 +123,13 @@ export function queryStatus(
     const environment = profile?.environment ?? "dev";
     item.color = profile ? new vscode.ThemeColor(environmentColors[environment]) : undefined;
     const open = profile && sessions.hasOpenTransaction(profile.id);
+    const total = sessions.openTransactionCount;
+    if (total) {
+      transactionWarning.text = `$(warning) ${total === 1 ? "Transaction open" : `${total} transactions open`}`;
+      transactionWarning.show();
+    } else {
+      transactionWarning.hide();
+    }
     if (open) {
       begin.hide();
       commit.show();
@@ -154,6 +167,7 @@ export function queryStatus(
   return vscode.Disposable.from(
     item,
     begin,
+    transactionWarning,
     commit,
     rollback,
     ...(["begin", "commit", "rollback"] as const).map((action) =>

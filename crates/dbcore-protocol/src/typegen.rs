@@ -81,6 +81,7 @@ fn export_all(cfg: &Config) -> Result<(), ts_rs::ExportError> {
     IntrospectParams::export_all(cfg)?;
     SchemaNode::export_all(cfg)?;
     DisconnectParams::export_all(cfg)?;
+    crate::SessionLostParams::export_all(cfg)?;
     EmptyResult::export_all(cfg)?;
     ExecuteParams::export_all(cfg)?;
     TransactionParams::export_all(cfg)?;
@@ -112,6 +113,7 @@ fn constants_ts() -> String {
     for (name, value) in [
         ("connect", methods::CONNECT),
         ("disconnect", methods::DISCONNECT),
+        ("sessionLost", methods::SESSION_LOST),
         ("introspect", methods::INTROSPECT),
         ("execute", methods::EXECUTE),
         ("bindDocument", methods::BIND_DOCUMENT),
