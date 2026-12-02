@@ -149,7 +149,9 @@ to reconnect. Quarry never replays SQL.
 
 Bind the SQL editor with **DB Client: Select Connection**. Quarry suggests
 schemas, tables and views after `FROM` and `JOIN`, and columns from referenced
-tables and aliases. Hover on a column for its type, nullability and foreign-key
+tables and aliases in the query at the cursor. PostgreSQL resolves unqualified
+table names using the session's search path and inserts schema-qualified table
+suggestions. Hover on a column for its type, nullability and foreign-key
 target where available. The editor also reports unbound connections and syntax
 it cannot parse. The database remains authoritative for dialect-specific syntax.
 

@@ -323,9 +323,9 @@ pub async fn check_cancel(conn: &mut dyn DbConnection, sleep_sql: &str) -> Durat
 
 /// Children of an introspection path, by kind and name.
 pub async fn introspect(conn: &mut dyn DbConnection, path: &[&str]) -> Vec<SchemaNode> {
-    conn.introspect(IntrospectQuery {
-        path: path.iter().map(|s| (*s).to_owned()).collect(),
-    })
+    conn.introspect(IntrospectQuery::Path(
+        path.iter().map(|s| (*s).to_owned()).collect(),
+    ))
     .await
     .unwrap_or_else(|err| panic!("introspecting {path:?} failed: {err}"))
 }

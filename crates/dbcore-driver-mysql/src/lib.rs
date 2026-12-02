@@ -372,9 +372,12 @@ impl DbConnection for MysqlConnection {
     }
 
     async fn introspect(&mut self, query: IntrospectQuery) -> Result<Vec<SchemaNode>, DbError> {
+        let IntrospectQuery::Path(path) = query else {
+            return Ok(Vec::new());
+        };
         let conn = self.conn.as_mut().ok_or_else(lost_connection)?;
         let password = self.credentials.password();
-        match tokio::time::timeout(DEADLINE, metadata::introspect(conn, &query.path)).await {
+        match tokio::time::timeout(DEADLINE, metadata::introspect(conn, &path)).await {
             Ok(result) => result.map_err(|error| map_error(error, true, password)),
             Err(_) => {
                 self.conn.take();

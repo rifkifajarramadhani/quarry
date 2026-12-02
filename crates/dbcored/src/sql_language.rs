@@ -30,7 +30,7 @@ const MAX_NAMESPACES: usize = 8;
 
 type Nodes = Arc<[SchemaNode]>;
 type CatalogResponse = watch::Receiver<Option<Nodes>>;
-type CatalogKey = (SessionId, Vec<String>);
+type CatalogKey = (SessionId, IntrospectQuery);
 
 #[derive(Debug)]
 pub struct SqlLanguage {
@@ -377,6 +377,11 @@ impl SqlLanguage {
                 })
                 .map(|node| node.name.clone()),
         );
+        if binding.driver == DriverName::Postgres {
+            let search_path = engine.schema_search_path(session);
+            let rank: HashMap<_, _> = search_path.iter().map(String::as_str).zip(0..).collect();
+            names.sort_by_key(|name| rank.get(name.as_str()).copied().unwrap_or(usize::MAX));
+        }
         names
     }
 
@@ -395,6 +400,22 @@ impl SqlLanguage {
         if let Some(namespace) = &relation.namespace {
             return self
                 .nodes(engine, session, &[namespace.clone(), relation.name.clone()])
+                .await;
+        }
+        if binding.driver == DriverName::Postgres {
+            let schemas = engine.schema_search_path(session);
+            if schemas.is_empty() {
+                return Arc::default();
+            }
+            return self
+                .catalog_nodes(
+                    engine,
+                    session,
+                    IntrospectQuery::RelationInSearchPath {
+                        name: relation.name.clone(),
+                        schemas,
+                    },
+                )
                 .await;
         }
         for namespace in self
@@ -419,7 +440,17 @@ impl SqlLanguage {
         session: &SessionId,
         path: &[String],
     ) -> Nodes {
-        let mut loaded = self.start_catalog_load(engine, session, path);
+        self.catalog_nodes(engine, session, IntrospectQuery::Path(path.to_vec()))
+            .await
+    }
+
+    async fn catalog_nodes(
+        &self,
+        engine: &Arc<SessionManager>,
+        session: &SessionId,
+        query: IntrospectQuery,
+    ) -> Nodes {
+        let mut loaded = self.start_catalog_load(engine, session, query);
         let result = loaded.wait_for(Option::is_some).await;
         result
             .ok()
@@ -431,7 +462,7 @@ impl SqlLanguage {
         &self,
         engine: &Arc<SessionManager>,
         session: &SessionId,
-        path: &[String],
+        query: IntrospectQuery,
     ) -> CatalogResponse {
         let mut cache = lock(&self.cache);
         let now = Instant::now();
@@ -443,7 +474,7 @@ impl SqlLanguage {
             };
             now.duration_since(entry.started) < ttl
         });
-        let key = (session.clone(), path.to_vec());
+        let key = (session.clone(), query.clone());
         if let Some(entry) = cache.get(&key) {
             return entry.loaded.clone();
         }
@@ -467,10 +498,10 @@ impl SqlLanguage {
                 started: now,
             },
         );
-        let (engine, session, path) = (engine.clone(), session.clone(), path.to_vec());
+        let (engine, session) = (engine.clone(), session.clone());
         tokio::spawn(async move {
             let _permit = permit;
-            if let Ok(mut nodes) = engine.introspect(&session, IntrospectQuery { path }).await {
+            if let Ok(mut nodes) = engine.introspect(&session, query).await {
                 nodes.retain(|node| {
                     node.name.len() <= 256
                         && node
@@ -572,8 +603,7 @@ fn fk_target<'a>(detail: &'a str, column: &str) -> Option<&'a str> {
 fn default_namespace(binding: &DocumentBinding) -> Option<&str> {
     match binding.driver {
         DriverName::Mysql => binding.database.as_deref(),
-        DriverName::Postgres => Some("public"),
-        DriverName::Sqlite => None,
+        DriverName::Postgres | DriverName::Sqlite => None,
     }
 }
 

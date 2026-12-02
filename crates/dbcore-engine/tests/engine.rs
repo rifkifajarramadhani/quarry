@@ -634,10 +634,7 @@ async fn introspect_runs_while_query_blocks_and_aborts_on_disconnect() {
     // Schema browsing must not block behind a running query.
     let nodes = h
         .manager
-        .introspect(
-            &session,
-            dbcore_domain::IntrospectQuery { path: Vec::new() },
-        )
+        .introspect(&session, dbcore_domain::IntrospectQuery::default())
         .await
         .expect("introspect while blocked");
     assert_eq!(nodes.len(), 1);
@@ -651,9 +648,7 @@ async fn introspect_runs_while_query_blocks_and_aborts_on_disconnect() {
         introspect_manager
             .introspect(
                 &introspect_session,
-                dbcore_domain::IntrospectQuery {
-                    path: vec!["slow_introspect".into()],
-                },
+                dbcore_domain::IntrospectQuery::Path(vec!["slow_introspect".into()]),
             )
             .await
     });

@@ -630,14 +630,79 @@ fn mysql_cancel_rpc_stops_server_work() {
     );
 }
 
+#[cfg(feature = "postgres")]
+#[test]
+fn postgres_completion_follows_session_search_path() {
+    let Some((config, secret)) = network_fixture("postgres", "QUARRY_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let mut core = Core::spawn();
+    core.initialize();
+    let session = core.result(
+        "db/connect",
+        json!({
+            "profileId": "completion-search-path", "config": config, "secret": secret,
+        }),
+    )["sessionId"]
+        .clone();
+    let execute = |core: &mut Core, sql: &str| {
+        let execution = core.result("db/execute", json!({"sessionId": session, "sql": sql}));
+        let outcome = core.outcome(execution["queryId"].as_str().expect("query ID"));
+        assert_eq!(outcome["kind"], "finished", "{outcome}");
+    };
+    execute(
+        &mut core,
+        "CREATE SCHEMA quarry_completion_first; CREATE SCHEMA quarry_completion_second;
+        CREATE TABLE quarry_completion_first.completion_fixture (first_only integer);
+        CREATE TABLE quarry_completion_second.completion_fixture (second_only text);
+        SET search_path TO quarry_completion_second, quarry_completion_first",
+    );
+    let uri = "file:///search-path.sql";
+    core.notify("textDocument/didOpen", json!({"textDocument": {
+        "uri": uri, "languageId": "sql", "version": 1, "text": "SELECT q. FROM completion_fixture q"
+    }}));
+    core.notify(
+        "db/bindDocument",
+        json!({"uri": uri, "binding": {
+            "driver": "postgres", "sessionId": session
+        }}),
+    );
+    let request = json!({"textDocument": {"uri": uri}, "position": {"line": 0, "character": 9}});
+    let assert_column = |core: &mut Core, expected: &str| {
+        let result = core.result("textDocument/completion", request.clone());
+        let labels = result
+            .as_array()
+            .expect("completion list")
+            .iter()
+            .filter_map(|item| item["label"].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(labels, [expected]);
+    };
+    assert_column(&mut core, "second_only");
+    execute(
+        &mut core,
+        "BEGIN; SET LOCAL search_path TO quarry_completion_first",
+    );
+    assert_column(&mut core, "first_only");
+    execute(&mut core, "ROLLBACK");
+    assert_column(&mut core, "second_only");
+    execute(
+        &mut core,
+        "DROP SCHEMA quarry_completion_first CASCADE; DROP SCHEMA quarry_completion_second CASCADE",
+    );
+    core.call("shutdown", Value::Null);
+    core.notify("exit", Value::Null);
+    assert_eq!(core.finish().0, 0);
+}
+
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-fn network_cancel_rpc(driver: &str, env: &str, sql: &str, observer_sql: &str) {
+fn network_fixture(driver: &str, env: &str) -> Option<(Value, String)> {
     let Ok(url) = std::env::var(env) else {
         assert!(
             std::env::var_os("QUARRY_REQUIRE_DATABASES").is_none(),
             "{env} must point to a disposable server"
         );
-        return;
+        return None;
     };
     let (_, url) = url.split_once("://").expect("URL scheme");
     let (auth, location) = url.rsplit_once('@').expect("URL credentials");
@@ -645,13 +710,23 @@ fn network_cancel_rpc(driver: &str, env: &str, sql: &str, observer_sql: &str) {
     let (authority, database) = location.split_once('/').expect("URL database");
     let (host, port) = authority.rsplit_once(':').expect("URL port");
     let port: u16 = port.parse().expect("numeric port");
+    Some((
+        json!({"driver": driver, "host": host, "port": port, "user": user,
+                 "database": database, "tls": {"mode": "disable"}}),
+        secret.to_owned(),
+    ))
+}
 
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+fn network_cancel_rpc(driver: &str, env: &str, sql: &str, observer_sql: &str) {
+    let Some((config, secret)) = network_fixture(driver, env) else {
+        return;
+    };
     let mut core = Core::spawn();
     core.initialize();
     let connect = json!({
         "profileId": "network-cancel",
-        "config": { "driver": driver, "host": host, "port": port, "user": user,
-                    "database": database, "tls": {"mode": "disable"} },
+        "config": config,
         "secret": secret
     });
     let session = core.result("db/connect", connect.clone());
@@ -705,9 +780,12 @@ fn network_cancel_rpc(driver: &str, env: &str, sql: &str, observer_sql: &str) {
     let stderr = core.stderr.clone();
     let (code, log) = core.finish();
     assert_eq!(code, 0);
-    assert!(!log.iter().any(|line| line.to_string().contains(secret)));
     assert!(
-        !stderr.lock().expect("lock").contains(secret),
+        !log.iter()
+            .any(|line| line.to_string().contains(secret.as_str()))
+    );
+    assert!(
+        !stderr.lock().expect("lock").contains(secret.as_str()),
         "secret leaked to stderr"
     );
 }

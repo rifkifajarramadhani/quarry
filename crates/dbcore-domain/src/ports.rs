@@ -37,6 +37,11 @@ pub trait DbConnection: Send + std::fmt::Debug {
         Ok(None)
     }
 
+    /// Reads the query connection's effective schema order when supported.
+    async fn schema_search_path(&mut self) -> Result<Vec<String>, DbError> {
+        Ok(Vec::new())
+    }
+
     /// The server version string, for display.
     fn server_version(&self) -> String;
 

@@ -49,7 +49,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: |
           cargo test --locked -p dbcore-conformance --test postgres -- --test-threads=1
-          cargo test --locked -p dbcored --test stdio postgres_cancel_rpc_stops_server_work
+          cargo test --locked -p dbcored --test stdio postgres_
         env:
           QUARRY_REQUIRE_DATABASES: "1"
           QUARRY_TEST_POSTGRES_URL: postgres://quarry:disposable@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/quarry

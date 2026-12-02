@@ -1,11 +1,15 @@
 //! SQL editor context from the dialect tokenizer. Incomplete statements need
 //! completion before they can be parsed as full SQL.
 
+use std::ops::Range;
+
 use sqlparser::keywords::Keyword;
 use sqlparser::tokenizer::{Token, Tokenizer, Word};
 
 use crate::classify::{parse_statement, parser_dialect};
 use crate::{Dialect, split_statements};
+
+const MAX_RELATIONS: usize = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelationRef {
@@ -39,9 +43,15 @@ pub fn cursor_context(sql: &str, cursor: usize, dialect: Dialect) -> Option<Curs
     let prefix = &sql[start..cursor];
     let tokens_before = tokens(&sql[..start], dialect)?;
     let tokens_full = tokens(sql, dialect).unwrap_or_else(|| tokens_before.clone());
+    let scope = query_scope(&tokens_full, tokens_before.len());
+    let relation_starts = relation_starts(&tokens_full[scope.clone()]);
+    let anchor = tokens_before.len().saturating_sub(scope.start);
+    let starts_relation = |index| relation_starts.contains(&index);
     let target = match tokens_before.as_slice() {
-        [.., marker] if relation_marker(marker) => CompletionTarget::Relation { namespace: None },
-        [.., marker, Token::Word(namespace), Token::Period] if relation_marker(marker) => {
+        _ if starts_relation(anchor) => CompletionTarget::Relation { namespace: None },
+        [.., Token::Word(namespace), Token::Period]
+            if anchor.checked_sub(2).is_some_and(starts_relation) =>
+        {
             CompletionTarget::Relation {
                 namespace: Some(identifier(namespace, dialect)),
             }
@@ -51,17 +61,10 @@ pub fn cursor_context(sql: &str, cursor: usize, dialect: Dialect) -> Option<Curs
         },
         _ => CompletionTarget::Column { qualifier: None },
     };
-    let relations = tokens_full
-        .iter()
-        .enumerate()
-        .filter_map(|(index, token)| {
-            if relation_marker(token) {
-                relation_at(&tokens_full[index + 1..], dialect)
-            } else {
-                None
-            }
-        })
-        .take(12)
+    let relations = relation_starts
+        .into_iter()
+        .filter_map(|index| relation_at(&tokens_full[scope.start + index..scope.end], dialect))
+        .take(MAX_RELATIONS)
         .collect();
     Some(CursorContext {
         target,
@@ -94,11 +97,74 @@ fn keyword(token: &Token) -> Keyword {
     }
 }
 
-fn relation_marker(token: &Token) -> bool {
-    matches!(
-        keyword(token),
-        Keyword::FROM | Keyword::JOIN | Keyword::UPDATE | Keyword::INTO
-    )
+fn query_scope(tokens: &[Token], anchor: usize) -> Range<usize> {
+    let mut parens = Vec::new();
+    let begins_query = |open: usize| {
+        tokens.get(open + 1).is_some_and(|token| {
+            matches!(
+                keyword(token),
+                Keyword::SELECT | Keyword::WITH | Keyword::VALUES
+            )
+        })
+    };
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            Token::LParen => parens.push(index),
+            Token::RParen => {
+                if let Some(open) = parens.pop()
+                    && open < anchor
+                    && anchor <= index
+                    && begins_query(open)
+                {
+                    return open + 1..index;
+                }
+            }
+            _ => {}
+        }
+    }
+    let start = parens
+        .into_iter()
+        .rev()
+        .find(|&open| open < anchor && begins_query(open));
+    start.map_or(0, |open| open + 1)..tokens.len()
+}
+
+fn relation_starts(tokens: &[Token]) -> Vec<usize> {
+    let mut starts = Vec::new();
+    let mut depth = 0usize;
+    let mut from_clause = false;
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            Token::LParen => depth += 1,
+            Token::RParen => depth = depth.saturating_sub(1),
+            _ if depth != 0 => {}
+            Token::Comma if from_clause => starts.push(index + 1),
+            _ => match keyword(token) {
+                Keyword::FROM if index > 0 && keyword(&tokens[index - 1]) == Keyword::DISTINCT => {}
+                Keyword::FROM | Keyword::JOIN => {
+                    from_clause = true;
+                    starts.push(index + 1);
+                }
+                Keyword::UPDATE | Keyword::INTO => starts.push(index + 1),
+                Keyword::WHERE
+                | Keyword::GROUP
+                | Keyword::HAVING
+                | Keyword::WINDOW
+                | Keyword::QUALIFY
+                | Keyword::ORDER
+                | Keyword::LIMIT
+                | Keyword::OFFSET
+                | Keyword::FETCH
+                | Keyword::FOR
+                | Keyword::UNION
+                | Keyword::EXCEPT
+                | Keyword::INTERSECT
+                | Keyword::RETURNING => from_clause = false,
+                _ => {}
+            },
+        }
+    }
+    starts
 }
 
 fn identifier(word: &Word, dialect: Dialect) -> String {
@@ -205,6 +271,43 @@ mod tests {
             context.target,
             CompletionTarget::Relation {
                 namespace: Some("app".into())
+            }
+        );
+    }
+
+    #[test]
+    fn completion_uses_the_cursor_query_and_comma_separated_relations() {
+        let sql = "SELECT b.id FROM alpha a, beta b WHERE EXISTS (SELECT i.id FROM inner_table i)";
+        let outer = cursor_context(sql, 10, Dialect::Postgres).expect("outer cursor");
+        let inner = cursor_context(
+            sql,
+            sql.find("i.id").expect("inner column") + 2,
+            Dialect::Postgres,
+        )
+        .expect("inner cursor");
+        assert_eq!(
+            outer
+                .relations
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
+            ["alpha", "beta"]
+        );
+        assert_eq!(
+            inner
+                .relations
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
+            ["inner_table"]
+        );
+
+        let sql = "SELECT coalesce(a, b) FROM alpha, other.";
+        let context = cursor_context(sql, sql.len(), Dialect::Postgres).expect("cursor");
+        assert_eq!(
+            context.target,
+            CompletionTarget::Relation {
+                namespace: Some("other".into())
             }
         );
     }

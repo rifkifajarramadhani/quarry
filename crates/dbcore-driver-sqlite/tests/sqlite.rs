@@ -297,9 +297,7 @@ async fn introspects_tables_views_and_columns() {
     );
 
     let columns = conn
-        .introspect(IntrospectQuery {
-            path: vec!["users".into()],
-        })
+        .introspect(IntrospectQuery::Path(vec!["users".into()]))
         .await
         .unwrap();
     let details: Vec<_> = columns

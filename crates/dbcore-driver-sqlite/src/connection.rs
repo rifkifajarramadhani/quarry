@@ -163,8 +163,10 @@ impl DbConnection for SqliteConnection {
     }
 
     async fn introspect(&mut self, query: IntrospectQuery) -> Result<Vec<SchemaNode>, DbError> {
-        self.blocking(move |conn| introspect(conn, &query.path))
-            .await
+        let IntrospectQuery::Path(path) = query else {
+            return Ok(Vec::new());
+        };
+        self.blocking(move |conn| introspect(conn, &path)).await
     }
 
     async fn ping(&mut self) -> Result<(), DbError> {

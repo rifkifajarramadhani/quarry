@@ -1,5 +1,7 @@
 //! Statements, column metadata, execution summaries, and schema nodes.
 
+use std::sync::Arc;
+
 /// One statement to execute, exactly as the user wrote it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Statement {
@@ -83,10 +85,22 @@ pub struct SchemaNode {
     pub has_children: bool,
 }
 
-/// Which level of the schema tree to load. An empty path is the root.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct IntrospectQuery {
-    pub path: Vec<String>,
+/// Catalog metadata to read on the session's metadata connection.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum IntrospectQuery {
+    /// Which level of the schema tree to load. An empty path is the root.
+    Path(Vec<String>),
+    /// Resolve an unqualified name using the query connection's schema order.
+    RelationInSearchPath {
+        name: String,
+        schemas: Arc<[String]>,
+    },
+}
+
+impl Default for IntrospectQuery {
+    fn default() -> Self {
+        Self::Path(Vec::new())
+    }
 }
 
 /// How serious a server notice is.

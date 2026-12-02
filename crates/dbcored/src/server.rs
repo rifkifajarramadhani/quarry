@@ -546,7 +546,7 @@ impl Server {
                     .engine
                     .introspect(
                         &SessionId::from(p.session_id),
-                        dbcore_domain::IntrospectQuery { path: p.path },
+                        dbcore_domain::IntrospectQuery::Path(p.path),
                     )
                     .await?;
                 to_value(

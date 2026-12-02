@@ -443,8 +443,35 @@ impl DbConnection for PostgresConnection {
         outcome
     }
 
+    async fn schema_search_path(&mut self) -> Result<Vec<String>, DbError> {
+        self.client
+            .query_one("SELECT pg_catalog.current_schemas(true)::text[]", &[])
+            .await
+            .and_then(|row| row.try_get(0))
+            .map_err(|err| map_error(&err, self.credentials.password()))
+    }
+
     async fn introspect(&mut self, query: IntrospectQuery) -> Result<Vec<SchemaNode>, DbError> {
-        match query.path.as_slice() {
+        let path = match query {
+            IntrospectQuery::Path(path) => path,
+            IntrospectQuery::RelationInSearchPath { name, schemas } => {
+                let rows: Vec<Named> = self
+                    .rows(
+                        "SELECT ns.nspname::text \
+                     FROM pg_catalog.unnest($1::text[]) WITH ORDINALITY AS scope(name, position) \
+                     JOIN pg_catalog.pg_namespace ns ON ns.nspname = scope.name \
+                     JOIN pg_catalog.pg_class c ON c.relnamespace = ns.oid \
+                     WHERE c.relname = $2 ORDER BY scope.position LIMIT 1",
+                        &[&schemas.as_ref(), &name],
+                    )
+                    .await?;
+                let Some(Named(schema)) = rows.into_iter().next() else {
+                    return Ok(Vec::new());
+                };
+                vec![schema, name]
+            }
+        };
+        match path.as_slice() {
             [] => {
                 let rows: Vec<Named> = self
                     .rows(

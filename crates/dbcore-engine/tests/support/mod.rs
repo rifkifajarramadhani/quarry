@@ -148,7 +148,9 @@ impl DbConnection for FakeConnection {
     }
 
     async fn introspect(&mut self, query: IntrospectQuery) -> Result<Vec<SchemaNode>, DbError> {
-        if query.path.first().map(String::as_str) == Some("slow_introspect") {
+        if let IntrospectQuery::Path(path) = query
+            && path.first().map(String::as_str) == Some("slow_introspect")
+        {
             tokio::time::sleep(Duration::from_secs(10)).await;
         }
         Ok(vec![SchemaNode {

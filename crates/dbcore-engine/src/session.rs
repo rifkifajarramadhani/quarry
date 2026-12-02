@@ -42,6 +42,7 @@ const PENDING_BYTE_LIMIT: usize = 4 * 1024 * 1024;
 /// slow row streams and backs off up to 64 when rows arrive rapidly.
 const MAX_PROGRESS_CHECK_STRIDE: u64 = 64;
 const FAST_ROW_WINDOW: Duration = Duration::from_millis(5);
+const SEARCH_PATH_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
@@ -168,6 +169,7 @@ struct MetadataConnection {
 struct SessionControl {
     resource: Mutex<Option<Box<dyn Send>>>,
     driver: DriverKind,
+    schema_search_path: Mutex<Arc<[String]>>,
     manual_transaction: AtomicBool,
     /// The query the actor is running. Cancel checks it under this lock so it
     /// never interrupts a different query that started in the meantime.
@@ -265,10 +267,15 @@ impl SessionManager {
             .registry
             .get(kind)
             .ok_or(EngineError::DriverUnavailable(kind.as_str()))?;
-        let conn = tokio::time::timeout(
-            self.config.connect_timeout,
-            driver.connect(&config, credentials.clone()),
-        )
+        let (conn, schema_search_path) = tokio::time::timeout(self.config.connect_timeout, async {
+            let mut conn = driver.connect(&config, credentials.clone()).await?;
+            let schemas = if kind == DriverKind::Postgres {
+                read_schema_search_path(conn.as_mut()).await
+            } else {
+                Arc::default()
+            };
+            Ok::<_, DbError>((conn, schemas))
+        })
         .await
         .map_err(|_| {
             DbError::new(
@@ -290,6 +297,7 @@ impl SessionManager {
         let control = Arc::new(SessionControl {
             resource: Mutex::new(resource),
             driver: kind,
+            schema_search_path: Mutex::new(schema_search_path),
             manual_transaction: AtomicBool::new(false),
             running: tokio::sync::Mutex::new(None),
             closing: AtomicBool::new(false),
@@ -372,6 +380,17 @@ impl SessionManager {
                 result.map_err(|_| DbError::new(ErrorCode::Timeout, "schema introspection timed out"))?
             }
         }
+    }
+
+    /// Returns the last schema order observed on the query connection.
+    #[must_use]
+    pub fn schema_search_path(&self, session_id: &SessionId) -> Arc<[String]> {
+        let control = lock(&self.shared.sessions)
+            .get(session_id)
+            .map(|session| session.control.clone());
+        control.map_or_else(Arc::default, |control| {
+            lock(&control.schema_search_path).clone()
+        })
     }
 
     #[must_use]
@@ -788,7 +807,40 @@ async fn run_transaction(
             })?;
     }
     control.manual_transaction.store(!open, Ordering::SeqCst);
+    if open && control.driver == DriverKind::Postgres {
+        refresh_schema_search_path(conn, control).await;
+    }
     Ok(())
+}
+
+async fn refresh_schema_search_path(conn: &mut dyn DbConnection, control: &SessionControl) {
+    let schemas = read_schema_search_path(conn).await;
+    *lock(&control.schema_search_path) = schemas;
+}
+
+async fn read_schema_search_path(conn: &mut dyn DbConnection) -> Arc<[String]> {
+    match tokio::time::timeout(SEARCH_PATH_TIMEOUT, conn.schema_search_path()).await {
+        Ok(Ok(schemas)) => schemas.into(),
+        Ok(Err(error)) => {
+            tracing::debug!(code = %error.code, "could not read the session schema order");
+            Arc::default()
+        }
+        Err(_) => {
+            tracing::debug!("reading the session schema order timed out");
+            Arc::default()
+        }
+    }
+}
+
+fn may_change_schema_search_path(kind: StatementKind, sql: &str) -> bool {
+    const SET_CONFIG: &[u8] = b"set_config";
+    matches!(
+        kind,
+        StatementKind::Tx | StatementKind::Ddl | StatementKind::Unknown
+    ) || sql
+        .as_bytes()
+        .windows(SET_CONFIG.len())
+        .any(|word| word.eq_ignore_ascii_case(SET_CONFIG))
 }
 
 async fn ensure_transaction_open(conn: &mut dyn DbConnection) -> Result<(), DbError> {
@@ -906,6 +958,12 @@ async fn run_job(
             conn, job, index, statement, session_id, control, shared, cancel,
         )
         .await;
+        if control.driver == DriverKind::Postgres
+            && outcome.error.is_none()
+            && may_change_schema_search_path(kind, &statement.sql)
+        {
+            refresh_schema_search_path(conn, control).await;
+        }
         shared.emit(
             &job.query_id,
             QueryEventKind::StatementDone {
