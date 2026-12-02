@@ -5,7 +5,6 @@ import type { ServerInfo } from "./ServerInfo";
 
 export type InitializeResult = {
 /**
- * LSP server capabilities. Empty in Phase 0: the core offers no
- * language features yet.
+ * Standard LSP capabilities.
  */
 capabilities: LspServerCapabilities, serverInfo: ServerInfo, protocolVersion: number, drivers: Array<DriverName>, querySafety?: boolean, sshTunnels?: boolean, };

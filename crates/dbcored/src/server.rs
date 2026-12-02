@@ -29,6 +29,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::convert;
 use crate::framing::{read_message, write_message};
 use crate::rpc::{Incoming, Notification, Response, RpcError};
+use crate::sql_language::SqlLanguage;
 
 /// Queues outgoing frames for the writer task.
 #[derive(Clone, Debug)]
@@ -92,7 +93,8 @@ struct Server {
 #[derive(Debug)]
 struct Core {
     known_hosts: Option<PathBuf>,
-    engine: SessionManager,
+    engine: Arc<SessionManager>,
+    language: SqlLanguage,
     results: Arc<ResultStore>,
 }
 
@@ -316,6 +318,42 @@ impl Server {
             methods::EXIT => {
                 return Flow::Exit(u8::from(!self.shutdown_requested.load(Ordering::SeqCst)));
             }
+            methods::DID_OPEN
+            | methods::DID_CHANGE
+            | methods::DID_CLOSE
+            | methods::BIND_DOCUMENT => {
+                if let Ok(core) = self.core() {
+                    let language = &core.language;
+                    let diagnostics = match method {
+                        methods::DID_OPEN => parse::<wire::editor::DocumentOpenParams>(params)
+                            .ok()
+                            .and_then(|params| {
+                                let doc = params.text_document;
+                                language.update(&doc.uri, doc.version, doc.text)
+                            }),
+                        methods::DID_CHANGE => parse::<wire::editor::DocumentChangeParams>(params)
+                            .ok()
+                            .and_then(|mut params| {
+                                let doc = params.text_document;
+                                let content = params.content_changes.pop()?;
+                                language.update(&doc.uri, doc.version, content.text)
+                            }),
+                        methods::DID_CLOSE => parse::<wire::editor::DocumentCloseParams>(params)
+                            .ok()
+                            .and_then(|params| language.close(params.text_document.uri)),
+                        _ => parse::<wire::editor::BindDocumentParams>(params)
+                            .ok()
+                            .and_then(|params| language.bind(&params.uri, params.binding)),
+                    };
+                    if let Some(params) = diagnostics {
+                        self.out.send_json(&Notification {
+                            jsonrpc: "2.0",
+                            method: methods::DIAGNOSTICS,
+                            params,
+                        });
+                    }
+                }
+            }
             methods::DISPOSE_RESULT => {
                 if let (Ok(p), Some(core)) =
                     (parse::<wire::DisposeResultParams>(params), self.core.get())
@@ -381,7 +419,8 @@ impl Server {
         let drivers = engine.drivers();
         self.core
             .set(Core {
-                engine,
+                engine: Arc::new(engine),
+                language: SqlLanguage::default(),
                 results,
                 known_hosts: options
                     .global_storage_path
@@ -397,7 +436,13 @@ impl Server {
         });
         tracing::info!(protocol_version = PROTOCOL_VERSION, "initialized");
         to_value(&wire::InitializeResult {
-            capabilities: wire::LspServerCapabilities {},
+            capabilities: wire::LspServerCapabilities {
+                text_document_sync: Some(1),
+                hover_provider: Some(true),
+                completion_provider: Some(wire::CompletionOptions {
+                    trigger_characters: vec![".".into(), " ".into()],
+                }),
+            },
             server_info: wire::ServerInfo {
                 name: env!("CARGO_PKG_NAME").into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -427,6 +472,23 @@ impl Server {
     ) -> Result<Value, RpcError> {
         match method {
             methods::CONNECT => self.connect(params).await,
+            methods::COMPLETION => {
+                let core = self.core()?;
+                let items = core.language.complete(&core.engine, parse(params)?).await;
+                to_value(&items)
+            }
+            methods::HOVER => {
+                let core = self.core()?;
+                let hover = core.language.hover(&core.engine, parse(params)?).await;
+                to_value(&hover)
+            }
+            methods::REFRESH_SCHEMA => {
+                let p: wire::DisconnectParams = parse(params)?;
+                self.core()?
+                    .language
+                    .refresh(&SessionId::from(p.session_id));
+                to_value(&wire::EmptyResult {})
+            }
             methods::TRANSACTION => {
                 let p: wire::TransactionParams = parse(params)?;
                 let action = match p.action {
@@ -455,10 +517,10 @@ impl Server {
             }
             methods::DISCONNECT => {
                 let p: wire::DisconnectParams = parse(params)?;
-                self.core()?
-                    .engine
-                    .disconnect(&SessionId::from(p.session_id))
-                    .await?;
+                let core = self.core()?;
+                let session = SessionId::from(p.session_id);
+                core.language.refresh(&session);
+                core.engine.disconnect(&session).await?;
                 to_value(&wire::EmptyResult {})
             }
             methods::INTROSPECT => {

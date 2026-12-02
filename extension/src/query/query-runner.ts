@@ -117,7 +117,15 @@ export class QueryRunner implements vscode.Disposable {
       void vscode.window.showInformationMessage("Open a SQL editor to select a connection.");
       return undefined;
     }
-    return this.pickProfileFor(document);
+    const profile = await this.pickProfileFor(document);
+    if (profile) {
+      try {
+        await this.sessions.session(profile);
+      } catch (error) {
+        void vscode.window.showErrorMessage(toCoreError(error).message);
+      }
+    }
+    return profile;
   }
 
   /**

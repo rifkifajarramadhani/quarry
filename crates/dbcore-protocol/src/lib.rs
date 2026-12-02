@@ -5,6 +5,7 @@
 //! from them by the `gen-ts` binary; CI fails when the tracked files drift.
 
 mod cell;
+pub mod editor;
 mod error;
 mod messages;
 pub mod typegen;
@@ -35,6 +36,14 @@ pub mod methods {
     pub const DISCONNECT: &str = "db/disconnect";
     pub const INTROSPECT: &str = "db/introspect";
     pub const TRANSACTION: &str = "db/transaction";
+    pub const BIND_DOCUMENT: &str = "db/bindDocument";
+    pub const REFRESH_SCHEMA: &str = "db/refreshSchema";
+    pub const COMPLETION: &str = "textDocument/completion";
+    pub const HOVER: &str = "textDocument/hover";
+    pub const DID_OPEN: &str = "textDocument/didOpen";
+    pub const DID_CHANGE: &str = "textDocument/didChange";
+    pub const DID_CLOSE: &str = "textDocument/didClose";
+    pub const DIAGNOSTICS: &str = "textDocument/publishDiagnostics";
     pub const EXECUTE: &str = "db/execute";
     pub const SPLIT: &str = "db/split";
     pub const QUERY_EVENT: &str = "db/queryEvent";

@@ -792,3 +792,107 @@ fn guarded_sqlite_execution_and_manual_transactions() {
     core.notify("exit", Value::Null);
     assert_eq!(core.finish().0, 0);
 }
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn sql_language_uses_bound_catalog_and_refreshes_during_queries() {
+    let dir = tempfile::tempdir().expect("database dir");
+    let mut core = Core::spawn();
+    let init = core.initialize();
+    assert_eq!(init["capabilities"]["textDocumentSync"], 1);
+    let path = dir.path().join("completions.db");
+    let session = core.result(
+        "db/connect",
+        json!({
+            "profileId": "editor",
+            "config": {"driver": "sqlite", "path": path, "createIfMissing": true}
+        }),
+    )["sessionId"]
+        .clone();
+    let ddl = core.result("db/execute", json!({"sessionId": session, "sql":
+        "CREATE TABLE parent (id INT PRIMARY KEY); CREATE TABLE child (parent_id INT NOT NULL REFERENCES parent(id));"
+    }));
+    assert_eq!(
+        core.outcome(ddl["queryId"].as_str().expect("query"))["kind"],
+        "finished"
+    );
+
+    let uri = "file:///queries/catalog.sql";
+    core.notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {"uri": uri, "version": 1, "text": "SELECT * FROM "}}),
+    );
+    let warning = core.wait(|value| value["method"] == "textDocument/publishDiagnostics");
+    assert_eq!(warning["params"]["diagnostics"][0]["severity"], 3);
+    core.notify(
+        "db/bindDocument",
+        json!({"uri": uri, "binding": {"driver": "sqlite", "sessionId": session}}),
+    );
+    let request = |character: u32| json!({"textDocument": {"uri": uri}, "position": {"line": 0, "character": character}});
+    fn labels(response: &Value) -> Vec<&str> {
+        response
+            .as_array()
+            .expect("completion items")
+            .iter()
+            .filter_map(|item| item["label"].as_str())
+            .collect()
+    }
+    let first = core.result("textDocument/completion", request(14));
+    assert!(labels(&first).contains(&"child"), "{first}");
+
+    let running = core.result("db/execute", json!({"sessionId": session, "sql":
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT sum(x) FROM n"
+    }));
+    core.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": uri, "version": 2},
+            "contentChanges": [{"text": "SELECT c.parent_id FROM child AS c"}]
+        }),
+    );
+    let columns = core.result("textDocument/completion", request(11));
+    assert!(labels(&columns).contains(&"parent_id"), "{columns}");
+    let start = Instant::now();
+    let cached = core.result("textDocument/completion", request(11));
+    assert_eq!(columns, cached);
+    assert!(
+        start.elapsed() < Duration::from_millis(100),
+        "cached completion blocked behind a query"
+    );
+    let hover = core.result("textDocument/hover", request(14));
+    let hover = hover["contents"]["value"].as_str().expect("hover detail");
+    assert!(
+        hover.contains("NOT NULL") && hover.contains("References parent(id)"),
+        "{hover}"
+    );
+    core.result("db/cancel", json!({"queryId": running["queryId"]}));
+    assert_eq!(
+        core.outcome(running["queryId"].as_str().expect("query"))["error"]["code"],
+        "CANCELLED"
+    );
+
+    let ddl = core.result(
+        "db/execute",
+        json!({"sessionId": session, "sql": "CREATE VIEW added_view AS SELECT 1"}),
+    );
+    assert_eq!(
+        core.outcome(ddl["queryId"].as_str().expect("query"))["kind"],
+        "finished"
+    );
+    core.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": uri, "version": 3},
+            "contentChanges": [{"text": "SELECT * FROM "}]
+        }),
+    );
+    let stale = core.result("textDocument/completion", request(14));
+    assert!(!labels(&stale).contains(&"added_view"));
+    core.result("db/refreshSchema", json!({"sessionId": session}));
+    let refreshed = core.result("textDocument/completion", request(14));
+    assert!(labels(&refreshed).contains(&"added_view"), "{refreshed}");
+
+    core.call("shutdown", Value::Null);
+    core.notify("exit", Value::Null);
+    assert_eq!(core.finish().0, 0);
+}

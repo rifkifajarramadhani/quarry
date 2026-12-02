@@ -65,7 +65,7 @@ fn initialize() {
         &InitializeResult {
             query_safety: None,
             ssh_tunnels: None,
-            capabilities: LspServerCapabilities {},
+            capabilities: LspServerCapabilities::default(),
             server_info: ServerInfo {
                 name: "dbcored".into(),
                 version: "0.1.0".into(),

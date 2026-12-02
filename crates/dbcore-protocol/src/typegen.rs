@@ -74,6 +74,7 @@ fn normalize_whitespace(out_dir: &Path) -> io::Result<()> {
 
 fn export_all(cfg: &Config) -> Result<(), ts_rs::ExportError> {
     InitializationOptions::export_all(cfg)?;
+    crate::editor::BindDocumentParams::export_all(cfg)?;
     InitializeResult::export_all(cfg)?;
     ConnectParams::export_all(cfg)?;
     ConnectResult::export_all(cfg)?;
@@ -113,6 +114,8 @@ fn constants_ts() -> String {
         ("disconnect", methods::DISCONNECT),
         ("introspect", methods::INTROSPECT),
         ("execute", methods::EXECUTE),
+        ("bindDocument", methods::BIND_DOCUMENT),
+        ("refreshSchema", methods::REFRESH_SCHEMA),
         ("transaction", methods::TRANSACTION),
         ("split", methods::SPLIT),
         ("queryEvent", methods::QUERY_EVENT),

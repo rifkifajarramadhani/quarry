@@ -10,6 +10,7 @@ mod framing;
 mod repl;
 mod rpc;
 mod server;
+mod sql_language;
 mod ssh;
 
 use std::io::Write as _;

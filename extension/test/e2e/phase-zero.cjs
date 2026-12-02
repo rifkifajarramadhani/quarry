@@ -60,6 +60,21 @@ async function run() {
     const editor = await vscode.window.showTextDocument(document);
     const database = { path: join(workspace, "smoke.sqlite") };
     assert(await vscode.commands.executeCommand("dbclient.openSqlite", database));
+    const completion = await waitFor(async () => {
+      const response = await vscode.commands.executeCommand(
+        "vscode.executeCompletionItemProvider",
+        document.uri,
+        new vscode.Position(0, 25),
+      );
+      return response?.items.find((item) => item.label === "smoke");
+    }, "the SQLite table from Quarry's LSP");
+    assert.equal(completion.label, "smoke");
+    const hover = await vscode.commands.executeCommand(
+      "vscode.executeHoverProvider",
+      document.uri,
+      new vscode.Position(0, 12),
+    );
+    assert(hover.some((item) => item.contents.some((part) => part.value.includes("TEXT"))));
     const lenses = await vscode.commands.executeCommand(
       "vscode.executeCodeLensProvider",
       document.uri,

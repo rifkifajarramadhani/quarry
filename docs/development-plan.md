@@ -253,10 +253,10 @@ Protect users from accidental data loss on live databases.
 
 Reuse the existing `vscode-languageclient` <-> `dbcored` LSP channel to make editing `.sql` files fast and accurate.
 
-- [ ] Cache per-profile schema metadata (tables, views, columns, types) inside `dbcored` with manual refresh and TTL invalidation
-- [ ] Implement LSP `textDocument/completion` in `dbcored` scoped to the active editor's bound profile: suggest schemas, tables/views after `FROM`/`JOIN`, columns for referenced tables/aliases, and dialect keywords
-- [ ] Add basic syntax/unbound-connection diagnostics and hover info (column types, nullability, FK target) over LSP
-- [ ] Verify completion latency stays snappy (`< 100 ms` from cache) and never blocks active query execution
+- [x] Cache per-profile schema metadata (tables, views, columns, types) inside `dbcored` with manual refresh and TTL invalidation
+- [x] Implement LSP `textDocument/completion` in `dbcored` scoped to the active editor's bound profile: suggest schemas, tables/views after `FROM`/`JOIN`, columns for referenced tables/aliases, and dialect keywords
+- [x] Add basic syntax/unbound-connection diagnostics and hover info (column types, nullability, FK target) over LSP
+- [x] Verify completion latency stays snappy (`< 100 ms` from cache) and never blocks active query execution
 
 ### Milestone 2.4: Diagnostics, signing, and public release
 

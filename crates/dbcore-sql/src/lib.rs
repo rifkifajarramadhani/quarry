@@ -6,6 +6,7 @@
 //! `Unknown`.
 
 mod classify;
+pub mod editor;
 pub mod offsets;
 mod split;
 

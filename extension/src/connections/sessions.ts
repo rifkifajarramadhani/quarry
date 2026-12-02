@@ -42,6 +42,10 @@ export class Sessions implements vscode.Disposable {
     return this.live.size > 0;
   }
 
+  liveSessionId(profileId: string): string | undefined {
+    return this.live.get(profileId);
+  }
+
   profiles(): Profile[] {
     return Object.values(this.store.all());
   }

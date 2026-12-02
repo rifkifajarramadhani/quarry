@@ -2,15 +2,18 @@
 
 export * from "./constants";
 export type { BinaryPreview } from "./BinaryPreview";
+export type { BindDocumentParams } from "./BindDocumentParams";
 export type { CancelParams } from "./CancelParams";
 export type { Capabilities } from "./Capabilities";
 export type { Cell } from "./Cell";
 export type { Column } from "./Column";
+export type { CompletionOptions } from "./CompletionOptions";
 export type { ConnectConfig } from "./ConnectConfig";
 export type { ConnectParams } from "./ConnectParams";
 export type { ConnectResult } from "./ConnectResult";
 export type { DisconnectParams } from "./DisconnectParams";
 export type { DisposeResultParams } from "./DisposeResultParams";
+export type { DocumentBinding } from "./DocumentBinding";
 export type { DriverName } from "./DriverName";
 export type { EmptyResult } from "./EmptyResult";
 export type { ErrorCode } from "./ErrorCode";

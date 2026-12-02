@@ -8,6 +8,7 @@ import { MAX_PAGE_LIMIT } from "./protocol/generated";
 import { queryStatus, statementLenses } from "./query/editor-actions";
 import { HistoryStore } from "./query/history-store";
 import { type OpenSqliteArgs, QueryRunner } from "./query/query-runner";
+import { sqlLanguage } from "./query/sql-language";
 import { RESULTS_VIEW_ID, ResultsPanel } from "./results/results-panel";
 
 /** Hooks exposed only when VS Code runs the extension under test. */
@@ -76,6 +77,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
     liveSessions,
     queryStatus(liveSessions, results, runner),
     statementLenses(core, liveSessions),
+    sqlLanguage(core, liveSessions),
     connectionsView,
     tree,
     tree.onDidCollapseElement(({ element }) => connectionsView.cancel(element)),

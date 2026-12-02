@@ -44,8 +44,7 @@ pub struct InitializeParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct InitializeResult {
-    /// LSP server capabilities. Empty in Phase 0: the core offers no
-    /// language features yet.
+    /// Standard LSP capabilities.
     pub capabilities: LspServerCapabilities,
     pub server_info: ServerInfo,
     pub protocol_version: u32,
@@ -59,7 +58,24 @@ pub struct InitializeResult {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct LspServerCapabilities {}
+#[serde(rename_all = "camelCase")]
+pub struct LspServerCapabilities {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub text_document_sync: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub hover_provider: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub completion_provider: Option<CompletionOptions>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CompletionOptions {
+    pub trigger_characters: Vec<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ServerInfo {

@@ -78,6 +78,8 @@ export class CoreClient implements vscode.Disposable {
   private crashes: number[] = [];
   private healthTimer: NodeJS.Timeout | undefined;
 
+  private readonly started = new vscode.EventEmitter<void>();
+  readonly onDidStart = this.started.event;
   private readonly queryEvents = new vscode.EventEmitter<QueryEventParams>();
   private readonly lostState = new vscode.EventEmitter<CoreStopReason>();
 
@@ -165,6 +167,7 @@ export class CoreClient implements vscode.Disposable {
   async dispose(): Promise<void> {
     this.disposed = true;
     await this.transition(() => this.stop());
+    this.started.dispose();
     this.queryEvents.dispose();
     this.lostState.dispose();
   }
@@ -226,8 +229,7 @@ export class CoreClient implements vscode.Disposable {
     };
 
     const clientOptions: LanguageClientOptions = {
-      // No document sync in Phase 0: SQL travels only with db/execute.
-      documentSelector: [],
+      documentSelector: [{ language: "sql" }],
       outputChannel: this.output,
       traceOutputChannel: protocolTrace,
       initializationOptions,
@@ -281,6 +283,7 @@ export class CoreClient implements vscode.Disposable {
       }
       this.checkActive();
       instance.ready = true;
+      this.started.fire();
       this.startHealthChecks();
       this.output.info(
         `Core started (pid ${instance.child?.pid ?? "?"}, protocol ${serverVersion}).`,

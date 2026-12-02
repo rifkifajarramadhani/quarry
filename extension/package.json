@@ -23,6 +23,10 @@
   "contributes": {
     "commands": [
       {
+        "command": "dbclient.refreshSqlSchema",
+        "title": "DB Client: Refresh SQL Completion Schema"
+      },
+      {
         "command": "dbclient.beginTransaction",
         "title": "DB Client: Begin Manual Transaction"
       },

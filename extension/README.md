@@ -139,3 +139,15 @@ approved host keys under its workspace-host global storage. Compare the first
 connection's SHA-256 fingerprint to a trusted copy before approving it. A host
 key mismatch stops the connection. When a tunnel drops, run a command again
 to reconnect. Quarry never replays SQL.
+
+### SQL completion and hover
+
+Bind the SQL editor with **DB Client: Select Connection**. Quarry suggests
+schemas, tables and views after `FROM` and `JOIN`, and columns from referenced
+tables and aliases. Hover on a column for its type, nullability and foreign-key
+target where available. The editor also reports unbound connections and syntax
+it cannot parse. The database remains authoritative for dialect-specific syntax.
+
+Catalog reads use the connection reserved for explorer metadata. The core
+caches entries for 60 seconds per live profile. Run **DB Client: Refresh SQL
+Completion Schema** after changing the schema to clear the cache immediately.

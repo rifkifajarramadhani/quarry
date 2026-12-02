@@ -9,6 +9,8 @@ export const Methods = {
   disconnect: "db/disconnect",
   introspect: "db/introspect",
   execute: "db/execute",
+  bindDocument: "db/bindDocument",
+  refreshSchema: "db/refreshSchema",
   transaction: "db/transaction",
   split: "db/split",
   queryEvent: "db/queryEvent",
