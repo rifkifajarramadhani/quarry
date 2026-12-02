@@ -246,12 +246,7 @@ export class QueryRunner implements vscode.Disposable {
 
     const params = buildExecuteParams(sessionId, editorState);
     const timestamp = new Date().toISOString();
-    this.results.beginExecute();
-    try {
-      const accepted = await this.executeWithConfirmation(profile, document.uri, params);
-      if (accepted === undefined) {
-        return;
-      }
+    const onAccepted = (accepted: ExecuteResult) => {
       if (this.sessions.liveSessionId(profile.id) !== sessionId) {
         throw new CoreError(
           "The connection closed. Run the statement again to reconnect.",
@@ -280,6 +275,11 @@ export class QueryRunner implements vscode.Disposable {
       if (document.version === version) {
         this.highlight(editor, params.cursorOffset === undefined, accepted);
       }
+    };
+    try {
+      if (!(await this.executeWithConfirmation(profile, document.uri, params, onAccepted))) {
+        return;
+      }
     } catch (err) {
       const error = toCoreError(err);
       if (error.code === "SESSION_LOST") {
@@ -297,8 +297,6 @@ export class QueryRunner implements vscode.Disposable {
         position: error.position,
         sqlstate: error.sqlstate,
       });
-    } finally {
-      this.results.endExecute();
     }
     await this.results.reveal();
   }
@@ -307,7 +305,8 @@ export class QueryRunner implements vscode.Disposable {
     profile: Profile,
     uri: vscode.Uri,
     params: ExecuteParams,
-  ): Promise<ExecuteResult | undefined> {
+    onAccepted: (result: ExecuteResult) => void,
+  ): Promise<boolean> {
     const policy = vscode.workspace
       .getConfiguration("dbclient", uri)
       .get<string>("confirmDestructive", "productionOnly");
@@ -320,7 +319,7 @@ export class QueryRunner implements vscode.Disposable {
       await this.core.requireFeature("querySafety");
     }
     try {
-      return await this.core.request<ExecuteResult>(Methods.execute, request);
+      await this.executeAttempt(request, onAccepted);
     } catch (error) {
       if (toCoreError(error).code !== "CONFIRMATION_REQUIRED") {
         throw error;
@@ -330,13 +329,23 @@ export class QueryRunner implements vscode.Disposable {
         "Run SQL",
         "Quarry will run the SQL captured when you invoked the command.",
       );
-      if (approved) {
-        return this.core.request<ExecuteResult>(Methods.execute, {
-          ...request,
-          destructiveConfirmed: true,
-        });
+      if (!approved) {
+        return false;
       }
-      return undefined;
+      await this.executeAttempt({ ...request, destructiveConfirmed: true }, onAccepted);
+    }
+    return true;
+  }
+
+  private async executeAttempt(
+    request: ExecuteParams,
+    onAccepted: (result: ExecuteResult) => void,
+  ): Promise<void> {
+    this.results.beginExecute();
+    try {
+      onAccepted(await this.core.request<ExecuteResult>(Methods.execute, request));
+    } finally {
+      this.results.endExecute();
     }
   }
 

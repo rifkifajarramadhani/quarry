@@ -4,6 +4,7 @@ import type { CoreClient } from "./core-client";
 export async function collectDiagnostics(
   context: vscode.ExtensionContext,
   core: CoreClient,
+  pageSize: () => number,
 ): Promise<void> {
   const target = await vscode.window.showSaveDialog({
     defaultUri: vscode.Uri.joinPath(context.globalStorageUri, "quarry-diagnostics.json"),
@@ -24,7 +25,7 @@ export async function collectDiagnostics(
       remote: vscode.env.remoteName !== undefined,
       settings: {
         confirmDestructive: policy === "always" || policy === "never" ? policy : "productionOnly",
-        pageSize: Math.min(2_000, Math.max(25, Number(config.get("results.pageSize")) || 200)),
+        pageSize: pageSize(),
       },
       ...core.diagnostics(),
     };

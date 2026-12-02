@@ -13,7 +13,6 @@ import {
   Methods,
   PROTOCOL_VERSION,
   type QueryEventParams,
-  type SessionLostParams,
 } from "../protocol/generated";
 import { resolveCoreBinary } from "./core-binary";
 import { CoreError, toCoreError } from "./core-error";
@@ -288,9 +287,17 @@ export class CoreClient implements vscode.Disposable {
       }
     });
 
-    client.onNotification(Methods.sessionLost, ({ sessionId }: SessionLostParams) => {
-      if (this.instance === instance && instance.ready) {
-        this.lostSession.fire(sessionId);
+    client.onNotification(Methods.sessionLost, (params: unknown) => {
+      if (
+        this.instance === instance &&
+        instance.ready &&
+        typeof params === "object" &&
+        params !== null &&
+        "sessionId" in params &&
+        typeof params.sessionId === "string" &&
+        params.sessionId.length > 0
+      ) {
+        this.lostSession.fire(params.sessionId);
       }
     });
 

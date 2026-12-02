@@ -123,7 +123,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
     vscode.commands.registerCommand("dbclient.exportResult", () => results.exportResult()),
     vscode.commands.registerCommand("dbclient.cancelQuery", () => runner.cancelQuery()),
     vscode.commands.registerCommand("dbclient.collectDiagnostics", () =>
-      collectDiagnostics(context, core),
+      collectDiagnostics(context, core, pageSize),
     ),
     vscode.commands.registerCommand("dbclient.restartCore", async () => {
       try {

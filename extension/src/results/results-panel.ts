@@ -197,10 +197,12 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
         const list = this.earlyEvents.get(event.queryId);
         if (list) {
           list.push(event);
-        } else if (this.earlyEvents.size < MAX_EARLY_QUERIES) {
-          this.earlyEvents.set(event.queryId, [event]);
+          return;
         }
-        return;
+        if (this.earlyEvents.size < MAX_EARLY_QUERIES) {
+          this.earlyEvents.set(event.queryId, [event]);
+          return;
+        }
       }
       this.disposeEventResult(event);
       return;
