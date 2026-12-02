@@ -43,7 +43,8 @@ for package in "$@"; do
   downloaded="$scratch/$filename"
   if [[ "$registry" == marketplace ]]; then
     gallery=https://marketplace.visualstudio.com/_apis/public/gallery
-    curl --fail --silent --show-error --location --retry 2 --max-time 45 \
+    # Compare the VSIX bytes after decoding the Marketplace's HTTP compression.
+    curl --fail --silent --show-error --location --compressed --retry 2 --max-time 45 \
       --proto '=https' --proto-redir '=https' --output "$downloaded" \
       "$gallery/publishers/$publisher/vsextensions/$name/$version/vspackage?targetPlatform=$target"
   else
