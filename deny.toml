@@ -1,6 +1,4 @@
-# cargo-deny policy. The project licence is still an open decision
-# (see docs/development-plan.md, "Decisions to lock"). Until it is locked, only
-# permissive dependency licences are allowed, which keeps every option open.
+# Quarry is licensed under Apache-2.0 and allows the following dependency licenses.
 
 [graph]
 targets = [
@@ -40,7 +38,7 @@ crate = "webpki-roots@1.0.12"
 allow = ["CDLA-Permissive-2.0"]
 
 [licenses.private]
-# Workspace crates are `publish = false` and carry no licence yet.
+# Workspace crates inherit the project license and use `publish = false`.
 ignore = true
 
 [bans]

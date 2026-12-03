@@ -301,7 +301,7 @@ Several open questions from the blueprint do not need answers today, while a few
 
 | Decision | Options | Recommendation | Decide by |
 | --- | --- | --- | --- |
-| License & business model | MIT / Apache-2.0 vs source-available / freemium | Decide upfront and encode allowed licenses in `deny.toml` (`cargo deny check`) | Before Milestone 0.1 |
+| Distribution license | Apache-2.0 | See [LICENSE](../LICENSE). Check dependency licenses with `cargo deny check` | Decided |
 | TS type generator | `ts-rs` vs `specta` | `ts-rs` (mature, minimal macro footprint, easy deterministic file emission in CI) | Before Milestone 0.4 |
 | Webview UI framework | React vs Svelte | React (first-class integration with Glide Data Grid, which is React-based) | Before Milestone 0.5 |
 | Node package manager | `pnpm` vs `npm` | `pnpm` with pinned `packageManager` field (fast, strict workspace isolation) | Before Milestone 0.1 |

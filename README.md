@@ -213,3 +213,7 @@ pnpm --include-workspace-root --workspace-concurrency=1 -r build
 - [Extension user guide](extension/README.md) — VS Code usage, commands, settings, and VSIX smoke testing
 - [Engineering guidelines](AGENTS.md) — build ownership, runtime contracts, formatting/lint rules, verification gates, and checkpoint workflow
 - [Agent notes](CLAUDE.md) — quick reference for local sidecar debugging and checkpoint commits
+
+## License
+
+Quarry is licensed under the [Apache License 2.0](LICENSE).

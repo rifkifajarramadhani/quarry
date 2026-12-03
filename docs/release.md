@@ -9,7 +9,7 @@ period are pending.
 
 - Own the `quarry-dev` publisher on the VS Code Marketplace and the namespace
   on Open VSX, or update the publisher in the extension manifest to the
-  registered name. Confirm the project's distribution license before publishing.
+  registered name. The VSIX includes Quarry's [Apache-2.0 license](../LICENSE).
 - Configure Marketplace Trusted Publishing for `release.yml` in the GitHub
   `release` environment. Open VSX requires its Publisher Agreement and an
   active extension version before setting up Trusted Publishing. For the first

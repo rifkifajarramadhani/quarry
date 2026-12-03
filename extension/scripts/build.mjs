@@ -19,7 +19,7 @@ const common = {
   minify: !dev,
   sourcemap: dev ? "inline" : false,
   logLevel: "warning",
-  legalComments: "none",
+  legalComments: "eof",
 };
 
 const jobs = [];

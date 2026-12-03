@@ -66,6 +66,7 @@ if (process.platform !== "win32") {
 }
 
 run(process.execPath, ["scripts/build.mjs"], extensionDir);
+copyFileSync(join(repoRoot, "LICENSE"), join(extensionDir, "LICENSE"));
 const { version } = JSON.parse(readFileSync(join(extensionDir, "package.json"), "utf8"));
 const out = join(extensionDir, `quarry-${values.target}-${version}.vsix`);
 run(
@@ -76,7 +77,6 @@ run(
     "--target",
     values.target,
     "--no-dependencies",
-    "--skip-license",
     "--allow-missing-repository",
     "--out",
     out,

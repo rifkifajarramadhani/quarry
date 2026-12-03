@@ -1,5 +1,6 @@
 **
 !package.json
+!LICENSE
 !README.md
 !dist/extension.js
 !dist/webview/**

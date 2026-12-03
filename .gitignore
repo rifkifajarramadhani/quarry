@@ -6,6 +6,7 @@ node_modules/
 /extension/dist/
 /extension/out/
 /extension/bin/
+/extension/LICENSE
 /extension/.vscode-test/
 *.vsix
 
