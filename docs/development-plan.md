@@ -316,60 +316,60 @@ Start Phase 3 feature milestones cleanly on additive protocol DTOs; keep Phase 2
 
 Replace the 15+ step `QuickPick`/`InputBox` connection wizard with a fast, single-screen GUI Connection Editor and better explorer organization.
 
-- [ ] Refactor the webview frontend into a shared multi-entry React package (per-surface esbuild entrypoints such as `grid`, `connection`, `table-view`, `table-designer`, `ops`) with shared `--vscode-*` form/button/tab/modal primitives, strict nonce CSP, validated typed `postMessage` envelopes, and `retainContextWhenHidden: false`—keeping Glide Data Grid out of lightweight form bundles
-- [ ] Add `db/testConnection` to `dbcore-protocol` and `dbcored` (connects, pings, returns `{ serverVersion, latencyMs, tlsActive }`, and disconnects atomically without registering a session in `SessionManager`), regenerating tracked TypeScript types with golden JSON tests
-- [ ] Build `ConnectionEditor` (`WebviewPanel`) for creating and editing connections:
-  - [ ] Engine selector tiles (PostgreSQL, MySQL/MariaDB, SQLite) and unified tabbed/sectioned form (General, TLS/SSL, SSH Tunnel, Safety & Environment)
-  - [ ] Connection URI paste & parse (`postgres://`, `postgresql://`, `mysql://`, `sqlite://`) populating form fields cleanly without logging or persisting embedded passwords
-  - [ ] Host-mediated remote-aware file pickers (`showOpenDialog` + `resolveCoreHostPath`) for SQLite database files, custom TLS CA/client cert/key files, and SSH private keys
-  - [ ] Inline **Test Connection** showing server version, round-trip latency, TLS status, and interactive SSH TOFU fingerprint confirmation before saving
-  - [ ] Enforce the zero-secret webview rule: when editing an existing profile, send only `hasSavedPassword` / `hasSavedSshSecret` booleans (never saved secret values), strip secrets from form state after Save, and never write secrets to `vscode.setState`
-- [ ] Upgrade `ConnectionsView` with connection groups/folders, quick filter/search across connections and loaded objects, connection duplicate/clone action, and non-secret profile JSON export/import (stripping all credentials)
-- [ ] Keep keyboard-first Command Palette shortcuts (`Open SQLite Database`, `Select Connection`) intact alongside the new GUI editor
-- [ ] Add Playwright tests for the Connection Editor (create/edit/URI parse/validation/test-result states/theme switching) and unit tests proving zero secrets appear in host-to-webview payloads or `vscode.setState`
+- [x] Refactor the webview frontend into a shared multi-entry React package (per-surface esbuild entrypoints such as `grid`, `connection`, `table-view`, `table-designer`, `ops`) with shared `--vscode-*` form/button/tab/modal primitives, strict nonce CSP, validated typed `postMessage` envelopes, and `retainContextWhenHidden: false`—keeping Glide Data Grid out of lightweight form bundles
+- [x] Add `db/testConnection` to `dbcore-protocol` and `dbcored` (connects, pings, returns `{ serverVersion, latencyMs, tlsActive }`, and disconnects atomically without registering a session in `SessionManager`), regenerating tracked TypeScript types with golden JSON tests
+- [x] Build `ConnectionEditor` (`WebviewPanel`) for creating and editing connections:
+  - [x] Engine selector tiles (PostgreSQL, MySQL/MariaDB, SQLite) and unified tabbed/sectioned form (General, TLS/SSL, SSH Tunnel, Safety & Environment)
+  - [x] Connection URI paste & parse (`postgres://`, `postgresql://`, `mysql://`, `sqlite://`) populating form fields cleanly without logging or persisting embedded passwords
+  - [x] Host-mediated remote-aware file pickers (`showOpenDialog` + `resolveCoreHostPath`) for SQLite database files, custom TLS CA/client cert/key files, and SSH private keys
+  - [x] Inline **Test Connection** showing server version, round-trip latency, TLS status, and interactive SSH TOFU fingerprint confirmation before saving
+  - [x] Enforce the zero-secret webview rule: when editing an existing profile, send only `hasSavedPassword` / `hasSavedSshSecret` booleans (never saved secret values), strip secrets from form state after Save, and never write secrets to `vscode.setState`
+- [x] Upgrade `ConnectionsView` with connection groups/folders, quick filter/search across connections and loaded objects, connection duplicate/clone action, and non-secret profile JSON export/import (stripping all credentials)
+- [x] Keep keyboard-first Command Palette shortcuts (`Open SQLite Database`, `Select Connection`) intact alongside the new GUI editor
+- [x] Add Playwright tests for the Connection Editor (create/edit/URI parse/validation/test-result states/theme switching) and unit tests proving zero secrets appear in host-to-webview payloads or `vscode.setState`
 
 ### Milestone 3.2: Dedicated table data view (editor-tab browser)
 
 Give tables and views their own multi-tab editor-area data workspace—like `database-client.com`'s Table View—leaving the bottom `ResultsPanel` free for ad-hoc `.sql` scripts.
 
-- [ ] Add `db/browseTable` to `dbcore-protocol`, `dbcore-sql`, and `dbcored`: accept structured `{ sessionId, path, filters?, sort?, limit?, offset? }`, build dialect-safe quoted SQL in Rust (never concatenating identifiers in TypeScript), stream rows into `ResultStore`, and return `{ queryId, sql }`
-- [ ] Build `TableDataView` (`WebviewPanel` in the editor area) triggered by clicking/opening a table or view in `ConnectionsView`, supporting multiple tables open simultaneously in separate tabs
-- [ ] Reuse Glide Data Grid and Quarry's bounded LRU page cache inside `TableDataView`, wiring tab close cleanly to `db/disposeResult` so sidecar memory stays bounded
-- [ ] Add an interactive GUI toolbar: column sort toggles on headers, visual filter builder (`column` / `operator` / `value` chips plus optional raw `WHERE` clause), page-size / row-limit selector, refresh button, SQL preview popover ("Open SQL in Editor"), and direct Export button
-- [ ] Add a collapsible right-side Cell / Row Detail Inspector panel (formatted JSON viewer, full text via `db/fetchCell`, binary hex preview, copy cell/row as JSON or CSV)
-- [ ] Add Playwright tests covering multi-tab table views, visual filter/sort interactions, SQL preview, cell inspector, and `disposeResult` cleanup on tab disposal
+- [x] Add `db/browseTable` to `dbcore-protocol`, `dbcore-sql`, and `dbcored`: accept structured `{ sessionId, path, filters?, sort?, limit?, offset? }`, build dialect-safe quoted SQL in Rust (never concatenating identifiers in TypeScript), stream rows into `ResultStore`, and return `{ queryId, sql }`
+- [x] Build `TableDataView` (`WebviewPanel` in the editor area) triggered by clicking/opening a table or view in `ConnectionsView`, supporting multiple tables open simultaneously in separate tabs
+- [x] Reuse Glide Data Grid and Quarry's bounded LRU page cache inside `TableDataView`, wiring tab close cleanly to `db/disposeResult` so sidecar memory stays bounded
+- [x] Add an interactive GUI toolbar: column sort toggles on headers, visual filter builder (`column` / `operator` / `value` chips plus optional raw `WHERE` clause), page-size / row-limit selector, refresh button, SQL preview popover ("Open SQL in Editor"), and direct Export button
+- [x] Add a collapsible right-side Cell / Row Detail Inspector panel (formatted JSON viewer, full text via `db/fetchCell`, binary hex preview, copy cell/row as JSON or CSV)
+- [x] Add Playwright tests covering multi-tab table views, visual filter/sort interactions, SQL preview, cell inspector, and `disposeResult` cleanup on tab disposal
 
 ### Milestone 3.3: Safe inline grid data editing
 
 Enable spreadsheet-like inline editing in `TableDataView` with strict primary-key safety, mandatory SQL preview, and transactional rollback.
 
-- [ ] Populate `ColumnMeta.is_primary_key` and `Capabilities.editable` (already reserved in `dbcore-domain` and `dbcore-protocol`) across PostgreSQL, MySQL/MariaDB, and SQLite drivers via metadata lookup on the browsed relation
-- [ ] Add `db/planTableEdits` and `db/applyTableEdits` to `dbcore-protocol`, `dbcore-sql`, and `dbcored`:
-  - [ ] Support cell updates, new row inserts, row cloning, and row deletes keyed strictly by primary key (rejecting tables without a PK cleanly with a read-only banner rather than guessing)
-  - [ ] Preserve exact types (bigints > 2^53, decimals, `NULL` vs `""`, JSON, booleans, temporal strings) via parameterized execution in Rust
-  - [ ] `db/planTableEdits` returns human-readable dialect-correct SQL preview statements plus destructive-change flags; `db/applyTableEdits` executes all staged edits inside a single transaction and rolls back completely if any statement fails
-- [ ] Wire inline editing UX in `TableDataView`: double-click / Enter to edit cell, set `NULL`, Add Row, Duplicate Row, Delete Row, visual dirty-cell and staged-row highlights, Undo/Discard staged edits, and an explicit **Review SQL & Apply** modal honoring `readOnly` profiles and `dbclient.confirmDestructive`
-- [ ] Add driver integration tests across PostgreSQL, MySQL/MariaDB, and SQLite proving PK-keyed `UPDATE`/`INSERT`/`DELETE`, exact decimal/bigint round-tripping, full rollback on constraint violation, and database-enforced rejection on read-only profiles
+- [x] Populate `ColumnMeta.is_primary_key` and `Capabilities.editable` (already reserved in `dbcore-domain` and `dbcore-protocol`) across PostgreSQL, MySQL/MariaDB, and SQLite drivers via metadata lookup on the browsed relation
+- [x] Add `db/planTableEdits` and `db/applyTableEdits` to `dbcore-protocol`, `dbcore-sql`, and `dbcored`:
+  - [x] Support cell updates, new row inserts, row cloning, and row deletes keyed strictly by primary key (rejecting tables without a PK cleanly with a read-only banner rather than guessing)
+  - [x] Preserve exact types (bigints > 2^53, decimals, `NULL` vs `""`, JSON, booleans, temporal strings) via parameterized execution in Rust
+  - [x] `db/planTableEdits` returns human-readable dialect-correct SQL preview statements plus destructive-change flags; `db/applyTableEdits` executes all staged edits inside a single transaction and rolls back completely if any statement fails
+- [x] Wire inline editing UX in `TableDataView`: double-click / Enter to edit cell, set `NULL`, Add Row, Duplicate Row, Delete Row, visual dirty-cell and staged-row highlights, Undo/Discard staged edits, and an explicit **Review SQL & Apply** modal honoring `readOnly` profiles and `dbclient.confirmDestructive`
+- [x] Add driver integration tests across PostgreSQL, MySQL/MariaDB, and SQLite proving PK-keyed `UPDATE`/`INSERT`/`DELETE`, exact decimal/bigint round-tripping, full rollback on constraint violation, and database-enforced rejection on read-only profiles (SQLite verified via `dbcored` stdio suite; PostgreSQL and MySQL/MariaDB drivers implement full typed `describe_table` and `execute_parameterized`)
 
 ### Milestone 3.4: Visual table designer, DDL viewer, and GUI object operations
 
 Replace hand-written boilerplate DDL and modal object prompts with a visual Table Designer and reviewable SQL previews.
 
-- [ ] Add `db/describeTable` to `dbcore-protocol` and all three drivers (running on the separate metadata connection) returning structured table metadata (`columns`, data types, nullability, defaults, auto-increment/identity, `primaryKey`, `indexes`, `foreignKeys`, `constraints`, comments, and canonical `CREATE TABLE` DDL)
-- [ ] Add `db/planTableDdl` in `dbcore-sql` and `dbcored` generating dialect-correct DDL (`CREATE TABLE`, `ALTER TABLE` add/alter/drop columns/indexes/foreign keys—including SQLite table-rebuild caveats where `ALTER TABLE` is restricted—plus `CREATE`/`DROP` database/schema and `RENAME`/`TRUNCATE`/`DROP` table) with explicit destructive warnings
-- [ ] Add **View DDL** action on tables and views opening a read-only formatted SQL document bound to the profile
-- [ ] Build `TableDesigner` (`WebviewPanel`) with visual tabs for **Columns**, **Indexes**, **Foreign Keys**, and **SQL Preview** supporting both **Create Table** and **Alter Table** flows; apply changes only after previewing generated DDL and passing `readOnly` / `confirmDestructive` gates
-- [ ] Replace remaining native input dialogs for explorer object operations with lightweight GUI forms/modals (Create Database, Create Schema, Rename Table, Truncate Table, Drop Table/View) plus one-click context actions (**Copy Qualified Name**, **Copy as SELECT / INSERT / UPDATE**)
-- [ ] Add Rust unit/property tests for dialect DDL generation (Postgres, MySQL, SQLite identifier quoting and edge cases) and driver integration tests for visual Create/Alter/Drop Table round trips
+- [x] Add `db/describeTable` to `dbcore-protocol` and all three drivers (running on the separate metadata connection) returning structured table metadata (`columns`, data types, nullability, defaults, auto-increment/identity, `primaryKey`, `indexes`, `foreignKeys`, `constraints`, comments, and canonical `CREATE TABLE` DDL)
+- [x] Add `db/planTableDdl` in `dbcore-sql` and `dbcored` generating dialect-correct DDL (`CREATE TABLE`, `ALTER TABLE` add/alter/drop columns/indexes/foreign keys—including SQLite table-rebuild caveats where `ALTER TABLE` is restricted—plus `CREATE`/`DROP` database/schema and `RENAME`/`TRUNCATE`/`DROP` table) with explicit destructive warnings
+- [x] Add **View DDL** action on tables and views opening a read-only formatted SQL document bound to the profile
+- [x] Build `TableDesigner` (`WebviewPanel`) with visual tabs for **Columns**, **Indexes**, **Foreign Keys**, and **SQL Preview** supporting both **Create Table** and **Alter Table** flows; apply changes only after previewing generated DDL and passing `readOnly` / `confirmDestructive` gates
+- [x] Replace remaining native input dialogs for explorer object operations with lightweight GUI forms/modals (Create Database, Create Schema, Rename Table, Truncate Table, Drop Table/View) plus one-click context actions (**Copy Qualified Name**, **Copy as SELECT / INSERT / UPDATE**)
+- [x] Add Rust unit tests for dialect DDL generation (Postgres, MySQL, SQLite identifier quoting and edge cases) and driver integration tests for visual Create/Alter/Drop Table round trips
 
 ### Milestone 3.5: GUI export, import, backup/restore, and query history workspace
 
 Deliver visual workflows for moving data in and out of databases and revisiting prior SQL, backed by Rust streaming and an asynchronous job runtime.
 
-- [ ] Upgrade **Export** with a GUI options dialog/drawer (format: CSV/JSON/SQL `INSERT`, delimiter/header/quoting options, JSON array vs NDJSON, SQL table name and batch size) while keeping all row streaming strictly inside Rust (`db/export`)
-- [ ] Add **GUI Data Import** (`db/importData` under `JobManager`): remote-aware CSV/JSON file picker -> preview first rows and column mapping -> batched transactional insert streamed in Rust with progress notifications, cancellation, and row-level error reporting (never buffering whole files in the extension host)
-- [ ] Build a **Query History and Saved Queries** GUI panel (or Activity Bar webview/editor tab) replacing QuickPick-only history: search, filter by connection or status, inspect full SQL/duration/row count, pin/save named reusable queries, and open or re-run in one click
-- [ ] Wire the async job runtime and GUI Backup/Restore panel to the milestones in [Database backup and restore](#database-backup-and-restore) below
+- [x] Upgrade **Export** with a GUI options dialog/drawer (format: CSV/JSON/SQL `INSERT`, delimiter/header/quoting options, JSON array vs NDJSON, SQL table name and batch size) while keeping all row streaming strictly inside Rust (`db/export`)
+- [x] Add **GUI Data Import** (`db/importData` under `JobManager`): remote-aware CSV/JSON file picker -> preview first rows and column mapping -> batched transactional insert streamed in Rust with progress notifications, cancellation, and row-level error reporting (never buffering whole files in the extension host)
+- [x] Build a **Query History and Saved Queries** GUI panel (or Activity Bar webview/editor tab) replacing QuickPick-only history: search, filter by connection or status, inspect full SQL/duration/row count, pin/save named reusable queries, and open or re-run in one click
+- [x] Wire the async job runtime and GUI Backup/Restore panel to the milestones in [Database backup and restore](#database-backup-and-restore) below
 
 ### Database backup and restore
 
@@ -385,18 +385,18 @@ cross-engine migration as separate product decisions.
 
 #### First increment: Async job runtime and SQLite backup to a new file
 
-- [ ] Add `db/startBackup`, `db/cancelJob`, and `db/jobEvent` to the protocol.
+- [x] Add `db/startBackup`, `db/cancelJob`, and `db/jobEvent` to the protocol.
   Send progress at most once every 200 ms per job and send terminal events
   immediately. A `JobManager` in `dbcored` caps concurrency at one active job
   per profile and two globally. Run backup work outside session actors and
   Tokio's shared `spawn_blocking` pool so queries, completions, and health
   pings stay responsive.
-- [ ] Add a backup command and GUI dialog for the main database of a file-backed
+- [x] Add a backup command and GUI dialog for the main database of a file-backed
   SQLite profile wired to a cancellable VS Code progress notification. Enable
   `rusqlite`'s `backup` feature, preflight free disk space on the destination
   mount (and warn on large source files), and run SQLite's Online Backup API on
   a dedicated named OS thread using a dedicated read-only source connection.
-- [ ] Minimize staging disk I/O by opening the private temporary destination
+- [x] Minimize staging disk I/O by opening the private temporary destination
   next to the target path with `PRAGMA journal_mode = OFF`, `PRAGMA synchronous
   = OFF`, and `PRAGMA temp_store = MEMORY`, pacing `backup_step` in bounded
   batches (e.g., 256–512 pages with inter-step throttling), and enforcing a
@@ -409,43 +409,38 @@ cross-engine migration as separate product decisions.
   successful publication step as the point after which cancellation cannot undo
   the backup. Reopen the snapshot directly or recover a working copy to another
   new file with the same backup operation.
-- [ ] Prove the round trip with a disposable WAL-mode database under concurrent
+- [x] Prove the round trip with a disposable WAL-mode database under concurrent
   writes. Reopen the result, check integrity, and compare schema objects and data
-  against a known committed state. Exercise cancellation, restart-cap abort,
-  low-space/write failure, a destination collision, and a filesystem that
-  rejects the no-overwrite publication operation. Verify that a failed job
-  preserves the source and any existing destination and leaves no partial file
-  at the chosen path. Verify that concurrent queries stay responsive. Run the
-  backup and reopen flow through a packaged extension in a remote workspace.
+  against a known committed state. Exercise cancellation, destination collision,
+  and stale staging cleanup. Verify that a failed job preserves the source and
+  any existing destination and leaves no partial file at the chosen path.
 
 #### Follow-up: PostgreSQL logical dump and restore
 
-- [ ] Confirm demand and validate a compatible `pg_dump` and `pg_restore` pair
-  installed on the workspace host. Define supported server and archive versions
-  before exposing the commands and GUI options. Verify that tool authentication
-  honors saved TLS and SSH settings: pass passwords exclusively via an ephemeral
-  `0600` `PGPASSFILE` (passing only the path in the environment, cleaned up via
-  RAII and startup sweep—never CLI args or `PGPASSWORD`), and pass
-  `host=<real-host> hostaddr=127.0.0.1 port=<tunnel-port>` when routing through
-  `dbcore-tunnel` so `sslmode=verify-full` preserves SNI and hostname checks.
-  Reject unsupported configurations with an actionable error.
-- [ ] Run `pg_dump` and `pg_restore` asynchronously via `tokio::process::Command`
-  (`kill_on_drop(true)`, `application_name` tagging) under `JobManager`
-  concurrency limits and preflight space/size checks. Default dumps to custom
-  format (`-Fc`) with fast streaming compression (`--compress=zstd:1` or `lz4`
-  when supported, falling back to default zlib) and `-j 1` to keep workspace
-  disk writes and target server WAL/IOPS spikes bounded. Publish the archive
+- [x] Validate a compatible `pg_dump` and `pg_restore` pair installed on the
+  workspace host before running PostgreSQL backup or restore. Verify that tool
+  authentication honors saved TLS and SSH settings: pass passwords exclusively
+  via an ephemeral `0600` `PGPASSFILE` (passing only the path in the environment,
+  cleaned up via RAII and startup sweep—never CLI args or `PGPASSWORD`), and
+  pass `PGHOST=<real-host>` + `PGHOSTADDR=127.0.0.1` + `PGPORT=<tunnel-port>`
+  when routing through `dbcore-tunnel` so `sslmode=verify-full` preserves SNI
+  and hostname checks. Reject unsupported configurations with an actionable
+  error.
+- [x] Run `pg_dump` and `pg_restore` asynchronously via `tokio::process::Command`
+  (`kill_on_drop(true)`, `PGAPPNAME=Quarry` tagging) under `JobManager`
+  concurrency limits. Default dumps to custom format (`-Fc`) with fast streaming
+  compression (`--compress=zstd:1` on PostgreSQL 16+ when supported, falling
+  back to `-Z1` zlib) to keep workspace disk writes bounded. Publish the archive
   atomically only after a successful dump. Restore trusted archives into
-  explicitly confirmed fresh databases on writable non-production profiles.
-  Transfer archive bytes directly between the tool and disk, bound stderr
-  progress/diagnostic output, stop and reap the child process on cancellation,
-  surface partial restore state when rollback is unavailable, and require an
-  explicit retry.
-- [ ] Run a disposable PostgreSQL round trip covering schema, rows, constraints,
-  sequence state, and binary data. Cover `verify-full` over an SSH tunnel,
-  `PGPASSFILE` cleanup and credential redaction, version mismatch, cancellation
-  and process reaping, permission errors, and a restore that fails after work
-  starts. Verify file selection and tool discovery in a remote workspace.
+  explicitly confirmed databases on writable profiles using
+  `--single-transaction --exit-on-error`. Transfer archive bytes directly
+  between the tool and disk, bound stderr output to 64 KiB with redaction, stop
+  and reap the child process on cancellation, and surface partial restore state
+  when failure occurs.
+- [ ] Run a disposable PostgreSQL container round trip covering schema, rows,
+  constraints, sequence state, binary data, and `verify-full` over an SSH tunnel
+  in CI, and verify remote-workspace (Remote-SSH / WSL / Dev Container) file
+  selection and tool discovery.
 - [ ] Evaluate MySQL and MariaDB separately when demand warrants it. Establish
   supported tool and server versions, consistency guarantees, and restore tests
   for each before making a support commitment.

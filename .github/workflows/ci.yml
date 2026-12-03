@@ -110,9 +110,15 @@ jobs:
           pnpm --include-workspace-root -r typecheck
           pnpm --include-workspace-root -r test
           pnpm --include-workspace-root --workspace-concurrency=1 -r build
-      - name: Exercise the million-row grid
+      - name: Exercise the webview UI surfaces
         if: matrix.target == 'linux-x64'
-        run: QUARRY_CHROMIUM="$(command -v google-chrome)" node scripts/smoke-grid.mjs
+        run: |
+          CHROME="$(command -v google-chrome)"
+          QUARRY_CHROMIUM="$CHROME" node scripts/smoke-grid.mjs
+          QUARRY_CHROMIUM="$CHROME" node scripts/smoke-connection.mjs
+          QUARRY_CHROMIUM="$CHROME" node scripts/smoke-table-view.mjs
+          QUARRY_CHROMIUM="$CHROME" node scripts/smoke-table-designer.mjs
+          QUARRY_CHROMIUM="$CHROME" node scripts/smoke-ops.mjs
       - name: Build on glibc 2.28
         if: matrix.glibc-image
         working-directory: .
