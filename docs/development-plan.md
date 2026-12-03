@@ -297,44 +297,71 @@ Do not start any item below until Phase 2's exit gate is met and user demand jus
 ### Database backup and restore
 
 The [blueprint trade-offs](rust-vscode-db-client-blueprint.md#database-backup-and-restore)
-favor engine-native formats. Scope these milestones to user-initiated operations
-on a single database. Treat scheduled backups, retention, point-in-time recovery,
-and cross-engine migration as separate product decisions.
+favor engine-native formats executed as asynchronous background jobs with
+explicit disk I/O controls. Scope these milestones to user-initiated operations
+on a single local, development, or staging database; warn on large databases
+(multi-GB) where server-side or continuous backup tools (`pgBackRest`, cloud
+snapshots, `litestream`) belong instead. Treat scheduled backups, retention,
+point-in-time recovery, OS copy-on-write snapshots, and cross-engine migration
+as separate product decisions.
 
-#### First increment: SQLite backup and recovery to a new file
+#### First increment: Async job runtime and SQLite backup to a new file
 
-- [ ] Add a backup command for the main database of a file-backed SQLite profile.
-  Show the source and the new destination on the extension host. Use SQLite's
-  Online Backup API on a dedicated read-only source connection. Copy committed
-  data in bounded batches and report progress and cancellation.
-- [ ] Stage the snapshot in a private temporary file next to the destination and
-  publish it only after a successful copy, using a file operation that refuses
-  to overwrite an existing destination. Handle locks, disk errors, cancellation,
-  and stale temporary files after a sidecar crash. Reopen the snapshot directly
-  or recover a working copy to another new file with the same backup operation.
+- [ ] Add an additive async job protocol (`db/startBackup`, `db/cancelJob`, and
+  throttled `<= 200 ms` `db/jobEvent` notifications) and a `JobManager` in
+  `dbcored` enforcing a concurrency cap (1 active job per profile, at most 2
+  globally) so backup work never blocks session actors, LSP completions, health
+  pings, or Tokio's shared `spawn_blocking` pool.
+- [ ] Add a backup command for the main database of a file-backed SQLite profile
+  wired to a cancellable VS Code progress notification. Enable `rusqlite`'s
+  `backup` feature, preflight free disk space on the destination mount (and warn
+  on large source files), and run SQLite's Online Backup API on a dedicated
+  named OS thread using a dedicated read-only source connection.
+- [ ] Minimize staging disk I/O by opening the private temporary destination
+  next to the target path with `PRAGMA journal_mode = OFF`, `PRAGMA synchronous
+  = OFF`, and `PRAGMA temp_store = MEMORY`, pacing `backup_step` in bounded
+  batches (e.g., 256–512 pages with inter-step throttling), and enforcing a
+  tight restart cap (e.g., max 3 restarts under concurrent writes). After
+  closing the staging connection, call `sync_all()` once and publish atomically
+  without overwriting (`hard_link` + `remove_file`, avoiding POSIX `rename`
+  clobber and `unsafe` code). Handle locks, disk errors, cancellation, and stale
+  temporary files after a sidecar crash. Reopen the snapshot directly or recover
+  a working copy to another new file with the same backup operation.
 - [ ] Prove the round trip with a disposable WAL-mode database under concurrent
   writes. Reopen the result, check integrity, and compare schema objects and data
-  against a known committed state. Exercise cancellation, write failure, and a
-  destination collision. Verify that a failed job preserves the source and any
-  existing destination, and leaves no partial file at the chosen path. Run the
-  backup and reopen flow through a packaged extension in a remote workspace.
+  against a known committed state. Exercise cancellation, restart-cap abort,
+  low-space/write failure, and a destination collision. Verify that a failed job
+  preserves the source and any existing destination, leaves no partial file at
+  the chosen path, and does not stall concurrent queries. Run the backup and
+  reopen flow through a packaged extension in a remote workspace.
 
 #### Follow-up: PostgreSQL logical dump and restore
 
 - [ ] Confirm demand and validate a compatible `pg_dump` and `pg_restore` pair
   installed on the workspace host. Define supported server and archive versions
-  before exposing the commands. Verify that tool authentication honors the saved
-  TLS and SSH settings and the existing rules for credentials. Reject unsupported
+  before exposing the commands. Verify that tool authentication honors saved TLS
+  and SSH settings: pass passwords exclusively via an ephemeral `0600`
+  `PGPASSFILE` (passing only the path in the environment, cleaned up via RAII
+  and startup sweep—never CLI args or `PGPASSWORD`), and pass `host=<real-host>
+  hostaddr=127.0.0.1 port=<tunnel-port>` when routing through `dbcore-tunnel` so
+  `sslmode=verify-full` preserves SNI and hostname checks. Reject unsupported
   configurations with an actionable error.
-- [ ] Publish a single-database archive only after a successful dump. Restore
-  trusted archives into explicitly confirmed fresh databases on writable
-  non-production profiles. Transfer archive bytes directly between the tool and
-  disk. Bound progress and diagnostic output, stop and reap the tool on
-  cancellation, surface partial restore state when a rollback is unavailable,
-  and require an explicit retry.
+- [ ] Run `pg_dump` and `pg_restore` asynchronously via `tokio::process::Command`
+  (`kill_on_drop(true)`, `application_name` tagging) under `JobManager`
+  concurrency limits and preflight space/size checks. Default dumps to custom
+  format (`-Fc`) with fast streaming compression (`--compress=zstd:1` or `lz4`
+  when supported, falling back to default zlib) and `-j 1` to keep workspace
+  disk writes and target server WAL/IOPS spikes bounded. Publish the archive
+  atomically only after a successful dump. Restore trusted archives into
+  explicitly confirmed fresh databases on writable non-production profiles.
+  Transfer archive bytes directly between the tool and disk, bound stderr
+  progress/diagnostic output, stop and reap the child process on cancellation,
+  surface partial restore state when rollback is unavailable, and require an
+  explicit retry.
 - [ ] Run a disposable PostgreSQL round trip covering schema, rows, constraints,
-  sequence state, and binary data. Cover version mismatch, cancellation,
-  permission errors, credential redaction, and a restore that fails after work
+  sequence state, and binary data. Cover `verify-full` over an SSH tunnel,
+  `PGPASSFILE` cleanup and credential redaction, version mismatch, cancellation
+  and process reaping, permission errors, and a restore that fails after work
   starts. Verify file selection and tool discovery in a remote workspace.
 - [ ] Evaluate MySQL and MariaDB separately when demand warrants it. Establish
   supported tool and server versions, consistency guarantees, and restore tests

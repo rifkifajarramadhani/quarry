@@ -418,26 +418,60 @@ so query row caps and result eviction have no effect on the artifact.
 | Use each engine's backup API or tools | Keeps engine-specific snapshot and restore behavior and produces artifacts users can use outside Quarry | Adds cancellation, disk and lock handling, and per-engine compatibility testing. Server tools also add executable discovery, version checks, and credential handling |
 | Generate a shared dump format in Rust | Gives Quarry control over the format and avoids external client binaries | Quarry would own snapshot consistency, object dependencies, type fidelity, and compatible restores across engines. Each engine version expands the test and support burden |
 
-Start with the SQLite Online Backup API. Quarry already bundles SQLite, and the
-result is a database file users can reopen directly. Incremental copies give
-Quarry points to report progress and cancel. They still consume disk space and
-I/O, and a source under sustained writes can repeatedly restart the copy.
-Bound retries and surface a clear failure if the copy cannot finish.
+Start with the SQLite Online Backup API (enabling `rusqlite`'s `backup`
+feature). Quarry already bundles SQLite, and the result is a database file users
+can reopen directly. Run each backup on a dedicated OS thread—outside session
+actors and Tokio's shared `spawn_blocking` pool—using a dedicated read-only
+source connection. To avoid 2–3× write amplification on the private staging
+file, disable staging journaling and per-step fsyncs (`PRAGMA journal_mode =
+OFF`, `PRAGMA synchronous = OFF`, `PRAGMA temp_store = MEMORY`) during the copy,
+then issue a single `sync_all()` after closing the staging connection and
+publish atomically without overwriting (`hard_link` + `remove_file`, since POSIX
+`rename` overwrites and the workspace forbids `unsafe_code`). Pace incremental
+batches (e.g., 256–512 pages per step with inter-step throttling) so the copy
+does not saturate the host disk while giving Quarry points to report progress
+and cancel. Because concurrent writes to the source reset the backup cursor to
+page 1, bound retries tightly (e.g., max 3 restarts) and surface a clear failure
+if the copy cannot finish; `VACUUM INTO` remains a future opt-in fallback for
+write-heavy WAL databases (single read snapshot and compacted output, at the
+cost of no page-level progress/pacing and a held WAL read mark).
 [SQLite Online Backup API](https://www.sqlite.org/backup.html)
 
 If demand justifies server support, wrap PostgreSQL's `pg_dump` and `pg_restore`
 first, then assess MySQL and MariaDB separately. A PostgreSQL archive covers one
 database. Cluster-wide roles and tablespaces and any required extensions must be
-provisioned as appropriate on the target. Tool and server versions constrain
+provisioned as appropriate on the target. Default to custom archive format
+(`-Fc`) with fast streaming compression (`--compress=zstd:1` or `lz4` when
+supported by the installed tool, falling back to default zlib) and
+single-threaded execution (`-j 1`) so workspace-host disk writes stay compact
+and target server WAL/IOPS spikes stay bounded; defer parallel directory dumps
+(`-Fd -j N`) to an explicit opt-in later. Tool and server versions constrain
 compatibility, and restore can execute code from the source database. Scope the
 first server restore to a trusted archive and a fresh non-production database.
 [PostgreSQL dump](https://www.postgresql.org/docs/current/app-pgdump.html) · [PostgreSQL restore](https://www.postgresql.org/docs/current/app-pgrestore.html)
 
+Run backup and restore as asynchronous background jobs (`db/startBackup`,
+`db/startRestore`, `db/cancelJob`, and throttled `db/jobEvent` notifications)
+rather than `db/export`'s single-request RPC model, so VS Code, active queries,
+health pings, and LSP completions stay responsive. Async execution solves
+responsiveness, not physical disk saturation: enforce a low concurrency cap
+(at most 1 active job per profile and 2 globally), preflight destination free
+space before starting, and warn users before running client-driven dumps on
+large databases (multi-GB) where server-side or continuous tools (`pgBackRest`,
+cloud snapshots, `litestream`) are the right fit. Defer OS copy-on-write
+snapshots (APFS/Btrfs reflinks) as non-portable over-engineering.
+
 The extension chooses and confirms the source and destination. The Rust sidecar
 owns the job on the workspace host and reports its status. Backup files and
 restore inputs stay on that host during the job and carry sensitive data.
-Credentials stay out of child-process argument lists and environments. Both
-credentials and dump contents stay out of logs and diagnostic bundles. See the
+Never pass database secrets in child-process argument lists or environment
+variables: for `pg_dump` and `pg_restore`, write credentials to an ephemeral
+`0600` file, pass only its path via `PGPASSFILE`, and remove the file on job
+exit (plus sweep stale files on sidecar startup). When routing server tools
+through `dbcore-tunnel`, pass `host=<real-host> hostaddr=127.0.0.1
+port=<tunnel-port>` so `sslmode=verify-full` still verifies SNI and the server
+certificate hostname. Both credentials and dump contents stay out of logs and
+diagnostic bundles. See the
 [phased implementation and acceptance checks](development-plan.md#database-backup-and-restore).
 
 ## 11. Risks and open questions
