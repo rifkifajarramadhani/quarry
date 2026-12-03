@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <title>Quarry Mark (Monochrome)</title>
+  <g transform="translate(-0.5 -0.5)">
+    <rect x="10" y="10" width="44" height="10" fill="currentColor"/>
+    <rect x="10" y="24" width="10" height="16" fill="currentColor"/>
+    <path d="M44 24H54V40L44 30V24Z" fill="currentColor"/>
+    <path d="M10 44H30L40 54H10V44Z" fill="currentColor"/>
+    <path d="M32 32H40L55 47V55H47L32 40V32Z" fill="currentColor"/>
+  </g>
+</svg>

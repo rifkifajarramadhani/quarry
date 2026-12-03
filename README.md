@@ -1,4 +1,8 @@
-# Quarry
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/quarry-lockup-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/brand/quarry-lockup-light.svg" />
+  <img alt="Quarry" src="assets/brand/quarry-lockup-light.svg" height="48" />
+</picture>
 
 Quarry is a fast, crash-isolated database client for VS Code built from a thin TypeScript extension and a Rust sidecar binary (`dbcored`). It currently supports **SQLite**, **PostgreSQL**, and **MySQL / MariaDB** with bounded memory on million-row result sets, true server-side query cancellation, schema browsing on a dedicated metadata connection, and a canvas-based virtual result grid.
 
@@ -96,7 +100,10 @@ quarry/
 │  ├─ webview-grid/               # React + Glide Data Grid virtualized results panel
 │  ├─ scripts/                    # Build, VSIX packaging, and core/grid/VSIX smoke tests
 │  └─ test/                       # Unit tests and @vscode/test-electron E2E smoke test
+├─ assets/
+│  └─ brand/                      # Stratum SVG marks, lockups, favicons, app icons, social preview
 ├─ docs/
+│  ├─ brand.md                    # Brand identity guidelines, color tokens, and asset specs
 │  ├─ rust-vscode-db-client-blueprint.md
 │  ├─ rust-db-client-naming-conventions.md
 │  └─ development-plan.md
