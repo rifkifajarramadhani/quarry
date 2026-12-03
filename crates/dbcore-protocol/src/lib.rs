@@ -48,6 +48,8 @@ pub mod methods {
     pub const DIAGNOSTICS: &str = "textDocument/publishDiagnostics";
     pub const EXECUTE: &str = "db/execute";
     pub const BROWSE_TABLE: &str = "db/browseTable";
+    pub const PLAN_TABLE_EDITS: &str = "db/planTableEdits";
+    pub const APPLY_TABLE_EDITS: &str = "db/applyTableEdits";
     pub const SPLIT: &str = "db/split";
     pub const QUERY_EVENT: &str = "db/queryEvent";
     pub const FETCH_ROWS: &str = "db/fetchRows";

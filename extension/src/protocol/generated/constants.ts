@@ -12,6 +12,8 @@ export const Methods = {
   introspect: "db/introspect",
   execute: "db/execute",
   browseTable: "db/browseTable",
+  planTableEdits: "db/planTableEdits",
+  applyTableEdits: "db/applyTableEdits",
   bindDocument: "db/bindDocument",
   refreshSchema: "db/refreshSchema",
   transaction: "db/transaction",

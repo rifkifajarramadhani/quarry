@@ -12,12 +12,14 @@ use std::{
 
 use async_trait::async_trait;
 use dbcore_domain::{
-    CancelHandle, Capabilities, ColumnMeta, ConnectConfig, Credentials, DatabaseDriver,
+    CancelHandle, Capabilities, CellValue, ColumnMeta, ConnectConfig, Credentials, DatabaseDriver,
     DbConnection, DbError, DriverKind, ErrorCode, ExecSummary, IntrospectQuery, Notice,
-    NoticeSeverity, RowSink, SchemaNode, Statement, TlsMode,
+    NoticeSeverity, ParameterizedStatement, RowSink, SchemaNode, Statement, TableDescription,
+    TlsMode,
 };
 use mysql_async::{
-    ClientIdentity, Conn, DriverError, Error, IoError, Opts, OptsBuilder, QueryResult, SslOpts,
+    ClientIdentity, Conn, DriverError, Error, IoError, Opts, OptsBuilder, Params, QueryResult,
+    SslOpts, Value as MysqlValue,
     consts::StatusFlags,
     prelude::{Protocol, Queryable},
 };
@@ -72,6 +74,7 @@ impl DatabaseDriver for MysqlDriver {
             cancel: true,
             transactions: true,
             introspection: true,
+            editable: true,
             ..Capabilities::default()
         }
     }
@@ -395,6 +398,34 @@ impl DbConnection for MysqlConnection {
         }
     }
 
+    async fn describe_table(&mut self, path: &[String]) -> Result<TableDescription, DbError> {
+        let conn = self.conn.as_mut().ok_or_else(lost_connection)?;
+        let password = self.credentials.password();
+        match tokio::time::timeout(DEADLINE, metadata::describe_table(conn, path)).await {
+            Ok(result) => result.map_err(|error| map_error(error, true, password)),
+            Err(_) => {
+                self.conn.take();
+                Err(DbError::new(
+                    ErrorCode::Timeout,
+                    "MySQL table description timed out",
+                ))
+            }
+        }
+    }
+
+    async fn execute_parameterized(
+        &mut self,
+        statement: &ParameterizedStatement,
+    ) -> Result<u64, DbError> {
+        let conn = self.conn.as_mut().ok_or_else(lost_connection)?;
+        let password = self.credentials.password();
+        let params: Vec<MysqlValue> = statement.params.iter().map(cell_to_mysql).collect();
+        conn.exec_drop(&statement.sql, Params::Positional(params))
+            .await
+            .map_err(|error| map_error(error, true, password))?;
+        Ok(conn.affected_rows())
+    }
+
     async fn ping(&mut self) -> Result<(), DbError> {
         let password = self.credentials.password();
         self.conn
@@ -415,6 +446,26 @@ impl MysqlConnection {
             finished: AtomicBool::new(false),
             killed: AtomicBool::new(false),
         })
+    }
+}
+
+fn cell_to_mysql(value: &CellValue) -> MysqlValue {
+    match value {
+        CellValue::Null => MysqlValue::NULL,
+        CellValue::Bool(b) => MysqlValue::Int(i64::from(*b)),
+        CellValue::Int(i) => MysqlValue::Int(*i),
+        CellValue::Float(f) => MysqlValue::Double(*f),
+        CellValue::Decimal(s) | CellValue::Text(s) | CellValue::Json(s) => {
+            MysqlValue::Bytes(s.as_bytes().to_vec())
+        }
+        CellValue::Bytes(b) => MysqlValue::Bytes(b.clone()),
+        CellValue::Uuid(u) => MysqlValue::Bytes(u.hyphenated().to_string().into_bytes()),
+        CellValue::Date(d) => MysqlValue::Bytes(d.to_string().into_bytes()),
+        CellValue::Time(t) => MysqlValue::Bytes(t.to_string().into_bytes()),
+        CellValue::Timestamp(ts) => MysqlValue::Bytes(ts.to_string().into_bytes()),
+        CellValue::TimestampTz(ts) => MysqlValue::Bytes(ts.to_string().into_bytes()),
+        CellValue::Array(_) => MysqlValue::Bytes(format!("{value:?}").into_bytes()),
+        CellValue::Other(o) => MysqlValue::Bytes(o.text.as_bytes().to_vec()),
     }
 }
 

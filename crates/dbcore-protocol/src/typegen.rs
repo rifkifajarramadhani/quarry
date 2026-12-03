@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 use ts_rs::{Config, TS};
 
 use crate::{
-    BrowseTableParams, BrowseTableResult, CancelParams, ConnectParams, ConnectResult,
-    DisconnectParams, DisposeResultParams, EmptyResult, ErrorData, ExecuteParams, ExecuteResult,
-    ExportParams, ExportResult, FetchCellParams, FetchCellResult, FetchRowsParams, FetchRowsResult,
-    InitializationOptions, InitializeResult, IntrospectParams, MAX_CELL_BYTES, MAX_PAGE_LIMIT,
-    PROTOCOL_VERSION, QueryError, QueryEvent, QueryEventParams, SchemaNode, SplitParams,
+    ApplyTableEditsParams, ApplyTableEditsResult, BrowseTableParams, BrowseTableResult,
+    CancelParams, ConnectParams, ConnectResult, DisconnectParams, DisposeResultParams, EmptyResult,
+    ErrorData, ExecuteParams, ExecuteResult, ExportParams, ExportResult, FetchCellParams,
+    FetchCellResult, FetchRowsParams, FetchRowsResult, InitializationOptions, InitializeResult,
+    IntrospectParams, MAX_CELL_BYTES, MAX_PAGE_LIMIT, PROTOCOL_VERSION, PlanTableEditsParams,
+    PlanTableEditsResult, QueryError, QueryEvent, QueryEventParams, SchemaNode, SplitParams,
     TestConnectionParams, TestConnectionResult, TransactionParams, methods,
 };
 
@@ -89,6 +90,10 @@ fn export_all(cfg: &Config) -> Result<(), ts_rs::ExportError> {
     ExecuteParams::export_all(cfg)?;
     BrowseTableParams::export_all(cfg)?;
     BrowseTableResult::export_all(cfg)?;
+    PlanTableEditsParams::export_all(cfg)?;
+    PlanTableEditsResult::export_all(cfg)?;
+    ApplyTableEditsParams::export_all(cfg)?;
+    ApplyTableEditsResult::export_all(cfg)?;
     TransactionParams::export_all(cfg)?;
     ExecuteResult::export_all(cfg)?;
     SplitParams::export_all(cfg)?;
@@ -123,6 +128,8 @@ fn constants_ts() -> String {
         ("introspect", methods::INTROSPECT),
         ("execute", methods::EXECUTE),
         ("browseTable", methods::BROWSE_TABLE),
+        ("planTableEdits", methods::PLAN_TABLE_EDITS),
+        ("applyTableEdits", methods::APPLY_TABLE_EDITS),
         ("bindDocument", methods::BIND_DOCUMENT),
         ("refreshSchema", methods::REFRESH_SCHEMA),
         ("transaction", methods::TRANSACTION),

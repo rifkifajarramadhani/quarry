@@ -1,0 +1,50 @@
+{
+  "confirmDestructive": true,
+  "confirmed": true,
+  "edits": [
+    {
+      "changes": [
+        {
+          "column": "price",
+          "value": {
+            "kind": "decimal",
+            "value": "19.9900"
+          }
+        },
+        {
+          "column": "note",
+          "value": {
+            "kind": "null"
+          }
+        }
+      ],
+      "kind": "update",
+      "primaryKey": [
+        {
+          "column": "id",
+          "value": {
+            "kind": "int",
+            "value": "9007199254740993"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "delete",
+      "primaryKey": [
+        {
+          "column": "id",
+          "value": {
+            "kind": "int",
+            "value": "2"
+          }
+        }
+      ]
+    }
+  ],
+  "path": [
+    "main",
+    "items"
+  ],
+  "sessionId": "s-1"
+}

@@ -84,7 +84,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
   const results = new ResultsPanel(context.extensionUri, core, pageSize, (queryId) =>
     Boolean(tableViews?.ownsQuery(queryId)),
   );
-  tableViews = new TableDataViewManager(context.extensionUri, core, sessions, pageSize);
+  tableViews = new TableDataViewManager(context.extensionUri, core, sessions, pageSize, ask);
   const history = new HistoryStore(context.globalStorageUri.fsPath);
   const runner = new QueryRunner(core, sessions, results, output, history, ask);
   const liveSessions = sessions;

@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use dbcore_domain::{
     CancelHandle, CellValue, ColumnMeta, DbConnection, DbError, ExecSummary, IntrospectQuery,
-    ResultRow, RowSink, SchemaNode, SchemaNodeKind, SinkError, Statement,
+    ParameterizedStatement, ResultRow, RowSink, SchemaNode, SchemaNodeKind, SinkError, Statement,
+    TableColumnInfo, TableConstraintInfo, TableDescription, TableForeignKeyInfo, TableIndexInfo,
 };
 use rusqlite::Connection;
-use rusqlite::types::ValueRef;
+use rusqlite::types::{Value as SqliteValue, ValueRef};
 use tokio::sync::mpsc;
 
 use crate::error::map_error;
@@ -167,6 +168,28 @@ impl DbConnection for SqliteConnection {
             return Ok(Vec::new());
         };
         self.blocking(move |conn| introspect(conn, &path)).await
+    }
+
+    async fn describe_table(&mut self, path: &[String]) -> Result<TableDescription, DbError> {
+        let path = path.to_vec();
+        self.blocking(move |conn| describe_table_sync(conn, &path))
+            .await
+    }
+
+    async fn execute_parameterized(
+        &mut self,
+        statement: &ParameterizedStatement,
+    ) -> Result<u64, DbError> {
+        let sql = statement.sql.clone();
+        let params: Vec<SqliteValue> = statement.params.iter().map(cell_to_sqlite).collect();
+        self.blocking(move |conn| {
+            let mut stmt = conn.prepare(&sql).map_err(map_error)?;
+            let changed = stmt
+                .execute(rusqlite::params_from_iter(params))
+                .map_err(map_error)?;
+            Ok(u64::try_from(changed).unwrap_or(u64::MAX))
+        })
+        .await
     }
 
     async fn ping(&mut self) -> Result<(), DbError> {
@@ -390,6 +413,170 @@ fn introspect(conn: &Connection, path: &[String]) -> Result<Vec<SchemaNode>, DbE
         }
         _ => Ok(Vec::new()),
     }
+}
+
+fn cell_to_sqlite(value: &CellValue) -> SqliteValue {
+    match value {
+        CellValue::Null => SqliteValue::Null,
+        CellValue::Bool(b) => SqliteValue::Integer(i64::from(*b)),
+        CellValue::Int(i) => SqliteValue::Integer(*i),
+        CellValue::Float(f) => SqliteValue::Real(*f),
+        CellValue::Decimal(s) | CellValue::Text(s) | CellValue::Json(s) => {
+            SqliteValue::Text(s.clone())
+        }
+        CellValue::Bytes(b) => SqliteValue::Blob(b.clone()),
+        CellValue::Uuid(u) => SqliteValue::Text(u.hyphenated().to_string()),
+        CellValue::Date(d) => SqliteValue::Text(d.to_string()),
+        CellValue::Time(t) => SqliteValue::Text(t.to_string()),
+        CellValue::Timestamp(ts) => SqliteValue::Text(ts.to_string()),
+        CellValue::TimestampTz(ts) => SqliteValue::Text(ts.to_string()),
+        CellValue::Array(_) => SqliteValue::Text(format!("{value:?}")),
+        CellValue::Other(o) => SqliteValue::Text(o.text.clone()),
+    }
+}
+
+fn describe_table_sync(conn: &Connection, path: &[String]) -> Result<TableDescription, DbError> {
+    let (schema, table) = match path {
+        [table] => ("main", table.as_str()),
+        [schema, table] => (schema.as_str(), table.as_str()),
+        _ => {
+            return Err(DbError::new(
+                dbcore_domain::ErrorCode::SqlError,
+                "expected a SQLite table path",
+            ));
+        }
+    };
+    let (kind, ddl): (String, String) = conn
+        .query_row(
+            "SELECT type, COALESCE(sql, '') FROM sqlite_master WHERE name = ?1 AND type IN ('table', 'view')",
+            [table],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(map_error)?;
+    let is_view = kind == "view";
+    let ddl_upper = ddl.to_ascii_uppercase();
+
+    let mut stmt = conn
+        .prepare("SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info(?1) ORDER BY cid")
+        .map_err(map_error)?;
+    let mut pk_pairs: Vec<(i64, String)> = Vec::new();
+    let columns = stmt
+        .query_map([table], |row| {
+            let name: String = row.get(0)?;
+            let data_type: String = row.get(1)?;
+            let not_null: bool = row.get(2)?;
+            let default_value: Option<String> = row.get(3)?;
+            let pk_order: i64 = row.get(4)?;
+            let is_pk = pk_order > 0;
+            if is_pk {
+                pk_pairs.push((pk_order, name.clone()));
+            }
+            let is_auto = is_pk
+                && data_type.eq_ignore_ascii_case("INTEGER")
+                && ddl_upper.contains("AUTOINCREMENT");
+            Ok(TableColumnInfo {
+                name,
+                data_type,
+                nullable: !not_null,
+                default_value,
+                is_primary_key: is_pk,
+                is_auto_increment: is_auto,
+                comment: None,
+            })
+        })
+        .map_err(map_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(map_error)?;
+    pk_pairs.sort_by_key(|(order, _)| *order);
+    let primary_key: Vec<String> = pk_pairs.into_iter().map(|(_, name)| name).collect();
+
+    let mut stmt = conn
+        .prepare("SELECT name, \"unique\", origin FROM pragma_index_list(?1) ORDER BY seq")
+        .map_err(map_error)?;
+    let index_rows: Vec<(String, bool, String)> = stmt
+        .query_map([table], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .map_err(map_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(map_error)?;
+    let mut indexes = Vec::with_capacity(index_rows.len());
+    for (idx_name, unique, origin) in index_rows {
+        let mut info_stmt = conn
+            .prepare("SELECT COALESCE(name, '<expr>') FROM pragma_index_info(?1) ORDER BY seqno")
+            .map_err(map_error)?;
+        let cols: Vec<String> = info_stmt
+            .query_map([&idx_name], |row| row.get(0))
+            .map_err(map_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_error)?;
+        indexes.push(TableIndexInfo {
+            name: idx_name,
+            columns: cols,
+            unique,
+            primary: origin == "pk",
+        });
+    }
+
+    let mut fk_stmt = conn
+        .prepare(
+            "SELECT id, \"table\", \"from\", \"to\", on_update, on_delete \
+             FROM pragma_foreign_key_list(?1) ORDER BY id, seq",
+        )
+        .map_err(map_error)?;
+    let fk_rows: Vec<(i64, String, String, Option<String>, String, String)> = fk_stmt
+        .query_map([table], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        })
+        .map_err(map_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(map_error)?;
+    let mut foreign_keys: Vec<TableForeignKeyInfo> = Vec::new();
+    for (id, target, from_col, to_col, on_update, on_delete) in fk_rows {
+        let fk_name = format!("fk_{id}_{target}");
+        if let Some(last) = foreign_keys.last_mut().filter(|fk| fk.name == fk_name) {
+            last.columns.push(from_col);
+            if let Some(to_c) = to_col {
+                last.referenced_columns.push(to_c);
+            }
+        } else {
+            foreign_keys.push(TableForeignKeyInfo {
+                name: fk_name,
+                columns: vec![from_col],
+                referenced_table: target,
+                referenced_columns: to_col.into_iter().collect(),
+                on_update: Some(on_update).filter(|s| !s.is_empty()),
+                on_delete: Some(on_delete).filter(|s| !s.is_empty()),
+            });
+        }
+    }
+
+    let mut constraints = Vec::new();
+    if !primary_key.is_empty() {
+        constraints.push(TableConstraintInfo {
+            name: "PRIMARY KEY".into(),
+            kind: "PRIMARY KEY".into(),
+            definition: Some(format!("({})", primary_key.join(", "))),
+        });
+    }
+
+    Ok(TableDescription {
+        schema: Some(schema.to_owned()),
+        name: table.to_owned(),
+        is_view,
+        columns,
+        primary_key,
+        indexes,
+        foreign_keys,
+        constraints,
+        comment: None,
+        ddl,
+    })
 }
 
 fn join_error(err: tokio::task::JoinError) -> DbError {

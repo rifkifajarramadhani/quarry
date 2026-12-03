@@ -15,8 +15,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use dbcore_domain::{
     CancelHandle, Capabilities, ColumnMeta, ConnectConfig, Credentials, DbConnection, DbError,
-    DriverKind, ErrorCode, IntrospectQuery, Notice, ResultRow, RowSink, SchemaNode, SinkError,
-    Statement,
+    DriverKind, ErrorCode, IntrospectQuery, Notice, ParameterizedStatement, ResultRow, RowSink,
+    SchemaNode, SinkError, Statement, TableDescription,
 };
 use dbcore_sql::{Dialect, StatementKind};
 use futures::FutureExt as _;
@@ -209,6 +209,10 @@ pub enum TransactionAction {
 enum Command {
     Transaction(TransactionAction, oneshot::Sender<Result<(), DbError>>),
     Execute(Job),
+    ExecuteDmlBatch(
+        Vec<ParameterizedStatement>,
+        oneshot::Sender<Result<Vec<u64>, DbError>>,
+    ),
     Close(oneshot::Sender<()>),
 }
 
@@ -217,6 +221,7 @@ struct Job {
     statements: Vec<Statement>,
     dialect: Dialect,
     control: Arc<QueryControl>,
+    primary_key_columns: Option<Vec<String>>,
 }
 
 impl SessionManager {
@@ -425,6 +430,97 @@ impl SessionManager {
         }
     }
 
+    /// Loads detailed table metadata on the session's separate metadata connection.
+    pub async fn describe_table(
+        &self,
+        session_id: &SessionId,
+        path: Vec<String>,
+    ) -> Result<TableDescription, EngineError> {
+        let session = lock(&self.shared.sessions)
+            .get(session_id)
+            .cloned()
+            .ok_or_else(|| EngineError::SessionNotFound(session_id.to_string()))?;
+        let closing = session.control.metadata_closing.notified();
+        tokio::pin!(closing);
+        closing.as_mut().enable();
+        if session.control.closing.load(Ordering::SeqCst) {
+            return Err(EngineError::SessionNotFound(session_id.to_string()));
+        }
+        let work = async {
+            let mut metadata = session.metadata.lock().await;
+            if session.control.closing.load(Ordering::SeqCst) {
+                return Err(EngineError::SessionNotFound(session_id.to_string()));
+            }
+            let mut connection = match metadata.connection.take() {
+                Some(connection) => connection,
+                None => {
+                    let kind = metadata.config.driver();
+                    let driver = self
+                        .registry
+                        .get(kind)
+                        .ok_or(EngineError::DriverUnavailable(kind.as_str()))?;
+                    driver
+                        .connect(&metadata.config, metadata.credentials.clone())
+                        .await?
+                }
+            };
+            let result = connection.describe_table(&path).await;
+            if result.is_ok() {
+                metadata.connection = Some(connection);
+            }
+            result.map_err(EngineError::from)
+        };
+        tokio::select! {
+            biased;
+            () = &mut closing => Err(EngineError::SessionNotFound(session_id.to_string())),
+            result = tokio::time::timeout(self.config.connect_timeout, work) => {
+                result.map_err(|_| DbError::new(ErrorCode::Timeout, "table description timed out"))?
+            }
+        }
+    }
+
+    /// Runs a batch of parameterized DML statements atomically inside a single
+    /// transaction (or savepoint when manual transaction mode is active).
+    pub async fn execute_dml_batch(
+        &self,
+        session_id: &SessionId,
+        statements: Vec<ParameterizedStatement>,
+    ) -> Result<Vec<u64>, EngineError> {
+        let handle = lock(&self.shared.sessions)
+            .get(session_id)
+            .cloned()
+            .ok_or_else(|| EngineError::SessionNotFound(session_id.to_string()))?;
+        let (reply, received) = oneshot::channel();
+        handle
+            .commands
+            .try_send(Command::ExecuteDmlBatch(statements, reply))
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => {
+                    EngineError::InvalidRequest("the session queue is full".into())
+                }
+                mpsc::error::TrySendError::Closed(_) => {
+                    EngineError::SessionNotFound(session_id.to_string())
+                }
+            })?;
+        received
+            .await
+            .map_err(|_| EngineError::SessionNotFound(session_id.to_string()))?
+            .map_err(EngineError::from)
+    }
+
+    /// Prepares a single browse query, annotating returned columns with PK flags.
+    pub fn prepare_browse_query(
+        &self,
+        session_id: &SessionId,
+        sql: &str,
+        primary_key_columns: Option<Vec<String>>,
+    ) -> Result<PreparedExecution, EngineError> {
+        let mut prepared =
+            self.prepare_confirmed_query(session_id, sql, ExecTarget::Script, false)?;
+        prepared.job.primary_key_columns = primary_key_columns;
+        Ok(prepared)
+    }
+
     /// Returns the last schema order observed on the query connection.
     #[must_use]
     pub fn schema_search_path(&self, session_id: &SessionId) -> Arc<[String]> {
@@ -570,6 +666,7 @@ impl SessionManager {
             statements,
             dialect: handle.dialect,
             control,
+            primary_key_columns: None,
         };
         let covering = ranges.first().map_or(0, |r| r.start)..ranges.last().map_or(0, |r| r.end);
         Ok(PreparedExecution {
@@ -741,6 +838,23 @@ async fn run_session(
                     break None;
                 }
             }
+            Command::ExecuteDmlBatch(statements, reply) => {
+                let result = AssertUnwindSafe(run_dml_batch(conn.as_mut(), &statements, &control))
+                    .catch_unwind()
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(DbError::session_lost(
+                            "applying table edits failed unexpectedly; reconnect to continue",
+                        ))
+                    });
+                let lost = result
+                    .as_ref()
+                    .is_err_and(|error| error.code == ErrorCode::SessionLost);
+                let _ = reply.send(result);
+                if lost {
+                    break None;
+                }
+            }
             Command::Close(done) => break Some(done),
         }
     };
@@ -766,7 +880,7 @@ async fn run_session(
                 lock(&shared.queries).remove(&job.query_id);
                 drained_jobs.push(job.query_id);
             }
-            Command::Transaction(_, _) => {}
+            Command::Transaction(_, _) | Command::ExecuteDmlBatch(_, _) => {}
             Command::Close(done) => extra_close.push(done),
         }
     }
@@ -806,6 +920,72 @@ async fn run_session(
     for done in extra_close {
         let _ = done.send(());
     }
+}
+
+async fn run_dml_batch(
+    conn: &mut dyn DbConnection,
+    statements: &[ParameterizedStatement],
+    control: &SessionControl,
+) -> Result<Vec<u64>, DbError> {
+    if control.closing.load(Ordering::SeqCst) {
+        return Err(DbError::session_lost("the session was closed"));
+    }
+    let manual = control.manual_transaction.load(Ordering::SeqCst);
+    let begin_sql = if manual {
+        "SAVEPOINT quarry_edit_batch"
+    } else if control.driver == DriverKind::Mysql {
+        "START TRANSACTION"
+    } else {
+        "BEGIN"
+    };
+    conn.execute_query(&Statement::new(begin_sql), &mut DiscardRows)
+        .await?;
+
+    let mut counts = Vec::with_capacity(statements.len());
+    for stmt in statements {
+        match conn.execute_parameterized(stmt).await {
+            Ok(affected) => counts.push(affected),
+            Err(error) => {
+                if manual {
+                    let _ = conn
+                        .execute_query(
+                            &Statement::new("ROLLBACK TO SAVEPOINT quarry_edit_batch"),
+                            &mut DiscardRows,
+                        )
+                        .await;
+                    let _ = conn
+                        .execute_query(
+                            &Statement::new("RELEASE SAVEPOINT quarry_edit_batch"),
+                            &mut DiscardRows,
+                        )
+                        .await;
+                } else {
+                    let _ = conn
+                        .execute_query(&Statement::new("ROLLBACK"), &mut DiscardRows)
+                        .await;
+                }
+                return Err(error);
+            }
+        }
+    }
+
+    let commit_sql = if manual {
+        "RELEASE SAVEPOINT quarry_edit_batch"
+    } else {
+        "COMMIT"
+    };
+    if let Err(error) = conn
+        .execute_query(&Statement::new(commit_sql), &mut DiscardRows)
+        .await
+    {
+        if !manual {
+            let _ = conn
+                .execute_query(&Statement::new("ROLLBACK"), &mut DiscardRows)
+                .await;
+        }
+        return Err(error);
+    }
+    Ok(counts)
 }
 
 async fn run_transaction(
@@ -1277,12 +1457,17 @@ impl<'a> StoreSink<'a> {
 
 #[async_trait]
 impl RowSink for StoreSink<'_> {
-    async fn columns(&mut self, columns: Vec<ColumnMeta>) -> Result<(), SinkError> {
+    async fn columns(&mut self, mut columns: Vec<ColumnMeta>) -> Result<(), SinkError> {
         if self.job.control.cancelled.load(Ordering::SeqCst) {
             return self.halt(SinkError::Cancelled);
         }
         if self.closing.load(Ordering::SeqCst) {
             return self.halt(SinkError::Closed);
+        }
+        if let Some(pk_columns) = &self.job.primary_key_columns {
+            for col in &mut columns {
+                col.is_primary_key = Some(pk_columns.iter().any(|pk| pk == &col.name));
+            }
         }
         let result_id = ResultId::generate();
         let store = self.shared.results.clone();

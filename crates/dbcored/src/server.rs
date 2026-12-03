@@ -232,17 +232,12 @@ impl Server {
             return Flow::Continue;
         }
 
-        // Prepare `db/execute` and `db/browseTable` synchronously on the reader loop so
-        // pipelined statements on one session preserve arrival order and the reply is
+        // Prepare `db/execute` synchronously on the reader loop so pipelined
+        // statements on one session preserve arrival order and the reply is
         // queued before any query event can be emitted.
-        if method == methods::EXECUTE || method == methods::BROWSE_TABLE {
+        if method == methods::EXECUTE {
             let started = Instant::now();
-            let outcome = if method == methods::EXECUTE {
-                self.prepare_query(params)
-            } else {
-                self.prepare_browse_table(params)
-            };
-            match outcome {
+            match self.prepare_query(params) {
                 Ok((response, execution)) => {
                     self.out.respond(id, Ok(response));
                     execution.submit();
@@ -254,6 +249,20 @@ impl Server {
                 elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
                 "request handled"
             );
+            return Flow::Continue;
+        }
+
+        if method == methods::BROWSE_TABLE {
+            let server = self.clone();
+            tokio::spawn(async move {
+                match server.prepare_browse_table(params).await {
+                    Ok((response, execution)) => {
+                        server.out.respond(id, Ok(response));
+                        execution.submit();
+                    }
+                    Err(err) => server.out.respond(id, Err(err)),
+                }
+            });
             return Flow::Continue;
         }
 
@@ -581,6 +590,8 @@ impl Server {
             }
             methods::FETCH_ROWS => self.fetch_rows(params).await,
             methods::FETCH_CELL => self.fetch_cell(params).await,
+            methods::PLAN_TABLE_EDITS => self.plan_table_edits(params).await,
+            methods::APPLY_TABLE_EDITS => self.apply_table_edits(params).await,
             methods::EXPORT => {
                 let p: wire::ExportParams = parse(params)?;
                 let results = self.core()?.results.clone();
@@ -759,7 +770,7 @@ impl Server {
         Ok((response, execution))
     }
 
-    fn prepare_browse_table(
+    async fn prepare_browse_table(
         &self,
         params: Option<Value>,
     ) -> Result<(Value, PreparedExecution), RpcError> {
@@ -767,6 +778,12 @@ impl Server {
         let session_id = SessionId::from(p.session_id);
         let core = self.core()?;
         let dialect = core.engine.session_dialect(&session_id)?;
+        let pk_columns = core
+            .engine
+            .describe_table(&session_id, p.path.clone())
+            .await
+            .ok()
+            .map(|desc| desc.primary_key);
         let spec = dbcore_sql::BrowseTableSpec {
             path: p.path,
             filters: p
@@ -808,12 +825,89 @@ impl Server {
             dbcore_sql::build_browse_table_sql(&spec, dialect).map_err(RpcError::invalid_params)?;
         let execution = core
             .engine
-            .prepare_query(&session_id, &sql, ExecTarget::Script)?;
+            .prepare_browse_query(&session_id, &sql, pk_columns)?;
         let response = to_value(&wire::BrowseTableResult {
             query_id: execution.accepted().query_id.to_string(),
             sql,
         })?;
         Ok((response, execution))
+    }
+
+    async fn build_edit_plan(
+        &self,
+        session_id: &SessionId,
+        path: &[String],
+        edits: Vec<wire::TableEdit>,
+    ) -> Result<dbcore_sql::TableEditsPlan, RpcError> {
+        let core = self.core()?;
+        let dialect = core.engine.session_dialect(session_id)?;
+        let desc = core
+            .engine
+            .describe_table(session_id, path.to_vec())
+            .await?;
+        if desc.is_view {
+            return Err(RpcError::invalid_params(
+                "views are read-only and cannot be edited inline",
+            ));
+        }
+        let col_types: HashMap<String, String> = desc
+            .columns
+            .into_iter()
+            .map(|c| (c.name, c.data_type))
+            .collect();
+        let ops: Vec<dbcore_sql::TableEditOperation> = edits
+            .into_iter()
+            .map(convert_table_edit)
+            .collect::<Result<_, _>>()?;
+        dbcore_sql::plan_table_edits(path, &desc.primary_key, &col_types, &ops, dialect)
+            .map_err(RpcError::invalid_params)
+    }
+
+    async fn plan_table_edits(&self, params: Option<Value>) -> Result<Value, RpcError> {
+        let p: wire::PlanTableEditsParams = parse(params)?;
+        let session_id = SessionId::from(p.session_id);
+        let plan = self.build_edit_plan(&session_id, &p.path, p.edits).await?;
+        to_value(&wire::PlanTableEditsResult {
+            statements: plan.statements.into_iter().map(|s| s.preview_sql).collect(),
+            destructive: plan.destructive,
+            summary: wire::TableEditSummary {
+                inserts: plan.inserts,
+                updates: plan.updates,
+                deletes: plan.deletes,
+            },
+        })
+    }
+
+    async fn apply_table_edits(&self, params: Option<Value>) -> Result<Value, RpcError> {
+        let p: wire::ApplyTableEditsParams = parse(params)?;
+        let session_id = SessionId::from(p.session_id);
+        let plan = self.build_edit_plan(&session_id, &p.path, p.edits).await?;
+        if p.confirm_destructive == Some(true) && p.confirmed != Some(true) && plan.destructive {
+            return Err(RpcError::new(
+                rpc_codes::SERVER_ERROR,
+                ErrorCode::ConfirmationRequired,
+                "staged table edits include destructive row deletions",
+            ));
+        }
+        let started = Instant::now();
+        let batch: Vec<dbcore_domain::ParameterizedStatement> = plan
+            .statements
+            .into_iter()
+            .map(|s| dbcore_domain::ParameterizedStatement {
+                sql: s.parameterized_sql,
+                params: s.params.into_iter().map(sql_value_to_cell).collect(),
+            })
+            .collect();
+        self.core()?
+            .engine
+            .execute_dml_batch(&session_id, batch)
+            .await?;
+        to_value(&wire::ApplyTableEditsResult {
+            inserted: plan.inserts,
+            updated: plan.updates,
+            deleted: plan.deletes,
+            elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        })
     }
 
     async fn fetch_rows(&self, params: Option<Value>) -> Result<Value, RpcError> {
@@ -895,6 +989,76 @@ impl Server {
 fn parse<T: DeserializeOwned>(params: Option<Value>) -> Result<T, RpcError> {
     serde_json::from_value(params.unwrap_or(Value::Null))
         .map_err(|err| RpcError::invalid_params(format!("invalid params: {err}")))
+}
+
+fn convert_table_edit(edit: wire::TableEdit) -> Result<dbcore_sql::TableEditOperation, RpcError> {
+    let pairs = |items: Vec<wire::ColumnValuePair>| -> Result<Vec<(String, dbcore_sql::SqlValue)>, RpcError> {
+        items
+            .into_iter()
+            .map(|p| Ok((p.column, convert_edit_value(p.value)?)))
+            .collect()
+    };
+    match edit {
+        wire::TableEdit::Insert { values } => Ok(dbcore_sql::TableEditOperation::Insert {
+            values: pairs(values)?,
+        }),
+        wire::TableEdit::Update {
+            primary_key,
+            changes,
+        } => Ok(dbcore_sql::TableEditOperation::Update {
+            primary_key: pairs(primary_key)?,
+            changes: pairs(changes)?,
+        }),
+        wire::TableEdit::Delete { primary_key } => Ok(dbcore_sql::TableEditOperation::Delete {
+            primary_key: pairs(primary_key)?,
+        }),
+    }
+}
+
+fn convert_edit_value(value: wire::EditValue) -> Result<dbcore_sql::SqlValue, RpcError> {
+    match value {
+        wire::EditValue::Null => Ok(dbcore_sql::SqlValue::Null),
+        wire::EditValue::Bool { value } => Ok(dbcore_sql::SqlValue::Bool(value)),
+        wire::EditValue::Int { value } => value
+            .trim()
+            .parse::<i64>()
+            .map(dbcore_sql::SqlValue::Int)
+            .map_err(|_| RpcError::invalid_params(format!("invalid 64-bit integer: {value}"))),
+        wire::EditValue::Float { value } => Ok(dbcore_sql::SqlValue::Float(value)),
+        wire::EditValue::Decimal { value } => Ok(dbcore_sql::SqlValue::Decimal(value)),
+        wire::EditValue::Text { value } => Ok(dbcore_sql::SqlValue::Text(value)),
+        wire::EditValue::Json { value } => Ok(dbcore_sql::SqlValue::Json(value)),
+        wire::EditValue::BytesHex { value } => decode_hex(&value).map(dbcore_sql::SqlValue::Bytes),
+    }
+}
+
+fn decode_hex(input: &str) -> Result<Vec<u8>, RpcError> {
+    let clean = input.trim().strip_prefix("0x").unwrap_or(input.trim());
+    if !clean.len().is_multiple_of(2) {
+        return Err(RpcError::invalid_params("hex bytes must have even length"));
+    }
+    let mut out = Vec::with_capacity(clean.len() / 2);
+    for chunk in clean.as_bytes().as_chunks::<2>().0 {
+        let text = std::str::from_utf8(chunk)
+            .map_err(|_| RpcError::invalid_params("invalid hex string"))?;
+        let byte = u8::from_str_radix(text, 16)
+            .map_err(|_| RpcError::invalid_params("invalid hex byte"))?;
+        out.push(byte);
+    }
+    Ok(out)
+}
+
+fn sql_value_to_cell(value: dbcore_sql::SqlValue) -> dbcore_domain::CellValue {
+    match value {
+        dbcore_sql::SqlValue::Null => dbcore_domain::CellValue::Null,
+        dbcore_sql::SqlValue::Bool(b) => dbcore_domain::CellValue::Bool(b),
+        dbcore_sql::SqlValue::Int(i) => dbcore_domain::CellValue::Int(i),
+        dbcore_sql::SqlValue::Float(f) => dbcore_domain::CellValue::Float(f),
+        dbcore_sql::SqlValue::Decimal(s) => dbcore_domain::CellValue::Decimal(s),
+        dbcore_sql::SqlValue::Text(s) => dbcore_domain::CellValue::Text(s),
+        dbcore_sql::SqlValue::Json(s) => dbcore_domain::CellValue::Json(s),
+        dbcore_sql::SqlValue::Bytes(b) => dbcore_domain::CellValue::Bytes(b),
+    }
 }
 
 fn to_value<T: Serialize>(value: &T) -> Result<Value, RpcError> {

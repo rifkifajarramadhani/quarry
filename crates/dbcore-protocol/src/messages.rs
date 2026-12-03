@@ -632,3 +632,110 @@ pub struct BrowseTableResult {
     pub query_id: String,
     pub sql: String,
 }
+
+// ---------------------------------------------------------------------------
+// db/planTableEdits, db/applyTableEdits (Phase 3)
+// ---------------------------------------------------------------------------
+
+/// Typed edit value sent from the grid, preserving exact decimals, 64-bit
+/// integers outside JS safe range, `NULL` vs `""`, booleans, JSON, and bytes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum EditValue {
+    Null,
+    Bool {
+        value: bool,
+    },
+    /// Exact 64-bit integer encoded as decimal string to avoid JS precision loss.
+    Int {
+        value: String,
+    },
+    Float {
+        value: f64,
+    },
+    Decimal {
+        value: String,
+    },
+    Text {
+        value: String,
+    },
+    Json {
+        value: String,
+    },
+    BytesHex {
+        value: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ColumnValuePair {
+    pub column: String,
+    pub value: EditValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum TableEdit {
+    Insert {
+        values: Vec<ColumnValuePair>,
+    },
+    Update {
+        primary_key: Vec<ColumnValuePair>,
+        changes: Vec<ColumnValuePair>,
+    },
+    Delete {
+        primary_key: Vec<ColumnValuePair>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TableEditSummary {
+    pub inserts: u64,
+    pub updates: u64,
+    pub deletes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanTableEditsParams {
+    pub session_id: String,
+    pub path: Vec<String>,
+    pub edits: Vec<TableEdit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanTableEditsResult {
+    pub statements: Vec<String>,
+    pub destructive: bool,
+    pub summary: TableEditSummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyTableEditsParams {
+    pub session_id: String,
+    pub path: Vec<String>,
+    pub edits: Vec<TableEdit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub confirm_destructive: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub confirmed: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyTableEditsResult {
+    pub inserted: u64,
+    pub updated: u64,
+    pub deleted: u64,
+    pub elapsed_ms: u64,
+}

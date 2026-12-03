@@ -7,12 +7,14 @@
 use std::path::PathBuf;
 
 use dbcore_protocol::{
-    BinaryPreview, BrowseTableParams, BrowseTableResult, CancelParams, Capabilities, Cell, Column,
-    ConnectConfig, ConnectParams, ConnectResult, DriverName, ErrorCode, ErrorData, ExecuteParams,
+    ApplyTableEditsParams, ApplyTableEditsResult, BinaryPreview, BrowseTableParams,
+    BrowseTableResult, CancelParams, Capabilities, Cell, Column, ColumnValuePair, ConnectConfig,
+    ConnectParams, ConnectResult, DriverName, EditValue, ErrorCode, ErrorData, ExecuteParams,
     ExecuteResult, FetchCellParams, FetchCellResult, FetchRowsParams, FetchRowsResult,
     FilterOperator, FullCell, InitializeParams, InitializeResult, LspServerCapabilities,
-    NetworkConnectConfig, Notice, NoticeSeverity, QueryError, QueryEvent, QueryEventParams,
-    ServerInfo, StatementKind, TableFilter, TableSort, TestConnectionParams, TestConnectionResult,
+    NetworkConnectConfig, Notice, NoticeSeverity, PlanTableEditsParams, PlanTableEditsResult,
+    QueryError, QueryEvent, QueryEventParams, ServerInfo, StatementKind, TableEdit,
+    TableEditSummary, TableFilter, TableSort, TestConnectionParams, TestConnectionResult,
     TextRange, TlsMode, TlsSettings, TruncatedText,
 };
 use secrecy::ExposeSecret;
@@ -423,6 +425,80 @@ fn browse_table() {
         &BrowseTableResult {
             query_id: "q-9".into(),
             sql: "SELECT * FROM \"public\".\"users\" WHERE \"active\" = 'true' ORDER BY \"id\" DESC LIMIT 200".into(),
+        },
+    );
+}
+
+#[test]
+fn table_edits() {
+    let edits = vec![
+        TableEdit::Update {
+            primary_key: vec![ColumnValuePair {
+                column: "id".into(),
+                value: EditValue::Int {
+                    value: "9007199254740993".into(),
+                },
+            }],
+            changes: vec![
+                ColumnValuePair {
+                    column: "price".into(),
+                    value: EditValue::Decimal {
+                        value: "19.9900".into(),
+                    },
+                },
+                ColumnValuePair {
+                    column: "note".into(),
+                    value: EditValue::Null,
+                },
+            ],
+        },
+        TableEdit::Delete {
+            primary_key: vec![ColumnValuePair {
+                column: "id".into(),
+                value: EditValue::Int { value: "2".into() },
+            }],
+        },
+    ];
+    assert_golden(
+        "plan_table_edits_params",
+        &PlanTableEditsParams {
+            session_id: "s-1".into(),
+            path: vec!["main".into(), "items".into()],
+            edits: edits.clone(),
+        },
+    );
+    assert_golden(
+        "plan_table_edits_result",
+        &PlanTableEditsResult {
+            statements: vec![
+                "UPDATE \"main\".\"items\" SET \"price\" = 19.9900, \"note\" = NULL WHERE \"id\" = 9007199254740993;".into(),
+                "DELETE FROM \"main\".\"items\" WHERE \"id\" = 2;".into(),
+            ],
+            destructive: true,
+            summary: TableEditSummary {
+                inserts: 0,
+                updates: 1,
+                deletes: 1,
+            },
+        },
+    );
+    assert_golden(
+        "apply_table_edits_params",
+        &ApplyTableEditsParams {
+            session_id: "s-1".into(),
+            path: vec!["main".into(), "items".into()],
+            edits,
+            confirm_destructive: Some(true),
+            confirmed: Some(true),
+        },
+    );
+    assert_golden(
+        "apply_table_edits_result",
+        &ApplyTableEditsResult {
+            inserted: 0,
+            updated: 1,
+            deleted: 1,
+            elapsed_ms: 5,
         },
     );
 }

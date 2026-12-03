@@ -1080,3 +1080,199 @@ fn browse_table_builds_dialect_sql_and_streams_rows() {
     core.notify("exit", Value::Null);
     assert_eq!(core.finish().0, 0);
 }
+
+#[test]
+fn inline_table_edits_enforce_pk_types_rollback_and_read_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("edits.db");
+    let mut core = Core::spawn();
+    core.initialize();
+
+    let session = core.result(
+        "db/connect",
+        json!({
+            "profileId": "p-edit",
+            "config": { "driver": "sqlite", "path": db_path, "createIfMissing": true }
+        }),
+    )["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+
+    let setup = core.result(
+        "db/execute",
+        json!({
+            "sessionId": session,
+            "sql": "CREATE TABLE accounts (id INTEGER PRIMARY KEY, balance TEXT NOT NULL, note TEXT, code TEXT UNIQUE); \
+                    CREATE TABLE no_pk (val TEXT); \
+                    INSERT INTO accounts VALUES (9007199254740993, '100.5000', 'init', 'A1'), (2, '20.00', '', 'B2');"
+        }),
+    );
+    assert_eq!(
+        core.outcome(setup["queryId"].as_str().expect("q"))["kind"],
+        "finished"
+    );
+
+    // Browse annotates PK columns on Columns event.
+    let browse = core.result(
+        "db/browseTable",
+        json!({ "sessionId": session, "path": ["main", "accounts"], "limit": 10 }),
+    );
+    let browse_qid = browse["queryId"].as_str().expect("q").to_owned();
+    assert_eq!(core.outcome(&browse_qid)["kind"], "finished");
+    let col_event = core
+        .pending
+        .iter()
+        .find(|m| m["params"]["queryId"] == browse_qid && m["params"]["kind"] == "columns")
+        .expect("columns event");
+    assert_eq!(col_event["params"]["columns"][0]["isPrimaryKey"], true);
+    assert_eq!(col_event["params"]["columns"][1]["isPrimaryKey"], false);
+
+    // PK-less table is cleanly rejected.
+    assert_eq!(
+        core.error_code(
+            "db/planTableEdits",
+            json!({
+                "sessionId": session,
+                "path": ["main", "no_pk"],
+                "edits": [{ "kind": "insert", "values": [{ "column": "val", "value": { "kind": "text", "value": "x" } }] }]
+            })
+        ),
+        "INVALID_PARAMS"
+    );
+
+    // Plan and apply UPDATE + INSERT + DELETE preserving bigint > 2^53, exact decimal, and NULL vs "".
+    let edits = json!([
+        {
+            "kind": "update",
+            "primaryKey": [{ "column": "id", "value": { "kind": "int", "value": "9007199254740993" } }],
+            "changes": [
+                { "column": "balance", "value": { "kind": "decimal", "value": "99999999999.123456" } },
+                { "column": "note", "value": { "kind": "null" } }
+            ]
+        },
+        {
+            "kind": "insert",
+            "values": [
+                { "column": "id", "value": { "kind": "int", "value": "9007199254740994" } },
+                { "column": "balance", "value": { "kind": "decimal", "value": "0.01" } },
+                { "column": "note", "value": { "kind": "text", "value": "" } },
+                { "column": "code", "value": { "kind": "text", "value": "C3" } }
+            ]
+        },
+        {
+            "kind": "delete",
+            "primaryKey": [{ "column": "id", "value": { "kind": "int", "value": "2" } }]
+        }
+    ]);
+    let plan = core.result(
+        "db/planTableEdits",
+        json!({ "sessionId": session, "path": ["main", "accounts"], "edits": edits }),
+    );
+    assert_eq!(plan["destructive"], true);
+    assert_eq!(
+        plan["summary"],
+        json!({ "inserts": 1, "updates": 1, "deletes": 1 })
+    );
+
+    // Destructive confirmation gate fires when requested.
+    assert_eq!(
+        core.error_code(
+            "db/applyTableEdits",
+            json!({
+                "sessionId": session,
+                "path": ["main", "accounts"],
+                "edits": edits,
+                "confirmDestructive": true
+            })
+        ),
+        "CONFIRMATION_REQUIRED"
+    );
+
+    let applied = core.result(
+        "db/applyTableEdits",
+        json!({
+            "sessionId": session,
+            "path": ["main", "accounts"],
+            "edits": edits,
+            "confirmDestructive": true,
+            "confirmed": true
+        }),
+    );
+    assert_eq!(applied["inserted"], 1);
+    assert_eq!(applied["updated"], 1);
+    assert_eq!(applied["deleted"], 1);
+
+    // Constraint violation in second statement rolls back first statement completely.
+    let failing_batch = json!([
+        {
+            "kind": "update",
+            "primaryKey": [{ "column": "id", "value": { "kind": "int", "value": "9007199254740993" } }],
+            "changes": [{ "column": "balance", "value": { "kind": "decimal", "value": "0.00" } }]
+        },
+        {
+            "kind": "insert",
+            "values": [
+                { "column": "id", "value": { "kind": "int", "value": "99" } },
+                { "column": "balance", "value": { "kind": "decimal", "value": "1.00" } },
+                { "column": "code", "value": { "kind": "text", "value": "A1" } }
+            ]
+        }
+    ]);
+    assert_eq!(
+        core.error_code(
+            "db/applyTableEdits",
+            json!({ "sessionId": session, "path": ["main", "accounts"], "edits": failing_batch })
+        ),
+        "SQL_ERROR"
+    );
+
+    // Verify rollback preserved exact decimal, bigint > 2^53, NULL, and empty string.
+    let check = core.result(
+        "db/execute",
+        json!({ "sessionId": session, "sql": "SELECT id, balance, note, code FROM accounts ORDER BY id" }),
+    );
+    let check_out = core.outcome(check["queryId"].as_str().expect("q"));
+    let page = core.result(
+        "db/fetchRows",
+        json!({ "resultId": check_out["resultId"], "offset": 0, "limit": 10 }),
+    );
+    assert_eq!(
+        page["rows"],
+        json!([
+            ["9007199254740993", "99999999999.123456", null, "A1"],
+            ["9007199254740994", "0.01", "", "C3"]
+        ])
+    );
+
+    // Read-only profile rejects inline edits at the database level.
+    let ro_session = core.result(
+        "db/connect",
+        json!({
+            "profileId": "p-edit-ro",
+            "config": { "driver": "sqlite", "path": db_path, "readOnly": true }
+        }),
+    )["sessionId"]
+        .as_str()
+        .expect("ro session")
+        .to_owned();
+    assert_eq!(
+        core.error_code(
+            "db/applyTableEdits",
+            json!({
+                "sessionId": ro_session,
+                "path": ["main", "accounts"],
+                "edits": [{
+                    "kind": "update",
+                    "primaryKey": [{ "column": "id", "value": { "kind": "int", "value": "9007199254740993" } }],
+                    "changes": [{ "column": "note", "value": { "kind": "text", "value": "blocked" } }]
+                }]
+            })
+        ),
+        "SQL_ERROR"
+    );
+
+    core.call("shutdown", Value::Null);
+    core.notify("exit", Value::Null);
+    assert_eq!(core.finish().0, 0);
+}

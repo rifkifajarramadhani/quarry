@@ -7,8 +7,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use dbcore_domain::{
     CancelHandle, CellValue, ColumnMeta, Credentials, DbConnection, DbError, ErrorCode,
-    ExecSummary, IntrospectQuery, Notice, NoticeSeverity, ResultRow, RowSink, SchemaNode,
-    SchemaNodeKind, SinkError, Statement,
+    ExecSummary, IntrospectQuery, Notice, NoticeSeverity, ParameterizedStatement, ResultRow,
+    RowSink, SchemaNode, SchemaNodeKind, SinkError, Statement, TableColumnInfo,
+    TableConstraintInfo, TableDescription, TableForeignKeyInfo, TableIndexInfo,
 };
 use futures::{StreamExt as _, pin_mut};
 use jiff::tz::{Offset, TimeZone};
@@ -585,6 +586,330 @@ impl DbConnection for PostgresConnection {
             .map(drop)
             .map_err(|err| map_error(&err, self.credentials.password()))
     }
+
+    async fn describe_table(&mut self, path: &[String]) -> Result<TableDescription, DbError> {
+        let (schema, table) = match path {
+            [_, schema, table] | [schema, table] => (schema.as_str(), table.as_str()),
+            [table] => ("public", table.as_str()),
+            _ => {
+                return Err(DbError::new(
+                    ErrorCode::SqlError,
+                    "expected a PostgreSQL table path",
+                ));
+            }
+        };
+        let rel_row = self
+            .client
+            .query_opt(
+                "SELECT c.relkind::text, pg_catalog.obj_description(c.oid, 'pg_class') \
+                 FROM pg_catalog.pg_class c \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = $1 AND c.relname = $2",
+                &[&schema, &table],
+            )
+            .await
+            .map_err(|err| map_error(&err, self.credentials.password()))?
+            .ok_or_else(|| {
+                DbError::new(
+                    ErrorCode::SqlError,
+                    format!("relation {schema}.{table} does not exist"),
+                )
+            })?;
+        let relkind: String = rel_row.get(0);
+        let comment: Option<String> = rel_row.get(1);
+        let is_view = matches!(relkind.as_str(), "v" | "m");
+
+        let col_rows = self
+            .client
+            .query(
+                "SELECT a.attname::text, \
+                        pg_catalog.format_type(a.atttypid, a.atttypmod), \
+                        NOT a.attnotnull, \
+                        pg_catalog.pg_get_expr(ad.adbin, ad.adrelid), \
+                        COALESCE(a.attnum = ANY(pk.conkey), false), \
+                        (a.attidentity <> '' OR COALESCE(pg_catalog.pg_get_expr(ad.adbin, ad.adrelid), '') LIKE 'nextval(%'), \
+                        pg_catalog.col_description(c.oid, a.attnum) \
+                 FROM pg_catalog.pg_attribute a \
+                 JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 LEFT JOIN pg_catalog.pg_attrdef ad ON ad.adrelid = c.oid AND ad.adnum = a.attnum \
+                 LEFT JOIN pg_catalog.pg_constraint pk ON pk.conrelid = c.oid AND pk.contype = 'p' \
+                 WHERE n.nspname = $1 AND c.relname = $2 \
+                   AND a.attnum > 0 AND NOT a.attisdropped \
+                 ORDER BY a.attnum",
+                &[&schema, &table],
+            )
+            .await
+            .map_err(|err| map_error(&err, self.credentials.password()))?;
+        let columns: Vec<TableColumnInfo> = col_rows
+            .into_iter()
+            .map(|row| TableColumnInfo {
+                name: row.get(0),
+                data_type: row.get(1),
+                nullable: row.get(2),
+                default_value: row.get(3),
+                is_primary_key: row.get(4),
+                is_auto_increment: row.get(5),
+                comment: row.get(6),
+            })
+            .collect();
+
+        let pk_rows = self
+            .client
+            .query(
+                "SELECT a.attname::text \
+                 FROM pg_catalog.pg_constraint con \
+                 JOIN pg_catalog.pg_class c ON c.oid = con.conrelid \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 JOIN unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord) ON true \
+                 JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum \
+                 WHERE con.contype = 'p' AND n.nspname = $1 AND c.relname = $2 \
+                 ORDER BY k.ord",
+                &[&schema, &table],
+            )
+            .await
+            .map_err(|err| map_error(&err, self.credentials.password()))?;
+        let primary_key: Vec<String> = pk_rows.into_iter().map(|r| r.get(0)).collect();
+
+        let idx_rows = self
+            .client
+            .query(
+                "SELECT i.relname::text, x.indisunique, x.indisprimary, \
+                        ARRAY( \
+                          SELECT pg_catalog.pg_get_indexdef(x.indexrelid, k, true) \
+                          FROM generate_series(1, x.indnkeyatts) AS k \
+                        )::text[] \
+                 FROM pg_catalog.pg_index x \
+                 JOIN pg_catalog.pg_class i ON i.oid = x.indexrelid \
+                 JOIN pg_catalog.pg_class c ON c.oid = x.indrelid \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = $1 AND c.relname = $2 \
+                 ORDER BY i.relname",
+                &[&schema, &table],
+            )
+            .await
+            .map_err(|err| map_error(&err, self.credentials.password()))?;
+        let indexes: Vec<TableIndexInfo> = idx_rows
+            .into_iter()
+            .map(|r| TableIndexInfo {
+                name: r.get(0),
+                unique: r.get(1),
+                primary: r.get(2),
+                columns: r.get(3),
+            })
+            .collect();
+
+        let fk_rows = self
+            .client
+            .query(
+                "SELECT con.conname::text, \
+                        ARRAY(SELECT a.attname::text FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord) \
+                              JOIN pg_catalog.pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum ORDER BY k.ord)::text[], \
+                        rn.nspname::text || '.' || rc.relname::text, \
+                        ARRAY(SELECT a.attname::text FROM unnest(con.confkey) WITH ORDINALITY AS k(attnum, ord) \
+                              JOIN pg_catalog.pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.attnum ORDER BY k.ord)::text[], \
+                        con.confupdtype::text, \
+                        con.confdeltype::text \
+                 FROM pg_catalog.pg_constraint con \
+                 JOIN pg_catalog.pg_class c ON c.oid = con.conrelid \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 JOIN pg_catalog.pg_class rc ON rc.oid = con.confrelid \
+                 JOIN pg_catalog.pg_namespace rn ON rn.oid = rc.relnamespace \
+                 WHERE con.contype = 'f' AND n.nspname = $1 AND c.relname = $2 \
+                 ORDER BY con.conname",
+                &[&schema, &table],
+            )
+            .await
+            .map_err(|err| map_error(&err, self.credentials.password()))?;
+        let foreign_keys: Vec<TableForeignKeyInfo> = fk_rows
+            .into_iter()
+            .map(|r| {
+                let map_action = |code: String| match code.as_str() {
+                    "c" => Some("CASCADE".into()),
+                    "r" => Some("RESTRICT".into()),
+                    "n" => Some("SET NULL".into()),
+                    "d" => Some("SET DEFAULT".into()),
+                    _ => Some("NO ACTION".into()),
+                };
+                TableForeignKeyInfo {
+                    name: r.get(0),
+                    columns: r.get(1),
+                    referenced_table: r.get(2),
+                    referenced_columns: r.get(3),
+                    on_update: map_action(r.get(4)),
+                    on_delete: map_action(r.get(5)),
+                }
+            })
+            .collect();
+
+        let con_rows = self
+            .client
+            .query(
+                "SELECT con.conname::text, con.contype::text, pg_catalog.pg_get_constraintdef(con.oid) \
+                 FROM pg_catalog.pg_constraint con \
+                 JOIN pg_catalog.pg_class c ON c.oid = con.conrelid \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = $1 AND c.relname = $2 \
+                 ORDER BY con.conname",
+                &[&schema, &table],
+            )
+            .await
+            .map_err(|err| map_error(&err, self.credentials.password()))?;
+        let constraints: Vec<TableConstraintInfo> = con_rows
+            .into_iter()
+            .map(|r| {
+                let kind_code: String = r.get(1);
+                let kind = match kind_code.as_str() {
+                    "p" => "PRIMARY KEY",
+                    "u" => "UNIQUE",
+                    "f" => "FOREIGN KEY",
+                    "c" => "CHECK",
+                    "x" => "EXCLUSION",
+                    _ => "CONSTRAINT",
+                };
+                TableConstraintInfo {
+                    name: r.get(0),
+                    kind: kind.into(),
+                    definition: r.get(2),
+                }
+            })
+            .collect();
+
+        let ddl = if is_view {
+            let view_def: Option<String> = self
+                .client
+                .query_opt(
+                    "SELECT pg_catalog.pg_get_viewdef(c.oid, true) \
+                     FROM pg_catalog.pg_class c \
+                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                     WHERE n.nspname = $1 AND c.relname = $2",
+                    &[&schema, &table],
+                )
+                .await
+                .map_err(|err| map_error(&err, self.credentials.password()))?
+                .and_then(|r| r.get(0));
+            format!(
+                "CREATE OR REPLACE VIEW \"{}\".\"{}\" AS\n{}",
+                schema.replace('"', "\"\""),
+                table.replace('"', "\"\""),
+                view_def.unwrap_or_default().trim()
+            )
+        } else {
+            render_postgres_create_table(schema, table, &columns, &primary_key, &foreign_keys)
+        };
+
+        Ok(TableDescription {
+            schema: Some(schema.to_owned()),
+            name: table.to_owned(),
+            is_view,
+            columns,
+            primary_key,
+            indexes,
+            foreign_keys,
+            constraints,
+            comment,
+            ddl,
+        })
+    }
+
+    async fn execute_parameterized(
+        &mut self,
+        statement: &ParameterizedStatement,
+    ) -> Result<u64, DbError> {
+        let owned: Vec<PgBindValue> = statement.params.iter().map(PgBindValue::from).collect();
+        let refs: Vec<&(dyn ToSql + Sync)> = owned.iter().map(PgBindValue::as_to_sql).collect();
+        self.client
+            .execute(&statement.sql, &refs)
+            .await
+            .map_err(|err| map_error(&err, self.credentials.password()))
+    }
+}
+
+enum PgBindValue {
+    Text(Option<String>),
+    Bytes(Option<Vec<u8>>),
+}
+
+impl From<&CellValue> for PgBindValue {
+    fn from(value: &CellValue) -> Self {
+        match value {
+            CellValue::Null => Self::Text(None),
+            CellValue::Bytes(bytes) => Self::Bytes(Some(bytes.clone())),
+            CellValue::Bool(b) => Self::Text(Some(if *b { "true" } else { "false" }.into())),
+            CellValue::Int(i) => Self::Text(Some(i.to_string())),
+            CellValue::Float(f) => Self::Text(Some(f.to_string())),
+            CellValue::Decimal(s) | CellValue::Text(s) | CellValue::Json(s) => {
+                Self::Text(Some(s.clone()))
+            }
+            CellValue::Uuid(u) => Self::Text(Some(u.hyphenated().to_string())),
+            CellValue::Date(d) => Self::Text(Some(d.to_string())),
+            CellValue::Time(t) => Self::Text(Some(t.to_string())),
+            CellValue::Timestamp(ts) => Self::Text(Some(ts.to_string())),
+            CellValue::TimestampTz(ts) => Self::Text(Some(ts.to_string())),
+            CellValue::Array(_) => Self::Text(Some(format!("{value:?}"))),
+            CellValue::Other(o) => Self::Text(Some(o.text.clone())),
+        }
+    }
+}
+
+impl PgBindValue {
+    fn as_to_sql(&self) -> &(dyn ToSql + Sync) {
+        match self {
+            Self::Text(v) => v,
+            Self::Bytes(v) => v,
+        }
+    }
+}
+
+fn render_postgres_create_table(
+    schema: &str,
+    table: &str,
+    columns: &[TableColumnInfo],
+    primary_key: &[String],
+    foreign_keys: &[TableForeignKeyInfo],
+) -> String {
+    let q = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+    let mut lines: Vec<String> = columns
+        .iter()
+        .map(|col| {
+            let mut line = format!("    {} {}", q(&col.name), col.data_type);
+            if !col.nullable {
+                line.push_str(" NOT NULL");
+            }
+            if let Some(default) = &col.default_value {
+                line.push_str(&format!(" DEFAULT {default}"));
+            }
+            line
+        })
+        .collect();
+    if !primary_key.is_empty() {
+        let cols: Vec<String> = primary_key.iter().map(|c| q(c)).collect();
+        lines.push(format!("    PRIMARY KEY ({})", cols.join(", ")));
+    }
+    for fk in foreign_keys {
+        let from: Vec<String> = fk.columns.iter().map(|c| q(c)).collect();
+        let to: Vec<String> = fk.referenced_columns.iter().map(|c| q(c)).collect();
+        let mut line = format!(
+            "    CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({})",
+            q(&fk.name),
+            from.join(", "),
+            fk.referenced_table,
+            to.join(", ")
+        );
+        if let Some(on_update) = &fk.on_update {
+            line.push_str(&format!(" ON UPDATE {on_update}"));
+        }
+        if let Some(on_delete) = &fk.on_delete {
+            line.push_str(&format!(" ON DELETE {on_delete}"));
+        }
+        lines.push(line);
+    }
+    format!(
+        "CREATE TABLE {}.{} (\n{}\n);",
+        q(schema),
+        q(table),
+        lines.join(",\n")
+    )
 }
 
 fn is_unpreparable(err: &tokio_postgres::Error) -> bool {

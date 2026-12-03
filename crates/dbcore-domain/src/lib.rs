@@ -14,8 +14,9 @@ pub use config::{
 };
 pub use error::{DbError, ErrorCode, SinkError};
 pub use model::{
-    Capabilities, ColumnMeta, ExecSummary, IntrospectQuery, Notice, NoticeSeverity, SchemaNode,
-    SchemaNodeKind, Statement,
+    Capabilities, ColumnMeta, ExecSummary, IntrospectQuery, Notice, NoticeSeverity,
+    ParameterizedStatement, SchemaNode, SchemaNodeKind, Statement, TableColumnInfo,
+    TableConstraintInfo, TableDescription, TableForeignKeyInfo, TableIndexInfo,
 };
 pub use ports::{CancelHandle, DatabaseDriver, DbConnection, RowSink};
 pub use secrecy::SecretString;

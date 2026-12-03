@@ -2,12 +2,17 @@
 // Keep free of `vscode` and DOM imports.
 
 import type {
+  ApplyTableEditsResult,
   Cell,
   Column,
+  ColumnValuePair,
   DriverName,
+  EditValue,
   ErrorCode,
   FilterOperator,
   FullCell,
+  PlanTableEditsResult,
+  TableEdit,
   TableFilter,
   TableSort,
 } from "../protocol/generated";
@@ -63,7 +68,10 @@ export type TableViewHostToWebview =
     }
   | { type: "rowsError"; requestId: number; message: string }
   | { type: "cellDetail"; detail: CellDetailPayload }
-  | { type: "cellError"; message: string };
+  | { type: "cellError"; message: string }
+  | { type: "editPlan"; plan: PlanTableEditsResult }
+  | { type: "editApplied"; result: ApplyTableEditsResult }
+  | { type: "editError"; code: string; message: string };
 
 export type TableViewWebviewToHost =
   | { type: "ready" }
@@ -79,7 +87,9 @@ export type TableViewWebviewToHost =
   | { type: "fetchCell"; resultId: string; row: number; column: number }
   | { type: "cancel"; queryId: string }
   | { type: "openSqlInEditor"; sql: string }
-  | { type: "exportResult"; resultId: string };
+  | { type: "exportResult"; resultId: string }
+  | { type: "planEdits"; edits: TableEdit[] }
+  | { type: "applyEdits"; edits: TableEdit[] };
 
 export interface PersistedTableViewState {
   filters: TableFilter[];
@@ -171,6 +181,84 @@ function parseSorts(raw: unknown): TableSort[] | undefined {
   return out;
 }
 
+function parseEditValue(raw: unknown): EditValue | undefined {
+  if (!isRecord(raw) || typeof raw["kind"] !== "string") {
+    return undefined;
+  }
+  switch (raw["kind"]) {
+    case "null":
+      return { kind: "null" };
+    case "bool":
+      return typeof raw["value"] === "boolean" ? { kind: "bool", value: raw["value"] } : undefined;
+    case "int":
+      return typeof raw["value"] === "string" ? { kind: "int", value: raw["value"] } : undefined;
+    case "float":
+      return typeof raw["value"] === "number" && Number.isFinite(raw["value"])
+        ? { kind: "float", value: raw["value"] }
+        : undefined;
+    case "decimal":
+      return typeof raw["value"] === "string"
+        ? { kind: "decimal", value: raw["value"] }
+        : undefined;
+    case "text":
+      return typeof raw["value"] === "string" ? { kind: "text", value: raw["value"] } : undefined;
+    case "json":
+      return typeof raw["value"] === "string" ? { kind: "json", value: raw["value"] } : undefined;
+    case "bytesHex":
+      return typeof raw["value"] === "string"
+        ? { kind: "bytesHex", value: raw["value"] }
+        : undefined;
+    default:
+      return undefined;
+  }
+}
+
+function parsePairs(raw: unknown): ColumnValuePair[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: ColumnValuePair[] = [];
+  for (const item of raw) {
+    if (!isRecord(item) || typeof item["column"] !== "string" || !item["column"]) {
+      return undefined;
+    }
+    const value = parseEditValue(item["value"]);
+    if (!value) return undefined;
+    out.push({ column: item["column"], value });
+  }
+  return out;
+}
+
+function parseEdits(raw: unknown): TableEdit[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: TableEdit[] = [];
+  for (const item of raw) {
+    if (!isRecord(item) || typeof item["kind"] !== "string") return undefined;
+    switch (item["kind"]) {
+      case "insert": {
+        const values = parsePairs(item["values"]);
+        if (!values) return undefined;
+        out.push({ kind: "insert", values });
+        break;
+      }
+      case "update": {
+        const primaryKey = parsePairs(item["primaryKey"]);
+        const changes = parsePairs(item["changes"]);
+        if (!primaryKey || !changes) return undefined;
+        out.push({ kind: "update", primaryKey, changes });
+        break;
+      }
+      case "delete": {
+        const primaryKey = parsePairs(item["primaryKey"]);
+        if (!primaryKey) return undefined;
+        out.push({ kind: "delete", primaryKey });
+        break;
+      }
+      default:
+        return undefined;
+    }
+  }
+  return out;
+}
+
 export function parseTableViewWebviewToHost(raw: unknown): TableViewWebviewToHost | undefined {
   if (!isRecord(raw) || typeof raw["type"] !== "string") {
     return undefined;
@@ -234,6 +322,14 @@ export function parseTableViewWebviewToHost(raw: unknown): TableViewWebviewToHos
       return isId(raw["resultId"])
         ? { type: "exportResult", resultId: raw["resultId"] }
         : undefined;
+    case "planEdits": {
+      const edits = parseEdits(raw["edits"]);
+      return edits ? { type: "planEdits", edits } : undefined;
+    }
+    case "applyEdits": {
+      const edits = parseEdits(raw["edits"]);
+      return edits ? { type: "applyEdits", edits } : undefined;
+    }
     default:
       return undefined;
   }
@@ -266,6 +362,14 @@ export function parseTableViewHostToWebview(raw: unknown): TableViewHostToWebvie
     case "cellError":
       return typeof raw["message"] === "string"
         ? { type: "cellError", message: raw["message"] }
+        : undefined;
+    case "editPlan":
+      return isRecord(raw["plan"]) ? (raw as unknown as TableViewHostToWebview) : undefined;
+    case "editApplied":
+      return isRecord(raw["result"]) ? (raw as unknown as TableViewHostToWebview) : undefined;
+    case "editError":
+      return typeof raw["code"] === "string" && typeof raw["message"] === "string"
+        ? { type: "editError", code: raw["code"], message: raw["message"] }
         : undefined;
     default:
       return undefined;

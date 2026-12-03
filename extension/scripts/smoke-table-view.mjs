@@ -104,6 +104,23 @@ try {
               cell: { text: '{"role":"admin"}', binary: false, len: 16, truncated: false },
             },
           });
+        } else if (message.type === "planEdits") {
+          send({
+            type: "editPlan",
+            plan: {
+              statements: [
+                'UPDATE "public"."users" SET "name" = NULL WHERE "id" = 1;',
+                'INSERT INTO "public"."users" ("id", "name", "meta") VALUES (NULL, NULL, NULL);',
+              ],
+              destructive: false,
+              summary: { inserts: 1, updates: 1, deletes: 0 },
+            },
+          });
+        } else if (message.type === "applyEdits") {
+          send({
+            type: "editApplied",
+            result: { inserted: 1, updated: 1, deleted: 0, elapsedMs: 6 },
+          });
         }
       },
     });
@@ -145,7 +162,16 @@ try {
   await page.getByText("Formatted JSON").waitFor();
   await page.getByText('"role": "admin"').waitFor();
 
-  // 4. Verify theme switching.
+  // 4. Inline editing: Set NULL on selected cell, + Add Row, Review SQL & Apply modal.
+  await page.getByRole("button", { name: "Set NULL" }).click();
+  await page.getByRole("button", { name: "+ Add Row" }).click();
+  await page.getByRole("button", { name: "Review SQL & Apply (2)" }).click();
+  await page.getByRole("dialog", { name: "Review SQL & Apply Changes" }).waitFor();
+  await page.getByText('UPDATE "public"."users" SET "name" = NULL WHERE "id" = 1;').waitFor();
+  await page.getByRole("button", { name: "Apply Changes" }).click();
+  await page.getByText("Applied 1 inserts, 1 updates, 0 deletes in 6 ms.").waitFor();
+
+  // 5. Verify theme switching.
   for (const theme of ["vscode-light", "vscode-dark", "vscode-high-contrast"]) {
     await page.evaluate((themeClass) => {
       document.body.className = themeClass;

@@ -50,7 +50,7 @@ impl DatabaseDriver for PostgresDriver {
             transactions: true,
             schemas: true,
             introspection: true,
-            editable: false,
+            editable: true,
         }
     }
 

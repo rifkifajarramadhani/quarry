@@ -7,6 +7,7 @@
 
 mod browse;
 mod classify;
+mod dml;
 pub mod editor;
 pub mod offsets;
 mod split;
@@ -16,4 +17,7 @@ pub use browse::{
     MAX_BROWSE_LIMIT, build_browse_table_sql, quote_ident, quote_literal, quote_relation_path,
 };
 pub use classify::{StatementKind, classify, is_destructive};
+pub use dml::{
+    PlannedDmlStatement, SqlValue, TableEditOperation, TableEditsPlan, plan_table_edits,
+};
 pub use split::{Dialect, StatementSpan, split_statements, statement_at};

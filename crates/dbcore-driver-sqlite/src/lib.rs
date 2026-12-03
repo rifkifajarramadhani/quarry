@@ -43,7 +43,7 @@ impl DatabaseDriver for SqliteDriver {
             transactions: true,
             schemas: false,
             introspection: true,
-            editable: false,
+            editable: true,
         }
     }
 

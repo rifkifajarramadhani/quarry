@@ -1,5 +1,6 @@
 import DataEditor, {
   CompactSelection,
+  type EditableGridCell,
   type GridCell,
   GridCellKind,
   type GridColumn,
@@ -13,7 +14,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   Cell,
   Column,
+  ColumnValuePair,
+  EditValue,
   FilterOperator,
+  PlanTableEditsResult,
+  TableEdit,
   TableFilter,
   TableSort,
 } from "../../../src/protocol/generated";
@@ -26,7 +31,15 @@ import {
   type TableViewWebviewToHost,
 } from "../../../src/shared/table-view-messages";
 import { formatCell, formatCount, formatDuration, isNumericTypeName } from "../format";
-import { Badge, Banner, Button, SelectInput, SqlPreviewBlock, TextInput } from "../ui/primitives";
+import {
+  Badge,
+  Banner,
+  Button,
+  Modal,
+  SelectInput,
+  SqlPreviewBlock,
+  TextInput,
+} from "../ui/primitives";
 import { createWebviewBridge } from "../ui/vscode-bridge";
 import "./table-view.css";
 
@@ -54,8 +67,14 @@ interface Page {
   complete: boolean;
 }
 
+interface StagedInsertRow {
+  id: number;
+  values: Record<string, EditValue>;
+}
+
 const bridge = createWebviewBridge<PersistedTableViewState, TableViewWebviewToHost>();
 let nextReqId = 1;
+let nextInsertId = 1;
 
 function gridTheme(): Partial<Theme> {
   const css = getComputedStyle(document.body);
@@ -86,6 +105,68 @@ function cellToPlainText(value: Cell): string {
     return "preview" in value ? value.preview : value.previewHex;
   }
   return String(value);
+}
+
+function editValueToDisplay(value: EditValue): { text: string; isNull: boolean } {
+  switch (value.kind) {
+    case "null":
+      return { text: "NULL", isNull: true };
+    case "bool":
+      return { text: value.value ? "true" : "false", isNull: false };
+    case "int":
+    case "decimal":
+    case "text":
+    case "json":
+      return { text: value.value, isNull: false };
+    case "float":
+      return { text: String(value.value), isNull: false };
+    case "bytesHex":
+      return { text: `0x${value.value}`, isNull: false };
+  }
+}
+
+function rawCellToEditValue(cell: Cell, typeName: string | null): EditValue {
+  if (cell === null) return { kind: "null" };
+  if (typeof cell === "boolean") return { kind: "bool", value: cell };
+  if (typeof cell === "number") {
+    return Number.isInteger(cell)
+      ? { kind: "int", value: String(cell) }
+      : { kind: "float", value: cell };
+  }
+  if (typeof cell === "object") {
+    if ("preview" in cell) return { kind: "text", value: cell.preview };
+    return { kind: "bytesHex", value: cell.previewHex };
+  }
+  return typedStringToEditValue(cell, typeName);
+}
+
+function typedStringToEditValue(text: string, typeName: string | null): EditValue {
+  const lower = (typeName ?? "").toLowerCase();
+  if (/bool/.test(lower)) {
+    const trimmed = text.trim().toLowerCase();
+    if (trimmed === "true" || trimmed === "t" || trimmed === "1") {
+      return { kind: "bool", value: true };
+    }
+    if (trimmed === "false" || trimmed === "f" || trimmed === "0") {
+      return { kind: "bool", value: false };
+    }
+  }
+  if (/(int|serial)/.test(lower) && /^-?\d+$/.test(text.trim())) {
+    return { kind: "int", value: text.trim() };
+  }
+  if (/(dec|num|money)/.test(lower) && /^-?\d+(\.\d+)?$/.test(text.trim())) {
+    return { kind: "decimal", value: text.trim() };
+  }
+  if (/(float|double|real)/.test(lower)) {
+    const parsed = Number(text.trim());
+    if (text.trim() !== "" && Number.isFinite(parsed)) {
+      return { kind: "float", value: parsed };
+    }
+  }
+  if (/json/.test(lower)) {
+    return { kind: "json", value: text };
+  }
+  return { kind: "text", value: text };
 }
 
 function csvEscape(value: string): string {
@@ -136,10 +217,34 @@ export function TableDataViewApp() {
   const [cellError, setCellError] = useState<string | null>(null);
   const [copiedNotice, setCopiedNotice] = useState<string | null>(null);
 
+  // Staged inline edits (Milestone 3.3)
+  const [stagedUpdates, setStagedUpdates] = useState<Record<number, Record<string, EditValue>>>({});
+  const [stagedDeletes, setStagedDeletes] = useState<Set<number>>(() => new Set());
+  const [stagedInserts, setStagedInserts] = useState<StagedInsertRow[]>([]);
+  const [reviewModalOpen, setReviewModalOpen] = useState(false);
+  const [editPlan, setEditPlan] = useState<PlanTableEditsResult | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [applyingEdits, setApplyingEdits] = useState(false);
+  const [editToast, setEditToast] = useState<string | null>(null);
+
   const pageSize = init?.pageSize ?? 200;
   const activeResultId = query?.resultId ?? null;
   const columns: Column[] = query?.columns ?? [];
-  const totalRows = query?.rowCount ?? 0;
+  const totalServerRows = query?.rowCount ?? 0;
+  const totalDisplayRows = totalServerRows + stagedInserts.length;
+  const pkColumns = useMemo(() => columns.filter((c) => c.isPrimaryKey === true), [columns]);
+  const canEdit = Boolean(init && !init.readOnly && !init.isView && pkColumns.length > 0);
+
+  const stagedCount = Object.keys(stagedUpdates).length + stagedDeletes.size + stagedInserts.length;
+
+  const clearStagedEdits = useCallback(() => {
+    setStagedUpdates({});
+    setStagedDeletes(new Set());
+    setStagedInserts([]);
+    setEditPlan(null);
+    setEditError(null);
+    setReviewModalOpen(false);
+  }, []);
 
   const triggerBrowse = useCallback(
     (next: {
@@ -158,10 +263,11 @@ export function TableDataViewApp() {
       pendingRef.current.clear();
       setRowsError(null);
       setCellDetail(null);
+      clearStagedEdits();
       bumpPageVersion((v) => v + 1);
       bridge.post({ type: "browse", filters: f, rawWhere: w, sort: s, limit: l, offset: o });
     },
-    [filters, rawWhere, sort, limit, offset],
+    [filters, rawWhere, sort, limit, offset, clearStagedEdits],
   );
 
   // Watch VS Code theme class changes.
@@ -177,7 +283,6 @@ export function TableDataViewApp() {
     bridge.setState({ filters, rawWhere, sort, limit, offset, widths, inspectorOpen });
   }, [init, filters, rawWhere, sort, limit, offset, widths, inspectorOpen]);
 
-  // Listen to host messages.
   const initLoadedRef = useRef(false);
   useEffect(() => {
     const onMessage = (event: MessageEvent<unknown>) => {
@@ -244,12 +349,40 @@ export function TableDataViewApp() {
         case "cellError":
           setCellError(msg.message);
           return;
+        case "editPlan":
+          setEditPlan(msg.plan);
+          setEditError(null);
+          setReviewModalOpen(true);
+          return;
+        case "editApplied":
+          setApplyingEdits(false);
+          clearStagedEdits();
+          setEditToast(
+            `Applied ${msg.result.inserted} inserts, ${msg.result.updated} updates, ${msg.result.deleted} deletes in ${formatDuration(msg.result.elapsedMs)}.`,
+          );
+          triggerBrowse({});
+          return;
+        case "editError":
+          setApplyingEdits(false);
+          setEditError(`${msg.code}: ${msg.message}`);
+          setReviewModalOpen(true);
+          return;
       }
     };
     window.addEventListener("message", onMessage);
     bridge.post({ type: "ready" });
     return () => window.removeEventListener("message", onMessage);
-  }, [activeResultId, filters, offset, pageSize, rawWhere, restored?.limit, sort]);
+  }, [
+    activeResultId,
+    clearStagedEdits,
+    filters,
+    offset,
+    pageSize,
+    rawWhere,
+    restored?.limit,
+    sort,
+    triggerBrowse,
+  ]);
 
   const requestPage = useCallback(
     (pageIndex: number) => {
@@ -268,12 +401,11 @@ export function TableDataViewApp() {
     [activeResultId, pageSize],
   );
 
-  // Trigger initial page fetch when resultId appears.
   useEffect(() => {
-    if (activeResultId && totalRows > 0 && !pagesRef.current.has(0)) {
+    if (activeResultId && totalServerRows > 0 && !pagesRef.current.has(0)) {
       requestPage(0);
     }
-  }, [activeResultId, totalRows, requestPage]);
+  }, [activeResultId, totalServerRows, requestPage]);
 
   const numericCols = useMemo(
     () => columns.map((col) => isNumericTypeName(col.typeName)),
@@ -291,12 +423,16 @@ export function TableDataViewApp() {
     [theme.textLight, theme.baseFontStyle],
   );
 
+  const dirtyTheme = useMemo<Partial<Theme>>(() => ({ bgCell: "rgba(210, 153, 34, 0.22)" }), []);
+  const insertTheme = useMemo<Partial<Theme>>(() => ({ bgCell: "rgba(56, 138, 52, 0.22)" }), []);
+  const deleteTheme = useMemo<Partial<Theme>>(() => ({ bgCell: "rgba(241, 76, 76, 0.22)" }), []);
+
   const gridColumns = useMemo<GridColumn[]>(
     () =>
       columns.map((col, idx) => {
         const sortEntry = sort.find((s) => s.column === col.name);
         const arrow = sortEntry ? (sortEntry.descending ? " ↓" : " ↑") : "";
-        const pk = col.isPrimaryKey ? " 🔑" : "";
+        const pk = col.isPrimaryKey ? " [PK]" : "";
         return {
           id: String(idx),
           title: `${col.name}${pk}${arrow}`,
@@ -306,44 +442,143 @@ export function TableDataViewApp() {
     [columns, sort, widths],
   );
 
+  const getServerRow = useCallback(
+    (row: number): Cell[] | undefined => {
+      const pageIndex = Math.floor(row / pageSize);
+      return pagesRef.current.get(pageIndex)?.rows[row - pageIndex * pageSize];
+    },
+    [pageSize],
+  );
+
   const getCellContent = useCallback(
     ([col, row]: Item): GridCell => {
       void pageVersion;
-      const pageIndex = Math.floor(row / pageSize);
-      const page = pagesRef.current.get(pageIndex);
-      if (!page) {
+      const column = columns[col];
+      if (!column) return LOADING_CELL;
+
+      // Staged newly inserted row
+      if (row >= totalServerRows) {
+        const insertRow = stagedInserts[row - totalServerRows];
+        const stagedVal = insertRow?.values[column.name] ?? { kind: "null" };
+        const rendered = editValueToDisplay(stagedVal);
+        return {
+          kind: GridCellKind.Text,
+          data: rendered.isNull ? "" : rendered.text,
+          displayData: rendered.text,
+          copyData: rendered.text,
+          allowOverlay: canEdit,
+          readonly: !canEdit,
+          themeOverride: rendered.isNull
+            ? { ...insertTheme, ...(nullOverride ?? {}) }
+            : insertTheme,
+        };
+      }
+
+      const serverRow = getServerRow(row);
+      if (!serverRow) {
         return LOADING_CELL;
       }
-      const value = page.rows[row - pageIndex * pageSize]?.[col];
-      if (value === undefined) {
-        return LOADING_CELL;
+      const isDeleted = stagedDeletes.has(row);
+      const stagedVal = stagedUpdates[row]?.[column.name];
+      if (stagedVal !== undefined) {
+        const rendered = editValueToDisplay(stagedVal);
+        return {
+          kind: GridCellKind.Text,
+          data: rendered.isNull ? "" : rendered.text,
+          displayData: rendered.text,
+          copyData: rendered.text,
+          allowOverlay: canEdit && !isDeleted,
+          readonly: !canEdit || isDeleted,
+          contentAlign: numericCols[col] ? "right" : "left",
+          themeOverride: isDeleted
+            ? deleteTheme
+            : rendered.isNull
+              ? { ...dirtyTheme, ...(nullOverride ?? {}) }
+              : dirtyTheme,
+        };
       }
+
+      const value = serverRow[col];
+      if (value === undefined) return LOADING_CELL;
       const display = formatCell(value, numericCols[col]);
       const data = cellToPlainText(value);
       return {
         kind: GridCellKind.Text,
-        data,
+        data: value === null ? "" : data,
         displayData: display.text,
         copyData: data,
-        allowOverlay: false,
-        readonly: true,
+        allowOverlay: canEdit && !isDeleted,
+        readonly: !canEdit || isDeleted,
         contentAlign: display.kind === "number" ? "right" : "left",
-        ...(display.kind === "null" && nullOverride ? { themeOverride: nullOverride } : {}),
+        ...(isDeleted
+          ? { themeOverride: deleteTheme }
+          : display.kind === "null" && nullOverride
+            ? { themeOverride: nullOverride }
+            : {}),
       };
     },
-    [numericCols, nullOverride, pageSize, pageVersion],
+    [
+      canEdit,
+      columns,
+      deleteTheme,
+      dirtyTheme,
+      getServerRow,
+      insertTheme,
+      nullOverride,
+      numericCols,
+      pageVersion,
+      stagedDeletes,
+      stagedInserts,
+      stagedUpdates,
+      totalServerRows,
+    ],
+  );
+
+  const stageCellEdit = useCallback(
+    (colIndex: number, rowIndex: number, nextValue: EditValue) => {
+      const column = columns[colIndex];
+      if (!column || !canEdit) return;
+      setEditToast(null);
+      if (rowIndex >= totalServerRows) {
+        const insertIdx = rowIndex - totalServerRows;
+        setStagedInserts((prev) =>
+          prev.map((row, idx) =>
+            idx === insertIdx
+              ? { ...row, values: { ...row.values, [column.name]: nextValue } }
+              : row,
+          ),
+        );
+        return;
+      }
+      setStagedUpdates((prev) => ({
+        ...prev,
+        [rowIndex]: { ...(prev[rowIndex] ?? {}), [column.name]: nextValue },
+      }));
+    },
+    [canEdit, columns, totalServerRows],
+  );
+
+  const onCellEdited = useCallback(
+    ([col, row]: Item, newValue: EditableGridCell) => {
+      if (newValue.kind !== GridCellKind.Text) return;
+      const column = columns[col];
+      if (!column) return;
+      stageCellEdit(col, row, typedStringToEditValue(newValue.data, column.typeName));
+    },
+    [columns, stageCellEdit],
   );
 
   const onVisibleRegionChanged = useCallback(
     (range: Rectangle) => {
       if (!activeResultId) return;
+      const cappedEnd = Math.min(range.y + range.height, Math.max(0, totalServerRows - 1));
       const firstPage = Math.floor(range.y / pageSize);
-      const lastPage = Math.floor((range.y + range.height) / pageSize);
+      const lastPage = Math.floor(cappedEnd / pageSize);
       for (let p = firstPage; p <= lastPage; p += 1) {
         requestPage(p);
       }
     },
-    [activeResultId, pageSize, requestPage],
+    [activeResultId, pageSize, requestPage, totalServerRows],
   );
 
   const onHeaderClicked = useCallback(
@@ -351,14 +586,11 @@ export function TableDataViewApp() {
       const col = columns[colIndex];
       if (!col) return;
       const existing = sort.find((s) => s.column === col.name);
-      let nextSort: TableSort[];
-      if (!existing) {
-        nextSort = [{ column: col.name, descending: false }];
-      } else if (!existing.descending) {
-        nextSort = [{ column: col.name, descending: true }];
-      } else {
-        nextSort = [];
-      }
+      const nextSort: TableSort[] = !existing
+        ? [{ column: col.name, descending: false }]
+        : !existing.descending
+          ? [{ column: col.name, descending: true }]
+          : [];
       setSort(nextSort);
       setOffset(0);
       triggerBrowse({ sort: nextSort, offset: 0 });
@@ -374,8 +606,120 @@ export function TableDataViewApp() {
   useEffect(() => {
     if (!inspectorOpen || !selectedCell || !activeResultId) return;
     const [col, row] = selectedCell;
+    if (row >= totalServerRows) {
+      setCellDetail(null);
+      return;
+    }
     bridge.post({ type: "fetchCell", resultId: activeResultId, row, column: col });
-  }, [inspectorOpen, selectedCell, activeResultId]);
+  }, [inspectorOpen, selectedCell, activeResultId, totalServerRows]);
+
+  const buildTableEdits = useCallback((): TableEdit[] => {
+    const edits: TableEdit[] = [];
+    const pkIndices = pkColumns
+      .map((pk) => ({ pk, index: columns.findIndex((c) => c.name === pk.name) }))
+      .filter((entry) => entry.index >= 0);
+
+    const pkForRow = (rowIndex: number): ColumnValuePair[] => {
+      const row = getServerRow(rowIndex);
+      if (!row) return [];
+      return pkIndices.map(({ pk, index }) => ({
+        column: pk.name,
+        value: rawCellToEditValue(row[index] ?? null, pk.typeName),
+      }));
+    };
+
+    for (const [rowStr, changesMap] of Object.entries(stagedUpdates)) {
+      const rowIndex = Number(rowStr);
+      if (stagedDeletes.has(rowIndex)) continue;
+      const changes: ColumnValuePair[] = Object.entries(changesMap).map(([column, value]) => ({
+        column,
+        value,
+      }));
+      if (changes.length === 0) continue;
+      edits.push({ kind: "update", primaryKey: pkForRow(rowIndex), changes });
+    }
+    for (const insertRow of stagedInserts) {
+      const values: ColumnValuePair[] = Object.entries(insertRow.values).map(([column, value]) => ({
+        column,
+        value,
+      }));
+      if (values.length > 0) {
+        edits.push({ kind: "insert", values });
+      }
+    }
+    for (const rowIndex of stagedDeletes) {
+      edits.push({ kind: "delete", primaryKey: pkForRow(rowIndex) });
+    }
+    return edits;
+  }, [columns, getServerRow, pkColumns, stagedDeletes, stagedInserts, stagedUpdates]);
+
+  const handleAddRow = () => {
+    if (!canEdit) return;
+    const values: Record<string, EditValue> = {};
+    for (const col of columns) {
+      values[col.name] = { kind: "null" };
+    }
+    setStagedInserts((prev) => [...prev, { id: nextInsertId++, values }]);
+  };
+
+  const handleDuplicateRow = () => {
+    if (!canEdit || !selectedCell) return;
+    const [, rowIndex] = selectedCell;
+    const values: Record<string, EditValue> = {};
+    if (rowIndex >= totalServerRows) {
+      const source = stagedInserts[rowIndex - totalServerRows];
+      if (!source) return;
+      Object.assign(values, source.values);
+    } else {
+      const serverRow = getServerRow(rowIndex);
+      if (!serverRow) return;
+      columns.forEach((col, i) => {
+        const override = stagedUpdates[rowIndex]?.[col.name];
+        values[col.name] = override ?? rawCellToEditValue(serverRow[i] ?? null, col.typeName);
+      });
+    }
+    setStagedInserts((prev) => [...prev, { id: nextInsertId++, values }]);
+  };
+
+  const handleDeleteRow = () => {
+    if (!canEdit || !selectedCell) return;
+    const [, rowIndex] = selectedCell;
+    if (rowIndex >= totalServerRows) {
+      const idx = rowIndex - totalServerRows;
+      setStagedInserts((prev) => prev.filter((_, i) => i !== idx));
+      return;
+    }
+    setStagedDeletes((prev) => {
+      const next = new Set(prev);
+      if (next.has(rowIndex)) {
+        next.delete(rowIndex);
+      } else {
+        next.add(rowIndex);
+      }
+      return next;
+    });
+  };
+
+  const handleSetNull = () => {
+    if (!canEdit || !selectedCell) return;
+    const [col, row] = selectedCell;
+    stageCellEdit(col, row, { kind: "null" });
+  };
+
+  const handleReviewEdits = () => {
+    const edits = buildTableEdits();
+    if (edits.length === 0) return;
+    setEditError(null);
+    bridge.post({ type: "planEdits", edits });
+  };
+
+  const handleApplyEdits = () => {
+    const edits = buildTableEdits();
+    if (edits.length === 0) return;
+    setApplyingEdits(true);
+    setEditError(null);
+    bridge.post({ type: "applyEdits", edits });
+  };
 
   const addFilter = () => {
     const col = draftCol || columns[0]?.name;
@@ -421,15 +765,9 @@ export function TableDataViewApp() {
     }
   };
 
-  const getSelectedRowCells = (): Cell[] | undefined => {
-    if (!selectedCell) return undefined;
-    const [, row] = selectedCell;
-    const pageIndex = Math.floor(row / pageSize);
-    return pagesRef.current.get(pageIndex)?.rows[row - pageIndex * pageSize];
-  };
-
   const copyRowAsJson = () => {
-    const row = getSelectedRowCells();
+    if (!selectedCell) return;
+    const row = getServerRow(selectedCell[1]);
     if (!row) return;
     const obj: Record<string, unknown> = {};
     columns.forEach((col, i) => {
@@ -440,13 +778,22 @@ export function TableDataViewApp() {
   };
 
   const copyRowAsCsv = () => {
-    const row = getSelectedRowCells();
+    if (!selectedCell) return;
+    const row = getServerRow(selectedCell[1]);
     if (!row) return;
     const line = row.map((cell) => csvEscape(cell === null ? "" : cellToPlainText(cell))).join(",");
     void copyText("row as CSV", line);
   };
 
   const activeOpNeedsValue = OPERATORS.find((o) => o.value === draftOp)?.needsValue ?? true;
+  const noPkBanner = Boolean(
+    init &&
+      !init.isView &&
+      !init.readOnly &&
+      query?.status === "finished" &&
+      columns.length > 0 &&
+      pkColumns.length === 0,
+  );
 
   return (
     <div className="tv-root">
@@ -465,6 +812,32 @@ export function TableDataViewApp() {
           ) : null}
         </div>
         <div className="q-row">
+          {canEdit ? (
+            <>
+              <Button size="sm" onClick={handleAddRow}>
+                + Add Row
+              </Button>
+              <Button size="sm" disabled={!selectedCell} onClick={handleDuplicateRow}>
+                Duplicate Row
+              </Button>
+              <Button size="sm" disabled={!selectedCell} onClick={handleSetNull}>
+                Set NULL
+              </Button>
+              <Button size="sm" variant="danger" disabled={!selectedCell} onClick={handleDeleteRow}>
+                Delete Row
+              </Button>
+              {stagedCount > 0 ? (
+                <>
+                  <Button size="sm" variant="ghost" onClick={clearStagedEdits}>
+                    Discard ({stagedCount})
+                  </Button>
+                  <Button size="sm" variant="primary" onClick={handleReviewEdits}>
+                    Review SQL &amp; Apply ({stagedCount})
+                  </Button>
+                </>
+              ) : null}
+            </>
+          ) : null}
           {query?.status === "running" ? (
             <Button
               size="sm"
@@ -606,6 +979,19 @@ export function TableDataViewApp() {
         ) : null}
       </div>
 
+      {noPkBanner ? (
+        <div style={{ padding: "6px 10px" }}>
+          <Banner tone="info">
+            Read-only: this table has no explicit primary key, so inline editing is disabled.
+          </Banner>
+        </div>
+      ) : null}
+      {editToast ? (
+        <div style={{ padding: "6px 10px" }}>
+          <Banner tone="success">{editToast}</Banner>
+        </div>
+      ) : null}
+
       {sqlPreviewOpen && query?.sql ? (
         <div className="tv-sql-popover">
           <div className="q-row" style={{ justifyContent: "space-between" }}>
@@ -642,8 +1028,9 @@ export function TableDataViewApp() {
               height="100%"
               theme={theme}
               columns={gridColumns}
-              rows={totalRows}
+              rows={totalDisplayRows}
               getCellContent={getCellContent}
+              onCellEdited={onCellEdited}
               onVisibleRegionChanged={onVisibleRegionChanged}
               onHeaderClicked={onHeaderClicked}
               onColumnResize={onColumnResize as (c: GridColumn, n: number, i: number) => void}
@@ -726,9 +1113,56 @@ export function TableDataViewApp() {
         ) : null}
       </div>
 
+      {reviewModalOpen ? (
+        <Modal
+          title="Review SQL & Apply Changes"
+          onClose={() => {
+            if (!applyingEdits) setReviewModalOpen(false);
+          }}
+          footer={
+            <>
+              <Button
+                variant="ghost"
+                disabled={applyingEdits}
+                onClick={() => setReviewModalOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                disabled={applyingEdits || !editPlan}
+                onClick={handleApplyEdits}
+              >
+                {applyingEdits ? "Applying…" : "Apply Changes"}
+              </Button>
+            </>
+          }
+        >
+          {editPlan ? (
+            <>
+              <div className="q-row">
+                <Badge>{editPlan.summary.inserts} inserts</Badge>
+                <Badge>{editPlan.summary.updates} updates</Badge>
+                <Badge>{editPlan.summary.deletes} deletes</Badge>
+              </div>
+              {editPlan.destructive || init?.environment === "production" ? (
+                <Banner tone="warning">
+                  {editPlan.destructive
+                    ? "This batch deletes rows. All statements run inside a single transaction and roll back completely if any statement fails."
+                    : "You are modifying a production profile. Review the generated SQL carefully before applying."}
+                </Banner>
+              ) : null}
+              <SqlPreviewBlock sql={editPlan.statements.join("\n")} />
+            </>
+          ) : null}
+          {editError ? <Banner tone="error">{editError}</Banner> : null}
+        </Modal>
+      ) : null}
+
       <footer className="tv-status-bar">
         <div className="q-row">
           <span>{init?.profileLabel}</span>
+          {canEdit ? <span className="q-muted">Double-click a cell to edit</span> : null}
           {query?.truncated ? <Badge>Row cap reached</Badge> : null}
         </div>
         <div className="q-row">
@@ -766,7 +1200,7 @@ export function TableDataViewApp() {
           <span>Offset {formatCount(offset)}</span>
           <Button
             size="sm"
-            disabled={totalRows < limit}
+            disabled={totalServerRows < limit}
             onClick={() => {
               const nextOffset = offset + limit;
               setOffset(nextOffset);
@@ -781,5 +1215,4 @@ export function TableDataViewApp() {
   );
 }
 
-// Keep SizedGridColumn type referenced cleanly for strict unused-import checks.
 export type _TableViewGridColumn = SizedGridColumn;

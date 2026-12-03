@@ -1,0 +1,12 @@
+{
+  "destructive": true,
+  "statements": [
+    "UPDATE \"main\".\"items\" SET \"price\" = 19.9900, \"note\" = NULL WHERE \"id\" = 9007199254740993;",
+    "DELETE FROM \"main\".\"items\" WHERE \"id\" = 2;"
+  ],
+  "summary": {
+    "deletes": 1,
+    "inserts": 0,
+    "updates": 1
+  }
+}

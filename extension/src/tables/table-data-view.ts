@@ -5,6 +5,8 @@ import type { CoreClient } from "../core/core-client";
 import { toCoreError } from "../core/core-error";
 import { resolveCoreHostPath } from "../core/host-path";
 import {
+  type ApplyTableEditsParams,
+  type ApplyTableEditsResult,
   type BrowseTableParams,
   type BrowseTableResult,
   type CancelParams,
@@ -17,9 +19,13 @@ import {
   type FetchRowsResult,
   MAX_PAGE_LIMIT,
   Methods,
+  type PlanTableEditsParams,
+  type PlanTableEditsResult,
   type QueryEventParams,
+  type TableEdit,
 } from "../protocol/generated";
 import { attachSurfaceWebview } from "../results/webview-panel";
+import { type ConfirmWarning, confirmWarning } from "../shared/confirm-warning";
 import {
   parseTableViewWebviewToHost,
   type TableQueryState,
@@ -57,6 +63,7 @@ export class TableDataViewManager implements vscode.Disposable {
     private readonly core: CoreClient,
     private readonly sessions: Sessions,
     private readonly pageSize: () => number,
+    private readonly confirm: ConfirmWarning = confirmWarning,
   ) {
     this.disposables.push(
       core.onQueryEvent((event) => this.onQueryEvent(event)),
@@ -223,6 +230,95 @@ export class TableDataViewManager implements vscode.Disposable {
       case "exportResult":
         await this.exportResult(tab, message.resultId);
         return;
+      case "planEdits":
+        await this.planEdits(tab, message.edits);
+        return;
+      case "applyEdits":
+        await this.applyEdits(tab, message.edits);
+        return;
+    }
+  }
+
+  private async planEdits(tab: TableTab, edits: TableEdit[]): Promise<void> {
+    const profile = this.sessions.profile(tab.profile.id) ?? tab.profile;
+    if (profile.readOnly) {
+      this.post(tab, {
+        type: "editError",
+        code: "INVALID_PARAMS",
+        message: "This connection profile is configured as read-only.",
+      });
+      return;
+    }
+    try {
+      const sessionId = await this.sessions.session(profile);
+      const params: PlanTableEditsParams = { sessionId, path: tab.path, edits };
+      const plan = await this.core.request<PlanTableEditsResult>(Methods.planTableEdits, params);
+      if (this.tabs.has(tab.key)) {
+        this.post(tab, { type: "editPlan", plan });
+      }
+    } catch (error) {
+      const coreErr = toCoreError(error);
+      if (this.tabs.has(tab.key)) {
+        this.post(tab, { type: "editError", code: coreErr.code, message: coreErr.message });
+      }
+    }
+  }
+
+  private async applyEdits(tab: TableTab, edits: TableEdit[]): Promise<void> {
+    const profile = this.sessions.profile(tab.profile.id) ?? tab.profile;
+    if (profile.readOnly) {
+      this.post(tab, {
+        type: "editError",
+        code: "INVALID_PARAMS",
+        message: "This connection profile is configured as read-only.",
+      });
+      return;
+    }
+    const policy = vscode.workspace
+      .getConfiguration("dbclient")
+      .get<string>("confirmDestructive", "productionOnly");
+    const confirmDestructive =
+      policy === "always" || (policy !== "never" && profile.environment === "production");
+    try {
+      const sessionId = await this.sessions.session(profile);
+      const params: ApplyTableEditsParams = {
+        sessionId,
+        path: tab.path,
+        edits,
+        confirmDestructive,
+      };
+      let result: ApplyTableEditsResult;
+      try {
+        result = await this.core.request<ApplyTableEditsResult>(Methods.applyTableEdits, params);
+      } catch (error) {
+        if (toCoreError(error).code !== "CONFIRMATION_REQUIRED") {
+          throw error;
+        }
+        const approved = await this.confirm(
+          `Apply destructive table edits on ${profile.label} (${profile.environment ?? "dev"})?`,
+          "Apply Edits",
+          "Changes will run inside a single transaction and roll back completely if any statement fails.",
+        );
+        if (!approved) {
+          this.post(tab, { type: "editError", code: "CANCELLED", message: "Apply canceled." });
+          return;
+        }
+        result = await this.core.request<ApplyTableEditsResult>(Methods.applyTableEdits, {
+          ...params,
+          confirmed: true,
+        });
+      }
+      if (this.tabs.has(tab.key)) {
+        this.post(tab, { type: "editApplied", result });
+      }
+    } catch (error) {
+      const coreErr = toCoreError(error);
+      if (coreErr.code === "SESSION_LOST" && tab.sessionId) {
+        this.sessions.forget(tab.sessionId);
+      }
+      if (this.tabs.has(tab.key)) {
+        this.post(tab, { type: "editError", code: coreErr.code, message: coreErr.message });
+      }
     }
   }
 
