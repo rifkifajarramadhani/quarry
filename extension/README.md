@@ -3,11 +3,10 @@
 Quarry is a database client for VS Code. A Rust core (`dbcored`) runs
 SQLite, PostgreSQL, and MySQL/MariaDB queries in a separate process.
 
-Use **DB Client: Add Connection…** to save a PostgreSQL, MySQL/MariaDB, or
-SQLite connection. Use the Quarry **Connections** view to browse available
-databases, schemas, tables, and columns. The tree opens a separate metadata
-connection on first expansion. When you run SQL in an unbound editor, Quarry
-asks which saved connection to use.
+Open **Quarry** from the VS Code Activity Bar and choose **Add Connection…** to
+save a PostgreSQL, MySQL/MariaDB, or SQLite connection. Expand a connection to
+browse its databases, schemas, tables, and columns. The tree opens a separate
+metadata connection on first expansion.
 
 Network profiles default to `verify-full` for remote hosts and `prefer`
 for loopback. The tree shows the configured TLS policy. Passwords are stored
@@ -27,11 +26,14 @@ the extension host. Use **DB Client: Clear Query History** to remove saved histo
 
 ## Use it
 
-1. Open a `.sql` file (or a new editor with the SQL language).
-2. Run **DB Client: Open SQLite Database…** and pick a database file. The
-   current SQL editor is bound to it.
-3. Put the cursor in a statement and press `Ctrl+Enter` (`Cmd+Enter` on
-   macOS). A non-empty selection runs exactly as selected, including scripts.
+1. Choose **New Query** on a connection to open a SQL editor bound to it. You
+   can also open a `.sql` file and choose a connection the first time you run it.
+2. To inspect a table or view, choose **Browse Rows** on its tree item. Quarry
+   opens a SQL editor with the generated preview query and shows up to 200 rows
+   in Results.
+3. To run SQL from the editor, use **Run Statement / Selection** in the editor
+   toolbar or press `Ctrl+Enter` (`Cmd+Enter` on macOS). A non-empty selection
+   runs exactly as selected, including scripts.
 
 The **Quarry** panel fetches rows as you scroll. Each result set has its own
 tab. The Messages tab shows affected rows, timing, notices, and errors.
@@ -54,6 +56,7 @@ reconnect. It never re-runs SQL on its own.
 | DB Client: Test Connection…              | Tests a saved connection without opening a query editor    |
 | DB Client: Disconnect                    | Closes the active session for a saved connection           |
 | DB Client: Open SQLite Database…         | Opens a SQLite file and binds the current SQL editor to it |
+| DB Client: New Query                     | Opens a new SQL editor bound to a saved connection         |
 | DB Client: Select Connection for Editor… | Binds or switches the connection for the active SQL editor |
 | DB Client: Run Statement / Selection     | Runs the selection, or the statement under the cursor      |
 | DB Client: Run File                      | Runs every statement in the active SQL editor              |

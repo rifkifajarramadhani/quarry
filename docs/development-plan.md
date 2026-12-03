@@ -269,6 +269,11 @@ Harden operational supportability and distribution trust before public launch.
 
 Signing and publication are wired in [release.yml](../.github/workflows/release.yml). The [release runbook](release.md) records the setup and clean-machine checks required before the public release.
 
+### Explorer and query workflow
+
+- [x] Put Connections in a dedicated Quarry Activity Bar view and Results in the Panel. Offer the connection wizard and SQLite file picker when the tree is empty.
+- [x] Open bound SQL editors from connection rows, preview up to 200 rows from a table or view, and run SQL from the editor toolbar.
+
 ### Phase 2 exit gate
 
 - SSH tunnel, read-only enforcement, destructive confirmation, manual transaction, and LSP completion suites pass in CI

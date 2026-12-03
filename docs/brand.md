@@ -10,7 +10,7 @@ The **Stratum** mark constructs a geometric **Q** from a square monolith divided
 - **Clear space:** Maintain a minimum clear zone around the mark equal to **25% of the mark's width** on all sides (16 units on the 64×64 grid).
 - **Minimum size:**
   - Full-color mark: `20 px` digital / `8 mm` print.
-  - Pixel-snapped monochrome panel mark (`extension/media/results.svg`): `16 px` digital.
+  - Pixel-snapped monochrome workbench mark (`extension/media/results.svg`): `16 px` digital.
   - Horizontal lockup: `110 px` wide digital.
 
 ## Asset inventory
@@ -30,7 +30,7 @@ The **Stratum** mark constructs a geometric **Q** from a square monolith divided
 | Apple touch icon | `assets/brand/apple-touch-icon.png` | PNG (`180×180`, opaque) | iOS/iPadOS home screen (no pre-rounding) |
 | Social / Open Graph preview | `assets/brand/social-preview.png` | PNG (`1280×640`) | GitHub social preview, Open Graph / X cards |
 | VS Code Marketplace icon | `extension/media/icon.png` | PNG (`256×256`) | `extension/package.json` `icon` (PNG required by `vsce`) |
-| VS Code panel icon | `extension/media/results.svg` | SVG (`16×16`, `currentColor`) | `viewsContainers.panel[].icon`, pixel-snapped |
+| VS Code workbench icon | `extension/media/results.svg` | SVG (`16×16`, `currentColor`) | Quarry Activity Bar and Panel containers, pixel-snapped |
 
 ## Color system
 

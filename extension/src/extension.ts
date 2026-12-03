@@ -95,7 +95,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
         connectionsView.cancel();
       }
     }),
-    ...registerConnectionCommands(connections, sessions, connectionsView),
+    ...registerConnectionCommands(connections, sessions, connectionsView, runner),
     vscode.window.registerWebviewViewProvider(RESULTS_VIEW_ID, results, {
       webviewOptions: { retainContextWhenHidden: false },
     }),

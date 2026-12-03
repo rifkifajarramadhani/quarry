@@ -2,13 +2,15 @@ import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
 import { toCoreError } from "../core/core-error";
 import type { SshSettings, TlsMode, TlsSettings } from "../protocol/generated";
+import { buildPreviewSql } from "../query/execute-params";
+import type { QueryRunner } from "../query/query-runner";
 import {
   type ConnectionStore,
   type Environment,
   type Profile,
   profileDescription,
 } from "./connection-store";
-import type { ConnectionsView, Entry } from "./connections-view";
+import type { ConnectionsView } from "./connections-view";
 import type { Sessions } from "./sessions";
 
 const TLS_MODES: TlsMode[] = ["verify-full", "verify-ca", "require", "prefer", "disable"];
@@ -335,9 +337,12 @@ async function configure(
   };
 }
 
-function profileFromArg(arg: unknown): Profile | undefined {
+function profileIdFromArg(arg: unknown): string | undefined {
   if (typeof arg === "object" && arg !== null && "profile" in arg) {
-    return (arg as Entry).profile;
+    const { profile } = arg;
+    if (typeof profile === "object" && profile !== null && "id" in profile) {
+      return typeof profile.id === "string" ? profile.id : undefined;
+    }
   }
   return undefined;
 }
@@ -346,10 +351,14 @@ export function registerConnectionCommands(
   store: ConnectionStore,
   sessions: Sessions,
   view: ConnectionsView,
+  runner: QueryRunner,
 ): vscode.Disposable[] {
-  const pick = async (arg?: unknown) =>
-    profileFromArg(arg) ??
-    (
+  const pick = async (arg?: unknown) => {
+    const profileId = profileIdFromArg(arg);
+    if (profileId !== undefined) {
+      return sessions.profile(profileId);
+    }
+    return (
       await vscode.window.showQuickPick(
         sessions.profiles().map((profile) => ({
           label: profile.label,
@@ -359,6 +368,7 @@ export function registerConnectionCommands(
         { placeHolder: "Choose a connection" },
       )
     )?.profile;
+  };
   const command = (id: string, action: (arg?: unknown) => Promise<void>) =>
     vscode.commands.registerCommand(id, async (arg?: unknown) => {
       try {
@@ -369,17 +379,60 @@ export function registerConnectionCommands(
     });
   const save = async (existing?: Profile) => {
     const result = await configure(existing);
-    if (result) {
-      if (!(await sessions.closeProfile(result.profile.id))) {
-        return;
-      }
-      await store.save(result.profile, result.password, result.sshSecret);
-      sessions.notifyProfilesChanged();
-      view.refresh();
+    if (!result || !(await sessions.closeProfile(result.profile.id))) {
+      return;
     }
+    await store.save(result.profile, result.password, result.sshSecret);
+    sessions.notifyProfilesChanged();
+    view.refresh();
+    return result.profile;
   };
   return [
-    command("dbclient.addConnection", () => save()),
+    command("dbclient.addConnection", async () => {
+      await save();
+    }),
+    command("dbclient.newQuery", async (arg) => {
+      let profile: Profile | undefined;
+      if (sessions.profiles().length === 0) {
+        const action = "Add Connection…";
+        if (
+          (await vscode.window.showInformationMessage(
+            "Add a connection to start a query.",
+            action,
+          )) === action
+        ) {
+          profile = await save();
+        }
+      } else {
+        profile = await pick(arg);
+      }
+      if (profile) {
+        await runner.openQuery(profile);
+      }
+    }),
+    command("dbclient.browseRows", async (arg) => {
+      if (
+        typeof arg !== "object" ||
+        arg === null ||
+        !("node" in arg) ||
+        typeof arg.node !== "object" ||
+        arg.node === null ||
+        !("kind" in arg.node) ||
+        (arg.node.kind !== "table" && arg.node.kind !== "view") ||
+        !("path" in arg) ||
+        !Array.isArray(arg.path)
+      ) {
+        return;
+      }
+      const profileId = profileIdFromArg(arg);
+      const profile = profileId === undefined ? undefined : sessions.profile(profileId);
+      if (profile) {
+        const sql = buildPreviewSql(profile.driver, arg.path);
+        if (sql) {
+          await runner.openQuery(profile, sql);
+        }
+      }
+    }),
     command("dbclient.editConnection", async (arg) => {
       const profile = await pick(arg);
       if (profile) {

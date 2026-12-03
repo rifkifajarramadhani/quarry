@@ -55,7 +55,8 @@
       {
         "command": "dbclient.runStatement",
         "title": "Run Statement / Selection",
-        "category": "DB Client"
+        "category": "DB Client",
+        "icon": "$(play)"
       },
       {
         "command": "dbclient.runFile",
@@ -82,6 +83,18 @@
         "title": "Add Connection…",
         "category": "DB Client",
         "icon": "$(add)"
+      },
+      {
+        "command": "dbclient.newQuery",
+        "title": "New Query",
+        "category": "DB Client",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "dbclient.browseRows",
+        "title": "Browse Rows",
+        "category": "DB Client",
+        "icon": "$(table)"
       },
       {
         "command": "dbclient.editConnection",
@@ -147,6 +160,17 @@
         {
           "command": "dbclient.selectConnection",
           "when": "editorLangId == sql"
+        },
+        {
+          "command": "dbclient.browseRows",
+          "when": "false"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "dbclient.runStatement",
+          "when": "editorLangId == sql",
+          "group": "navigation"
         }
       ],
       "view/title": [
@@ -167,6 +191,21 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "dbclient.newQuery",
+          "when": "view == dbclient.connections && viewItem == profile",
+          "group": "inline"
+        },
+        {
+          "command": "dbclient.browseRows",
+          "when": "view == dbclient.connections && (viewItem == table || viewItem == view)",
+          "group": "inline"
+        },
+        {
+          "command": "dbclient.browseRows",
+          "when": "view == dbclient.connections && (viewItem == table || viewItem == view)",
+          "group": "navigation"
+        },
         {
           "command": "dbclient.testConnection",
           "when": "view == dbclient.connections && viewItem == profile",
@@ -190,6 +229,13 @@
       ]
     },
     "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "dbclient-explorer",
+          "title": "Quarry",
+          "icon": "media/results.svg"
+        }
+      ],
       "panel": [
         {
           "id": "dbclient-panel",
@@ -199,18 +245,26 @@
       ]
     },
     "views": {
+      "dbclient-explorer": [
+        {
+          "id": "dbclient.connections",
+          "name": "Connections"
+        }
+      ],
       "dbclient-panel": [
         {
           "type": "webview",
           "id": "dbclient.results",
           "name": "Results"
-        },
-        {
-          "id": "dbclient.connections",
-          "name": "Connections"
         }
       ]
     },
+    "viewsWelcome": [
+      {
+        "view": "dbclient.connections",
+        "contents": "Connect to a database to browse its tables and run SQL.\n[Add Connection…](command:dbclient.addConnection)\n[Open SQLite Database…](command:dbclient.openSqlite)"
+      }
+    ],
     "configuration": {
       "title": "Quarry",
       "properties": {

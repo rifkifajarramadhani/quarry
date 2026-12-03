@@ -1,4 +1,4 @@
-import type { ExecuteParams } from "../protocol/generated";
+import type { DriverName, ExecuteParams } from "../protocol/generated";
 
 /** What the editor knows about the text and the user's selection. */
 export interface EditorTextState {
@@ -19,6 +19,27 @@ export function buildExecuteParams(sessionId: string, editor: EditorTextState): 
     return { sessionId, sql: editor.text.slice(editor.selectionStart, editor.selectionEnd) };
   }
   return { sessionId, sql: editor.text, cursorOffset: editor.cursor };
+}
+
+/** Builds a bounded, separate query for the relation selected in the explorer. */
+export function buildPreviewSql(driver: DriverName, path: readonly unknown[]): string | undefined {
+  const expectedLength = driver === "sqlite" ? 1 : 2;
+  if (
+    path.length !== expectedLength ||
+    !path.every(
+      (name): name is string => typeof name === "string" && name.length > 0 && !name.includes("\0"),
+    )
+  ) {
+    return undefined;
+  }
+  // The explorer lists SQLite's main schema. Qualify it so a temp table
+  // with the same name on the query connection cannot shadow the selection.
+  const relation = driver === "sqlite" ? ["main", ...path] : path;
+  const quote = driver === "mysql" ? "`" : '"';
+  const qualified = relation.map(
+    (name) => `${quote}${name.replaceAll(quote, quote + quote)}${quote}`,
+  );
+  return `SELECT * FROM ${qualified.join(".")} LIMIT 200;`;
 }
 
 /** A short single-line preview of a statement, for headers. */

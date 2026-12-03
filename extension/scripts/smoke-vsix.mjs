@@ -68,6 +68,7 @@ try {
       INSERT INTO smoke SELECT n, CASE n WHEN 1 THEN '<script>literal</script>' END FROM seq;
       CREATE TABLE counter (executions INTEGER);
       INSERT INTO counter VALUES (0);
+      CREATE VIEW "Preview ""rows""" AS SELECT 'quarry-preview' AS sample;
     `);
   } finally {
     db.close();

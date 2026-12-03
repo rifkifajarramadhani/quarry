@@ -59,10 +59,40 @@ async function run() {
     const api = await extension.activate();
     assert.equal(api.corePid(), undefined, "activation should leave the sidecar stopped");
 
+    await window.locator(".activitybar [aria-label^='Quarry']").first().click();
+    const sidebar = window.locator(".sidebar");
+    await sidebar.getByRole("button", { name: "Open SQLite Database…" }).waitFor();
+    assert.equal(api.corePid(), undefined, "opening the sidebar must leave the sidecar stopped");
+
     const document = await vscode.workspace.openTextDocument(join(workspace, "smoke.sql"));
-    const editor = await vscode.window.showTextDocument(document);
+    await vscode.window.showTextDocument(document);
     const database = { path: join(workspace, "smoke.sqlite") };
     assert(await vscode.commands.executeCommand("dbclient.openSqlite", database));
+
+    const connection = sidebar.getByRole("treeitem", { name: /smoke\.sqlite/ });
+    await connection.hover();
+    await connection.getByRole("button", { name: "New Query" }).click();
+    await waitFor(() => {
+      const query = vscode.window.activeTextEditor?.document;
+      return query?.isUntitled && query.languageId === "sql" && query.getText() === "";
+    }, "a blank SQL editor from the connection");
+    await window
+      .locator(".statusbar")
+      .getByText(/smoke\.sqlite · dev/)
+      .waitFor();
+
+    await connection.click();
+    await connection.press("ArrowRight");
+    const view = sidebar.getByRole("treeitem", { name: 'Preview "rows"' });
+    await view.hover();
+    await view.getByRole("button", { name: "Browse Rows" }).click();
+    await cell(/^quarry-preview$/).waitFor({ state: "attached" });
+    assert.equal(
+      vscode.window.activeTextEditor?.document.getText(),
+      'SELECT * FROM "main"."Preview ""rows""" LIMIT 200;',
+    );
+
+    await vscode.window.showTextDocument(document);
     const completion = await waitFor(async () => {
       const response = await vscode.commands.executeCommand(
         "vscode.executeCompletionItemProvider",
@@ -97,9 +127,9 @@ async function run() {
     });
     await cell("205").waitFor({ state: "attached" });
 
-    await vscode.window.showTextDocument(document);
+    const editor = await vscode.window.showTextDocument(document);
     editor.selection = new vscode.Selection(1, 0, 1, document.lineAt(1).text.length);
-    await runStatement();
+    await window.locator(".editor-actions [aria-label^='Run Statement / Selection']").click();
     await grid
       .locator('[role="columnheader"]')
       .filter({ hasText: "selected" })
@@ -267,7 +297,7 @@ async function run() {
     assert(api.corePid() && api.corePid() !== silentPid, "restart must replace the timed-out core");
     assert.throws(() => process.kill(silentPid, 0), { code: "ESRCH" });
     process.stdout.write(
-      "Packaged editor, query safeguards, completion, and lifecycle checks passed.\n",
+      "Packaged explorer, editor, query safeguards, completion, and lifecycle checks passed.\n",
     );
   } finally {
     await browser.close();

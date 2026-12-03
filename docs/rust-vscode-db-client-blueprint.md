@@ -228,13 +228,18 @@ The TypeScript layer stays thin. It owns UI, user settings and secrets, and it r
 | --- | --- | --- |
 | `CoreClient` | `vscode-languageclient` | Spawns `dbcored`, restarts it on crash, exposes typed `db/*` calls |
 | `ConnectionStore` | `globalState` + `SecretStorage` | Profiles (non-secret) in state, passwords and keys in the OS keychain |
-| `ConnectionsView` | `TreeDataProvider` | Connections → schemas → tables → columns, loaded one level at a time |
-| `QueryRunner` | Commands, `CodeLensProvider` | Run statement / selection / file, with a "▶ Run" CodeLens above each statement |
+| `ConnectionsView` | `TreeDataProvider` in the Activity Bar | Connections → schemas → tables → columns, loaded one level at a time |
+| `QueryRunner` | Commands, `CodeLensProvider` | Open bound SQL editors and run statements from the editor toolbar, keybinding, or CodeLens |
 | `ResultsPanel` | `WebviewView` in the panel area | Hosts the grid; relays `fetchRows` between the webview and the core |
 | `StatusBar` | `StatusBarItem` | Active connection for this editor, running-query spinner, Cancel |
 | `HistoryStore` | `globalStorageUri` (SQLite or JSONL) | Last N queries per profile, searchable |
 
 **Binding editors to connections:** keep a map of `document.uri → profileId`, persisted in `workspaceState`. Show the binding in the status bar. Running a query on an unbound `.sql` file opens a quick pick. This is the UX detail people notice most.
+
+The explorer's **New Query** action binds an untitled editor to the selected
+connection. **Browse Rows** opens a separate editor with a qualified `SELECT`
+limited to 200 rows and runs it through the standard query pipeline. The editor
+shows the generated SQL. User-authored statements keep their original text.
 
 ### Result grid (webview)
 

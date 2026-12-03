@@ -98,6 +98,22 @@ export class QueryRunner implements vscode.Disposable {
     }
   }
 
+  async openQuery(profile: Profile, previewSql?: string): Promise<void> {
+    const document = await vscode.workspace.openTextDocument({
+      language: "sql",
+      content: previewSql ?? "",
+    });
+    await this.sessions.bind(document.uri, profile.id);
+    const editor = await vscode.window.showTextDocument(document, { preview: false });
+    if (previewSql !== undefined) {
+      await this.executeEditor(
+        editor,
+        { text: previewSql, selectionStart: 0, selectionEnd: previewSql.length, cursor: 0 },
+        profile.id,
+      );
+    }
+  }
+
   async clearHistory(): Promise<void> {
     const choice = await vscode.window.showWarningMessage(
       "Clear all saved Quarry query history?",
@@ -221,11 +237,18 @@ export class QueryRunner implements vscode.Disposable {
   private async executeEditor(
     editor: vscode.TextEditor,
     editorState: { text: string; selectionStart: number; selectionEnd: number; cursor: number },
+    expectedProfileId?: string,
   ): Promise<void> {
     const document = editor.document;
     const version = document.version;
-    const profile = await this.profileFor(document);
+    const profile =
+      expectedProfileId === undefined
+        ? await this.profileFor(document)
+        : this.sessions.boundProfile(document.uri);
     if (!profile) {
+      return;
+    }
+    if (expectedProfileId !== undefined && profile.id !== expectedProfileId) {
       return;
     }
 
