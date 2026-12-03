@@ -28,8 +28,14 @@ const SQLITE_FILTERS = {
 
 /** Commands that connect editors to databases and run statements. */
 export class QueryRunner implements vscode.Disposable {
-  private readonly recording = new Map<string, Omit<HistoryEntry, "elapsedMs" | "rowCount">>();
-  private readonly earlyOutcomes = new Map<string, { elapsedMs: number; rowCount: number }>();
+  private readonly recording = new Map<
+    string,
+    Omit<HistoryEntry, "elapsedMs" | "rowCount" | "status">
+  >();
+  private readonly earlyOutcomes = new Map<
+    string,
+    { elapsedMs: number; rowCount: number; status: "success" | "error" }
+  >();
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   private readonly subscriptions: vscode.Disposable;
   constructor(
@@ -46,9 +52,10 @@ export class QueryRunner implements vscode.Disposable {
         if (event.kind !== "finished" && event.kind !== "failed") {
           return;
         }
-        const outcome = {
+        const outcome: { elapsedMs: number; rowCount: number; status: "success" | "error" } = {
           elapsedMs: event.elapsedMs,
           rowCount: event.kind === "finished" ? event.rowCount : 0,
+          status: event.kind === "finished" ? "success" : "error",
         };
         const entry = this.recording.get(queryId);
         this.recording.delete(queryId);
@@ -373,8 +380,8 @@ export class QueryRunner implements vscode.Disposable {
   }
 
   private recordHistory(
-    entry: Omit<HistoryEntry, "elapsedMs" | "rowCount">,
-    outcome: { elapsedMs: number; rowCount: number },
+    entry: Omit<HistoryEntry, "elapsedMs" | "rowCount" | "status">,
+    outcome: { elapsedMs: number; rowCount: number; status: "success" | "error" },
   ): void {
     void this.history
       .append({ ...entry, ...outcome })

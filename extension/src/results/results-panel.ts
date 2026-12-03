@@ -52,6 +52,12 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
     private readonly core: CoreClient,
     private readonly pageSize: () => number,
     private readonly isExternalQuery?: (queryId: string) => boolean,
+    private readonly onOpenExportGui?: (ctx: {
+      resultId: string;
+      rowCount: number;
+      columns: string[];
+      defaultTableName: string;
+    }) => Promise<void>,
   ) {
     this.disposables.push(
       core.onQueryEvent((event) => this.onQueryEvent(event)),
@@ -402,6 +408,15 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
       void vscode.window.showInformationMessage(
         "Run a query and wait for its result before exporting.",
       );
+      return;
+    }
+    if (this.onOpenExportGui) {
+      await this.onOpenExportGui({
+        resultId,
+        rowCount: tab?.rowCount ?? state?.rowCount ?? 0,
+        columns: (tab?.columns ?? state?.columns ?? []).map((c) => c.name),
+        defaultTableName: "result",
+      });
       return;
     }
     const formats: { label: string; format: ExportFormat }[] = [

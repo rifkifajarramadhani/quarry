@@ -6,6 +6,7 @@ import { ConnectionsView } from "./connections/connections-view";
 import { Sessions } from "./connections/sessions";
 import { CoreClient } from "./core/core-client";
 import { collectDiagnostics } from "./core/diagnostics";
+import { OpsWorkspaceManager } from "./ops/ops-workspace";
 import { MAX_PAGE_LIMIT } from "./protocol/generated";
 import { queryStatus, statementLenses } from "./query/editor-actions";
 import { HistoryStore } from "./query/history-store";
@@ -83,10 +84,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
   });
   let tableViews: TableDataViewManager | undefined;
   let tableDesigner: TableDesignerManager | undefined;
-  const results = new ResultsPanel(context.extensionUri, core, pageSize, (queryId) =>
-    Boolean(tableViews?.ownsQuery(queryId) || tableDesigner?.ownsQuery(queryId)),
+  let opsWorkspace: OpsWorkspaceManager | undefined;
+  const openExportGui = (ctx: {
+    resultId: string;
+    rowCount: number;
+    columns: string[];
+    defaultTableName: string;
+  }) => opsWorkspace?.openExport(ctx) ?? Promise.resolve();
+  const results = new ResultsPanel(
+    context.extensionUri,
+    core,
+    pageSize,
+    (queryId) => Boolean(tableViews?.ownsQuery(queryId) || tableDesigner?.ownsQuery(queryId)),
+    openExportGui,
   );
-  tableViews = new TableDataViewManager(context.extensionUri, core, sessions, pageSize, ask);
+  tableViews = new TableDataViewManager(
+    context.extensionUri,
+    core,
+    sessions,
+    pageSize,
+    ask,
+    openExportGui,
+  );
   tableDesigner = new TableDesignerManager(
     context.extensionUri,
     core,
@@ -96,15 +115,26 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
   );
   const history = new HistoryStore(context.globalStorageUri.fsPath);
   const runner = new QueryRunner(core, sessions, results, output, history, ask);
+  opsWorkspace = new OpsWorkspaceManager(
+    context.extensionUri,
+    core,
+    connections,
+    sessions,
+    history,
+    runner,
+    ask,
+  );
   const liveSessions = sessions;
   const liveTableViews = tableViews;
   const liveTableDesigner = tableDesigner;
+  const liveOpsWorkspace = opsWorkspace;
 
   context.subscriptions.push(
     output,
     results,
     liveTableViews,
     liveTableDesigner,
+    liveOpsWorkspace,
     runner,
     liveSessions,
     connectionEditor,
@@ -229,10 +259,33 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
         await liveTableDesigner.copySqlAction(entry.profile, entry.path, "update");
       }
     }),
+    vscode.commands.registerCommand("dbclient.importData", async (arg?: unknown) => {
+      const entry = parseTreeNodeArg(arg);
+      if (entry && entry.node?.kind === "table") {
+        await liveOpsWorkspace.openImport(entry.profile, entry.path);
+      }
+    }),
+    vscode.commands.registerCommand("dbclient.backupDatabase", async (arg?: unknown) => {
+      const profile = await pickProfileFromArg(arg, liveSessions, "Choose a connection to back up");
+      if (profile) {
+        await liveOpsWorkspace.openBackup(profile);
+      }
+    }),
+    vscode.commands.registerCommand("dbclient.restoreDatabase", async (arg?: unknown) => {
+      const profile = await pickProfileFromArg(arg, liveSessions, "Choose a connection to restore");
+      if (profile) {
+        await liveOpsWorkspace.openBackup(profile);
+      }
+    }),
     vscode.commands.registerCommand("dbclient.selectConnection", () => runner.selectConnection()),
     vscode.commands.registerCommand("dbclient.runStatement", () => runner.runStatement()),
     vscode.commands.registerCommand("dbclient.runFile", () => runner.runFile()),
-    vscode.commands.registerCommand("dbclient.openHistory", () => runner.openHistory()),
+    vscode.commands.registerCommand("dbclient.openHistory", () =>
+      liveOpsWorkspace.openHistory("history"),
+    ),
+    vscode.commands.registerCommand("dbclient.openSavedQueries", () =>
+      liveOpsWorkspace.openHistory("saved"),
+    ),
     vscode.commands.registerCommand("dbclient.clearHistory", () => runner.clearHistory()),
     vscode.commands.registerCommand("dbclient.exportResult", () => results.exportResult()),
     vscode.commands.registerCommand("dbclient.cancelQuery", () => runner.cancelQuery()),
@@ -297,4 +350,28 @@ function parseTreeNodeArg(
     return undefined;
   }
   return arg as { profile: Profile; path: string[]; node?: { kind?: string; name?: string } };
+}
+
+async function pickProfileFromArg(
+  arg: unknown,
+  sessions: Sessions,
+  placeHolder: string,
+): Promise<Profile | undefined> {
+  if (typeof arg === "object" && arg !== null && "profile" in arg) {
+    return (arg as { profile: Profile }).profile;
+  }
+  const profiles = sessions.profiles();
+  if (profiles.length === 0) {
+    void vscode.window.showInformationMessage("Add a database connection first.");
+    return undefined;
+  }
+  const picked = await vscode.window.showQuickPick(
+    profiles.map((p) => ({
+      label: p.label,
+      description: p.driver.toUpperCase(),
+      profile: p,
+    })),
+    { placeHolder },
+  );
+  return picked?.profile;
 }

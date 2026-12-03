@@ -10,6 +10,7 @@ import {
 } from "vscode-languageclient/node";
 import {
   type InitializationOptions,
+  type JobEventParams,
   Methods,
   PROTOCOL_VERSION,
   type QueryEventParams,
@@ -86,10 +87,13 @@ export class CoreClient implements vscode.Disposable {
   private readonly lostSession = new vscode.EventEmitter<string>();
   readonly onDidLoseSession = this.lostSession.event;
   private readonly queryEvents = new vscode.EventEmitter<QueryEventParams>();
+  private readonly jobEvents = new vscode.EventEmitter<JobEventParams>();
   private readonly lostState = new vscode.EventEmitter<CoreStopReason>();
 
   /** `db/queryEvent` notifications. */
   readonly onQueryEvent = this.queryEvents.event;
+  /** `db/jobEvent` notifications for async import/backup/restore jobs. */
+  readonly onJobEvent = this.jobEvents.event;
   /** The core stopped; every session and result handle is now invalid. */
   readonly onDidLoseState = this.lostState.event;
 
@@ -186,6 +190,7 @@ export class CoreClient implements vscode.Disposable {
     this.started.dispose();
     this.lostSession.dispose();
     this.queryEvents.dispose();
+    this.jobEvents.dispose();
     this.lostState.dispose();
   }
 
@@ -284,6 +289,12 @@ export class CoreClient implements vscode.Disposable {
     client.onNotification(Methods.queryEvent, (params: QueryEventParams) => {
       if (this.instance === instance && instance.ready) {
         this.queryEvents.fire(params);
+      }
+    });
+
+    client.onNotification(Methods.jobEvent, (params: JobEventParams) => {
+      if (this.instance === instance && instance.ready) {
+        this.jobEvents.fire(params);
       }
     });
 

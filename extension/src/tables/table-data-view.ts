@@ -64,6 +64,12 @@ export class TableDataViewManager implements vscode.Disposable {
     private readonly sessions: Sessions,
     private readonly pageSize: () => number,
     private readonly confirm: ConfirmWarning = confirmWarning,
+    private readonly onOpenExportGui?: (ctx: {
+      resultId: string;
+      rowCount: number;
+      columns: string[];
+      defaultTableName: string;
+    }) => Promise<void>,
   ) {
     this.disposables.push(
       core.onQueryEvent((event) => this.onQueryEvent(event)),
@@ -555,6 +561,15 @@ export class TableDataViewManager implements vscode.Disposable {
       void vscode.window.showInformationMessage(
         "Wait for rows to finish loading before exporting.",
       );
+      return;
+    }
+    if (this.onOpenExportGui) {
+      await this.onOpenExportGui({
+        resultId,
+        rowCount: tab.state.rowCount,
+        columns: tab.state.columns.map((c) => c.name),
+        defaultTableName: tab.path.join(".") || "result",
+      });
       return;
     }
     const formats: { label: string; format: ExportFormat }[] = [

@@ -62,4 +62,39 @@ describe("HistoryStore", () => {
     await store.clear();
     expect(await store.readAll()).toEqual([]);
   });
+
+  it("persists saved queries with pinning sort order, updates, and deletion", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "quarry-saved-"));
+    dirs.push(dir);
+    const store = new HistoryStore(dir);
+
+    const q1 = await store.saveQuery({
+      name: "First query",
+      sql: "SELECT 1",
+      profileId: "p1",
+      profileLabel: "Local DB",
+    });
+    const q2 = await store.saveQuery({
+      name: "Second query",
+      sql: "SELECT 2",
+      pinned: true,
+    });
+
+    const initial = await store.listSavedQueries();
+    expect(initial.map((q) => q.id)).toEqual([q2.id, q1.id]);
+
+    const updated = await store.saveQuery({
+      id: q1.id,
+      name: "First query (renamed)",
+      sql: "SELECT 10",
+    });
+    expect(updated.name).toBe("First query (renamed)");
+
+    const toggled = await store.togglePinned(q2.id);
+    expect(toggled.find((q) => q.id === q2.id)?.pinned).toBe(false);
+
+    const remaining = await store.deleteSavedQuery(q2.id);
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]?.id).toBe(q1.id);
+  });
 });

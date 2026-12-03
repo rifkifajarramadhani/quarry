@@ -232,11 +232,35 @@
       {
         "command": "dbclient.openHistory",
         "title": "Open Query History…",
-        "category": "DB Client"
+        "category": "DB Client",
+        "icon": "$(history)"
+      },
+      {
+        "command": "dbclient.openSavedQueries",
+        "title": "Open Saved Queries…",
+        "category": "DB Client",
+        "icon": "$(bookmark)"
       },
       {
         "command": "dbclient.clearHistory",
         "title": "Clear Query History",
+        "category": "DB Client"
+      },
+      {
+        "command": "dbclient.importData",
+        "title": "Import Data (CSV / JSON)…",
+        "category": "DB Client",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "dbclient.backupDatabase",
+        "title": "Backup Database…",
+        "category": "DB Client",
+        "icon": "$(archive)"
+      },
+      {
+        "command": "dbclient.restoreDatabase",
+        "title": "Restore Database…",
         "category": "DB Client"
       }
     ],
@@ -313,6 +337,16 @@
           "command": "dbclient.importConnections",
           "when": "view == dbclient.connections",
           "group": "2_transfer@2"
+        },
+        {
+          "command": "dbclient.openHistory",
+          "when": "view == dbclient.connections",
+          "group": "3_history@1"
+        },
+        {
+          "command": "dbclient.openSavedQueries",
+          "when": "view == dbclient.connections",
+          "group": "3_history@2"
         }
       ],
       "view/item/context": [
@@ -345,6 +379,11 @@
           "command": "dbclient.designTable",
           "when": "view == dbclient.connections && viewItem == table",
           "group": "1_design@2"
+        },
+        {
+          "command": "dbclient.importData",
+          "when": "view == dbclient.connections && viewItem == table",
+          "group": "1_design@3"
         },
         {
           "command": "dbclient.createTable",
@@ -420,6 +459,16 @@
           "command": "dbclient.disconnectConnection",
           "when": "view == dbclient.connections && viewItem == profile",
           "group": "1_connection@4"
+        },
+        {
+          "command": "dbclient.backupDatabase",
+          "when": "view == dbclient.connections && viewItem == profile",
+          "group": "1_ops@1"
+        },
+        {
+          "command": "dbclient.restoreDatabase",
+          "when": "view == dbclient.connections && viewItem == profile",
+          "group": "1_ops@2"
         },
         {
           "command": "dbclient.deleteConnection",
