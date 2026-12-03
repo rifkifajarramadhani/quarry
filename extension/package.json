@@ -166,7 +166,7 @@
       },
       {
         "command": "dbclient.browseRows",
-        "title": "Browse Rows in SQL Editor",
+        "title": "Browse Rows",
         "category": "DB Client",
         "icon": "$(code)"
       },
@@ -359,6 +359,11 @@
           "command": "dbclient.openTableView",
           "when": "view == dbclient.connections && (viewItem == table || viewItem == view)",
           "group": "inline@1"
+        },
+        {
+          "command": "dbclient.browseRows",
+          "when": "view == dbclient.connections && (viewItem == table || viewItem == view)",
+          "group": "inline@2"
         },
         {
           "command": "dbclient.openTableView",
