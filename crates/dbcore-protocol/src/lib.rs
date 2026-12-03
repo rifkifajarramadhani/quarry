@@ -57,6 +57,12 @@ pub mod methods {
     pub const FETCH_ROWS: &str = "db/fetchRows";
     pub const FETCH_CELL: &str = "db/fetchCell";
     pub const EXPORT: &str = "db/export";
+    pub const PREVIEW_IMPORT: &str = "db/previewImport";
+    pub const IMPORT_DATA: &str = "db/importData";
+    pub const START_BACKUP: &str = "db/startBackup";
+    pub const START_RESTORE: &str = "db/startRestore";
+    pub const CANCEL_JOB: &str = "db/cancelJob";
+    pub const JOB_EVENT: &str = "db/jobEvent";
     pub const CANCEL: &str = "db/cancel";
     pub const DISPOSE_RESULT: &str = "db/disposeResult";
     pub const PING: &str = "db/ping";

@@ -1,0 +1,7 @@
+{
+  "delimiter": ",",
+  "format": "csv",
+  "hasHeader": true,
+  "maxRows": 20,
+  "sourcePath": "/tmp/in.csv"
+}

@@ -1,0 +1,21 @@
+{
+  "format": "csv",
+  "mapping": [
+    {
+      "sourceColumn": "name",
+      "targetColumn": "name"
+    }
+  ],
+  "options": {
+    "batchSize": 500,
+    "delimiter": ",",
+    "hasHeader": true
+  },
+  "path": [
+    "main",
+    "users"
+  ],
+  "profileId": "p-1",
+  "sessionId": "s-1",
+  "sourcePath": "/tmp/in.csv"
+}

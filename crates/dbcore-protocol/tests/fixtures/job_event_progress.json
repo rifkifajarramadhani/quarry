@@ -1,0 +1,8 @@
+{
+  "completed": 256,
+  "jobId": "j-1",
+  "kind": "progress",
+  "message": "Copied 256 of 1024 pages…",
+  "total": 1024,
+  "unit": "pages"
+}

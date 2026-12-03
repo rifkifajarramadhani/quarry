@@ -795,12 +795,14 @@ dependencies = [
  "dbcore-sql",
  "dbcore-tunnel",
  "futures",
+ "secrecy",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

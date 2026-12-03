@@ -28,6 +28,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::convert;
 use crate::framing::{read_message, write_message};
+use crate::jobs::JobManager;
 use crate::rpc::{Incoming, Notification, Response, RpcError};
 use crate::sql_language::SqlLanguage;
 
@@ -63,6 +64,17 @@ impl Outbox {
         };
         self.send_json(&response);
     }
+
+    fn emit_job_event(&self, job_id: &str, event: wire::JobEvent) {
+        self.send_json(&Notification {
+            jsonrpc: "2.0",
+            method: methods::JOB_EVENT,
+            params: wire::JobEventParams {
+                job_id: job_id.to_owned(),
+                event,
+            },
+        });
+    }
 }
 
 /// Forwards engine events as `db/queryEvent` notifications.
@@ -93,9 +105,11 @@ struct Server {
 #[derive(Debug)]
 struct Core {
     known_hosts: Option<PathBuf>,
+    pgpass_dir: PathBuf,
     engine: Arc<SessionManager>,
     language: SqlLanguage,
     results: Arc<ResultStore>,
+    jobs: Arc<JobManager>,
 }
 
 enum Flow {
@@ -154,6 +168,7 @@ where
     };
 
     if let Some(core) = server.core.get() {
+        core.jobs.cancel_all();
         core.engine.disconnect_all().await;
         core.results.clear();
     }
@@ -213,6 +228,7 @@ impl Server {
             methods::SHUTDOWN => {
                 self.shutdown_requested.store(true, Ordering::SeqCst);
                 if let Some(core) = self.core.get() {
+                    core.jobs.cancel_all();
                     core.engine.disconnect_all().await;
                 }
                 self.out.respond(id, Ok(Value::Null));
@@ -261,6 +277,22 @@ impl Server {
                         execution.submit();
                     }
                     Err(err) => server.out.respond(id, Err(err)),
+                }
+            });
+            return Flow::Continue;
+        }
+
+        if matches!(
+            method.as_str(),
+            methods::IMPORT_DATA | methods::START_BACKUP | methods::START_RESTORE
+        ) {
+            let server = self.clone();
+            tokio::spawn(async move {
+                match method.as_str() {
+                    methods::IMPORT_DATA => server.handle_import_data(id, params),
+                    methods::START_BACKUP => server.handle_start_backup(id, params).await,
+                    methods::START_RESTORE => server.handle_start_restore(id, params).await,
+                    _ => {}
                 }
             });
             return Flow::Continue;
@@ -455,21 +487,34 @@ impl Server {
             engine_config,
         );
         let drivers = engine.drivers();
+        let storage_root = options
+            .global_storage_path
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from);
+        let pgpass_dir = storage_root.as_ref().map_or_else(
+            || std::env::temp_dir().join("quarry-pgpass"),
+            |p| p.join("pgpass"),
+        );
+        let pgpass_sweep_dir = pgpass_dir.clone();
         self.core
             .set(Core {
                 engine: Arc::new(engine),
                 language: SqlLanguage::default(),
                 results,
-                known_hosts: options
-                    .global_storage_path
-                    .map(|path| PathBuf::from(path).join("ssh").join("known_hosts")),
+                jobs: Arc::new(JobManager::new()),
+                known_hosts: storage_root.map(|path| path.join("ssh").join("known_hosts")),
+                pgpass_dir,
             })
             .map_err(|_| already())?;
-        // Remove spill files left by crashed cores, off the startup path.
+        // Remove spill and ephemeral pgpass files left by crashed cores, off the startup path.
         tokio::task::spawn_blocking(move || {
             let removed = dbcore_engine::remove_stale_spill(&spill_root);
             if removed > 0 {
                 tracing::info!(removed, "removed stale result spill directories");
+            }
+            let removed_pgpass = crate::pg_backup::remove_stale_pgpass(&pgpass_sweep_dir);
+            if removed_pgpass > 0 {
+                tracing::info!(removed_pgpass, "removed stale pgpass files");
             }
         });
         tracing::info!(protocol_version = PROTOCOL_VERSION, "initialized");
@@ -598,16 +643,30 @@ impl Server {
                 let p: wire::ExportParams = parse(params)?;
                 let results = self.core()?.results.clone();
                 let rows_written = tokio::task::spawn_blocking(move || {
-                    crate::export::write_result(
+                    crate::export::write_result_with_options(
                         &results,
                         &ResultId::from(p.result_id),
                         p.format,
                         &PathBuf::from(p.target_path),
+                        p.options.as_ref(),
                     )
                 })
                 .await
                 .map_err(|_| RpcError::internal("export failed"))??;
                 to_value(&wire::ExportResult { rows_written })
+            }
+            methods::PREVIEW_IMPORT => {
+                let p: wire::PreviewImportParams = parse(params)?;
+                let preview =
+                    tokio::task::spawn_blocking(move || crate::import::preview_import(&p))
+                        .await
+                        .map_err(|_| RpcError::internal("import preview failed"))??;
+                to_value(&preview)
+            }
+            methods::CANCEL_JOB => {
+                let p: wire::CancelJobParams = parse(params)?;
+                self.core()?.jobs.cancel(&p.job_id);
+                to_value(&wire::EmptyResult {})
             }
             methods::CANCEL => {
                 let p: wire::CancelParams = parse(params)?;
@@ -1059,6 +1118,365 @@ impl Server {
         to_value(&wire::FetchCellResult {
             cell: wire::FullCell::from(&value),
         })
+    }
+
+    fn handle_import_data(self: &Arc<Self>, id: Value, params: Option<Value>) {
+        let parsed: Result<(wire::ImportDataParams, &Core), RpcError> = (|| {
+            let p: wire::ImportDataParams = parse(params)?;
+            let core = self.core()?;
+            Ok((p, core))
+        })();
+        let (p, core) = match parsed {
+            Ok(v) => v,
+            Err(err) => {
+                self.out.respond(id, Err(err));
+                return;
+            }
+        };
+
+        let active_job = match core.jobs.start(p.profile_id.clone()) {
+            Ok(job) => job,
+            Err(err) => {
+                self.out.respond(id, Err(err));
+                return;
+            }
+        };
+        let job_id = active_job.id().to_owned();
+        let response = to_value(&wire::StartJobResult {
+            job_id: job_id.clone(),
+        });
+        self.out.respond(id, response);
+
+        let engine = core.engine.clone();
+        let out = self.out.clone();
+        tokio::spawn(async move {
+            let emit_out = out.clone();
+            let emit_id = job_id.clone();
+            crate::import::run_import_job(engine, p, active_job, move |event| {
+                emit_out.emit_job_event(&emit_id, event);
+            })
+            .await;
+        });
+    }
+
+    async fn handle_start_backup(self: &Arc<Self>, id: Value, params: Option<Value>) {
+        // Parse errors can echo field values, so never include serde's message.
+        let p: wire::StartBackupParams = match params
+            .ok_or(())
+            .and_then(|v| serde_json::from_value(v).map_err(|_| ()))
+            .map_err(|()| RpcError::invalid_params("invalid db/startBackup params"))
+        {
+            Ok(p) => p,
+            Err(err) => {
+                self.out.respond(id, Err(err));
+                return;
+            }
+        };
+
+        let core = match self.core() {
+            Ok(core) => core,
+            Err(err) => {
+                self.out.respond(id, Err(err));
+                return;
+            }
+        };
+
+        let mut config = convert::connect_config(p.config);
+        match config {
+            dbcore_domain::ConnectConfig::Sqlite(sqlite_cfg) => {
+                #[cfg(feature = "sqlite")]
+                {
+                    let active_job = match core.jobs.start(p.profile_id.clone()) {
+                        Ok(job) => job,
+                        Err(err) => {
+                            self.out.respond(id, Err(err));
+                            return;
+                        }
+                    };
+                    let job_id = active_job.id().to_owned();
+                    let response = to_value(&wire::StartJobResult {
+                        job_id: job_id.clone(),
+                    });
+                    self.out.respond(id, response);
+
+                    let out = self.out.clone();
+                    let source_path = sqlite_cfg.path;
+                    let target_path = PathBuf::from(p.target_path);
+                    tokio::spawn(async move {
+                        out.emit_job_event(
+                            &job_id,
+                            wire::JobEvent::Started {
+                                job_kind: wire::JobKind::Backup,
+                                message: Some("Starting online SQLite backup…".into()),
+                            },
+                        );
+                        let cancel_flag = active_job.cancel_flag();
+                        let progress_out = out.clone();
+                        let progress_id = job_id.clone();
+                        let throttle =
+                            Arc::new(Mutex::new(crate::jobs::ProgressThrottle::default()));
+                        let outcome = dbcore_driver_sqlite::run_sqlite_backup(
+                            source_path,
+                            target_path,
+                            cancel_flag,
+                            move |progress| {
+                                let should = throttle
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .should_emit(false);
+                                if should {
+                                    let msg = progress.warning.or_else(|| {
+                                        Some(format!(
+                                            "Copied {} of {} pages…",
+                                            progress.completed_pages, progress.total_pages
+                                        ))
+                                    });
+                                    progress_out.emit_job_event(
+                                        &progress_id,
+                                        wire::JobEvent::Progress {
+                                            completed: progress.completed_pages,
+                                            total: Some(progress.total_pages),
+                                            unit: "pages".into(),
+                                            message: msg,
+                                        },
+                                    );
+                                }
+                            },
+                        )
+                        .await;
+                        match outcome {
+                            Ok(done) => {
+                                let mut message = format!(
+                                    "SQLite backup saved ({} bytes, {} pages)",
+                                    done.bytes_written, done.total_pages
+                                );
+                                if let Some(warning) = done.warning {
+                                    message.push_str(" — ");
+                                    message.push_str(&warning);
+                                }
+                                out.emit_job_event(
+                                    &job_id,
+                                    wire::JobEvent::Finished {
+                                        rows_processed: None,
+                                        bytes_written: Some(done.bytes_written),
+                                        target_path: Some(
+                                            done.target_path.to_string_lossy().into_owned(),
+                                        ),
+                                        message: Some(message),
+                                    },
+                                );
+                            }
+                            Err(err) if err.code == dbcore_domain::ErrorCode::Cancelled => {
+                                out.emit_job_event(
+                                    &job_id,
+                                    wire::JobEvent::Cancelled {
+                                        message: Some("SQLite backup cancelled".into()),
+                                    },
+                                );
+                            }
+                            Err(err) => {
+                                out.emit_job_event(
+                                    &job_id,
+                                    wire::JobEvent::Failed {
+                                        error: wire::QueryError::from(&err),
+                                    },
+                                );
+                            }
+                        }
+                        drop(active_job);
+                    });
+                }
+                #[cfg(not(feature = "sqlite"))]
+                {
+                    let _ = sqlite_cfg;
+                    self.out.respond(
+                        id,
+                        Err(RpcError::invalid_params(
+                            "SQLite backup is unavailable because this core was built without the sqlite feature",
+                        )),
+                    );
+                }
+            }
+            dbcore_domain::ConnectConfig::Postgres(_) => {
+                let tunnel = match p.ssh {
+                    Some(ssh) => match crate::ssh::open(
+                        &mut config,
+                        ssh,
+                        p.ssh_secret,
+                        p.approved_ssh_fingerprint,
+                        core.known_hosts.clone(),
+                    )
+                    .await
+                    {
+                        Ok(tunnel) => Some(tunnel),
+                        Err(err) => {
+                            self.out.respond(id, Err(err));
+                            return;
+                        }
+                    },
+                    None => None,
+                };
+                let dbcore_domain::ConnectConfig::Postgres(pg_cfg) = config else {
+                    self.out
+                        .respond(id, Err(RpcError::internal("unexpected driver config")));
+                    return;
+                };
+                let active_job = match core.jobs.start(p.profile_id.clone()) {
+                    Ok(job) => job,
+                    Err(err) => {
+                        self.out.respond(id, Err(err));
+                        return;
+                    }
+                };
+                let job_id = active_job.id().to_owned();
+                let response = to_value(&wire::StartJobResult {
+                    job_id: job_id.clone(),
+                });
+                self.out.respond(id, response);
+
+                let out = self.out.clone();
+                let req = crate::pg_backup::PgDumpRequest {
+                    config: pg_cfg,
+                    secret: p.secret,
+                    target_path: PathBuf::from(p.target_path),
+                    pgpass_dir: core.pgpass_dir.clone(),
+                    _tunnel: tunnel,
+                };
+                tokio::spawn(async move {
+                    let emit_out = out.clone();
+                    let emit_id = job_id.clone();
+                    crate::pg_backup::run_pg_dump_job(req, active_job, move |event| {
+                        emit_out.emit_job_event(&emit_id, event);
+                    })
+                    .await;
+                });
+            }
+            dbcore_domain::ConnectConfig::Mysql(_) => {
+                self.out.respond(
+                    id,
+                    Err(RpcError::invalid_params(
+                        "MySQL/MariaDB backup is not yet supported in this release; use SQLite or PostgreSQL backup, or export query results",
+                    )),
+                );
+            }
+        }
+    }
+
+    async fn handle_start_restore(self: &Arc<Self>, id: Value, params: Option<Value>) {
+        let p: wire::StartRestoreParams = match params
+            .ok_or(())
+            .and_then(|v| serde_json::from_value(v).map_err(|_| ()))
+            .map_err(|()| RpcError::invalid_params("invalid db/startRestore params"))
+        {
+            Ok(p) => p,
+            Err(err) => {
+                self.out.respond(id, Err(err));
+                return;
+            }
+        };
+
+        if !p.confirmed {
+            self.out.respond(
+                id,
+                Err(RpcError::new(
+                    rpc_codes::SERVER_ERROR,
+                    ErrorCode::ConfirmationRequired,
+                    "database restore is destructive and requires explicit confirmation",
+                )),
+            );
+            return;
+        }
+
+        let core = match self.core() {
+            Ok(core) => core,
+            Err(err) => {
+                self.out.respond(id, Err(err));
+                return;
+            }
+        };
+
+        let mut config = convert::connect_config(p.config);
+        match config {
+            dbcore_domain::ConnectConfig::Postgres(ref pg_cfg) => {
+                if pg_cfg.read_only {
+                    self.out.respond(
+                        id,
+                        Err(RpcError::invalid_params(
+                            "cannot restore into a read-only connection profile",
+                        )),
+                    );
+                    return;
+                }
+                let tunnel = match p.ssh {
+                    Some(ssh) => match crate::ssh::open(
+                        &mut config,
+                        ssh,
+                        p.ssh_secret,
+                        p.approved_ssh_fingerprint,
+                        core.known_hosts.clone(),
+                    )
+                    .await
+                    {
+                        Ok(tunnel) => Some(tunnel),
+                        Err(err) => {
+                            self.out.respond(id, Err(err));
+                            return;
+                        }
+                    },
+                    None => None,
+                };
+                let dbcore_domain::ConnectConfig::Postgres(pg_cfg) = config else {
+                    self.out
+                        .respond(id, Err(RpcError::internal("unexpected driver config")));
+                    return;
+                };
+                let active_job = match core.jobs.start(p.profile_id.clone()) {
+                    Ok(job) => job,
+                    Err(err) => {
+                        self.out.respond(id, Err(err));
+                        return;
+                    }
+                };
+                let job_id = active_job.id().to_owned();
+                let response = to_value(&wire::StartJobResult {
+                    job_id: job_id.clone(),
+                });
+                self.out.respond(id, response);
+
+                let out = self.out.clone();
+                let req = crate::pg_backup::PgRestoreRequest {
+                    config: pg_cfg,
+                    secret: p.secret,
+                    source_path: PathBuf::from(p.source_path),
+                    pgpass_dir: core.pgpass_dir.clone(),
+                    _tunnel: tunnel,
+                };
+                tokio::spawn(async move {
+                    let emit_out = out.clone();
+                    let emit_id = job_id.clone();
+                    crate::pg_backup::run_pg_restore_job(req, active_job, move |event| {
+                        emit_out.emit_job_event(&emit_id, event);
+                    })
+                    .await;
+                });
+            }
+            dbcore_domain::ConnectConfig::Sqlite(_) => {
+                self.out.respond(
+                    id,
+                    Err(RpcError::invalid_params(
+                        "SQLite backups are self-contained database files; open the backup file as a connection or copy it over the original while disconnected",
+                    )),
+                );
+            }
+            dbcore_domain::ConnectConfig::Mysql(_) => {
+                self.out.respond(
+                    id,
+                    Err(RpcError::invalid_params(
+                        "MySQL/MariaDB restore is not yet supported in this release",
+                    )),
+                );
+            }
+        }
     }
 }
 

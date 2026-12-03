@@ -8,16 +8,27 @@ use dbcore_domain::time::format_description::well_known::Rfc3339;
 use dbcore_domain::time::{Date, PrimitiveDateTime, Time};
 use dbcore_domain::{CellValue, ColumnMeta};
 use dbcore_engine::{EngineError, ResultId, ResultStore};
-use dbcore_protocol::{ExportFormat, MAX_SAFE_INTEGER};
+use dbcore_protocol::{ExportFormat, ExportOptions, MAX_SAFE_INTEGER};
 use serde::ser::{Serialize, SerializeSeq, Serializer};
 
 const EXPORT_BUF_BYTES: usize = 64 * 1024;
 
+#[cfg(test)]
 pub fn write_result(
     store: &ResultStore,
     id: &ResultId,
     format: ExportFormat,
     path: &Path,
+) -> Result<u64, EngineError> {
+    write_result_with_options(store, id, format, path, None)
+}
+
+pub fn write_result_with_options(
+    store: &ResultStore,
+    id: &ResultId,
+    format: ExportFormat,
+    path: &Path,
+    options: Option<&ExportOptions>,
 ) -> Result<u64, EngineError> {
     if !path.is_absolute()
         || path
@@ -38,6 +49,20 @@ pub fn write_result(
             "wait for the result to finish before exporting".into(),
         ));
     }
+    let csv_delim = parse_delimiter(options.and_then(|o| o.csv_delimiter.as_deref()))?;
+    let csv_header = options.and_then(|o| o.csv_include_header).unwrap_or(true);
+    let csv_quote_all = options.and_then(|o| o.csv_quote_all).unwrap_or(false);
+    let json_ndjson = options.and_then(|o| o.json_ndjson).unwrap_or(false);
+    let sql_table = options
+        .and_then(|o| o.sql_table_name.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("result");
+    let sql_batch = options
+        .and_then(|o| o.sql_batch_size)
+        .unwrap_or(1)
+        .clamp(1, 1000);
+
     let columns = store.columns(id)?;
     let names: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
     let parent = path
@@ -45,28 +70,43 @@ pub fn write_result(
         .ok_or_else(|| EngineError::InvalidRequest("invalid export path".into()))?;
     let mut file = tempfile::NamedTempFile::new_in(parent).map_err(io_error)?;
     let mut out = BufWriter::with_capacity(EXPORT_BUF_BYTES, file.as_file_mut());
-    let sql_prefix = (format == ExportFormat::Sql).then(|| build_sql_insert_prefix(&columns));
+    let sql_prefix =
+        (format == ExportFormat::Sql).then(|| build_sql_insert_prefix(sql_table, &columns));
     match format {
-        ExportFormat::Csv => csv_str_row(&mut out, names.iter().copied()).map_err(io_error)?,
-        ExportFormat::Json => {
+        ExportFormat::Csv => {
+            if csv_header {
+                csv_str_row(&mut out, names.iter().copied(), csv_delim, csv_quote_all)
+                    .map_err(io_error)?;
+            }
+        }
+        ExportFormat::Json if !json_ndjson => {
             out.write_all(b"{\"columns\":")
-                .and_then(|()| {
-                    serde_json::to_writer(&mut out, &names).map_err(io::Error::other)
-                })
+                .and_then(|()| serde_json::to_writer(&mut out, &names).map_err(io::Error::other))
                 .and_then(|()| out.write_all(b",\"rows\":["))
                 .map_err(io_error)?;
         }
+        ExportFormat::Json => {}
         ExportFormat::Sql => out
             .write_all(
-                b"-- Exported SQL. Create table \"result\" with matching columns before importing.\nBEGIN;\n",
+                format!(
+                    "-- Exported SQL. Create table \"{}\" with matching columns before importing.\nBEGIN;\n",
+                    sql_table.replace('"', "\"\"")
+                )
+                .as_bytes(),
             )
             .map_err(io_error)?,
     }
     let mut first = true;
+    let mut batch_count = 0_u32;
     let rows = store.for_each_chunk(id, |_, rows| {
         for row in rows {
             match format {
-                ExportFormat::Csv => csv_value_row(&mut out, row),
+                ExportFormat::Csv => csv_value_row(&mut out, row, csv_delim, csv_quote_all),
+                ExportFormat::Json if json_ndjson => (|| {
+                    serde_json::to_writer(&mut out, &JsonObjectRow(&names, row))
+                        .map_err(io::Error::other)?;
+                    out.write_all(b"\n")
+                })(),
                 ExportFormat::Json => (|| {
                     if !first {
                         out.write_all(b",")?;
@@ -74,21 +114,35 @@ pub fn write_result(
                     first = false;
                     serde_json::to_writer(&mut out, &JsonRow(row)).map_err(io::Error::other)
                 })(),
-                ExportFormat::Sql => sql_row(
-                    &mut out,
-                    sql_prefix
+                ExportFormat::Sql => {
+                    let prefix = sql_prefix
                         .as_deref()
-                        .unwrap_or("INSERT INTO \"result\" VALUES ("),
-                    row,
-                ),
+                        .unwrap_or("INSERT INTO \"result\" VALUES ");
+                    if batch_count == 0 {
+                        out.write_all(prefix.as_bytes()).map_err(io_error)?;
+                    } else {
+                        out.write_all(b", ").map_err(io_error)?;
+                    }
+                    sql_value_tuple(&mut out, row).map_err(io_error)?;
+                    batch_count += 1;
+                    if batch_count >= sql_batch {
+                        out.write_all(b";\n").map_err(io_error)?;
+                        batch_count = 0;
+                    }
+                    Ok(())
+                }
             }
             .map_err(io_error)?;
         }
         Ok(())
     })?;
+    if format == ExportFormat::Sql && batch_count > 0 {
+        out.write_all(b";\n").map_err(io_error)?;
+    }
     match format {
         ExportFormat::Csv => {}
-        ExportFormat::Json => out.write_all(b"]}\n").map_err(io_error)?,
+        ExportFormat::Json if !json_ndjson => out.write_all(b"]}\n").map_err(io_error)?,
+        ExportFormat::Json => {}
         ExportFormat::Sql => out.write_all(b"COMMIT;\n").map_err(io_error)?,
     }
     out.flush().map_err(io_error)?;
@@ -97,15 +151,42 @@ pub fn write_result(
     Ok(rows)
 }
 
+fn parse_delimiter(raw: Option<&str>) -> Result<u8, EngineError> {
+    let Some(raw) = raw else {
+        return Ok(b',');
+    };
+    if raw == "\\t" || raw == "\t" {
+        return Ok(b'\t');
+    }
+    let bytes = raw.as_bytes();
+    if bytes.len() == 1 && !matches!(bytes[0], b'\r' | b'\n' | b'"') {
+        return Ok(bytes[0]);
+    }
+    Err(EngineError::InvalidRequest(
+        "CSV delimiter must be a single character (for example ',', ';', '|', or tab)".into(),
+    ))
+}
+
 fn io_error(error: io::Error) -> EngineError {
     EngineError::Storage(format!("could not write the export: {error}"))
 }
 
-fn build_sql_insert_prefix(columns: &[ColumnMeta]) -> String {
+fn build_sql_insert_prefix(table_name: &str, columns: &[ColumnMeta]) -> String {
+    let quoted_table = table_name
+        .split('.')
+        .filter(|part| !part.is_empty())
+        .map(|part| format!("\"{}\"", part.trim_matches('"').replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(".");
+    let quoted_table = if quoted_table.is_empty() {
+        "\"result\"".to_owned()
+    } else {
+        quoted_table
+    };
     if columns.is_empty() {
-        return String::from("INSERT INTO \"result\" VALUES (");
+        return format!("INSERT INTO {quoted_table} VALUES ");
     }
-    let mut prefix = String::from("INSERT INTO \"result\" (");
+    let mut prefix = format!("INSERT INTO {quoted_table} (");
     for (index, column) in columns.iter().enumerate() {
         if index > 0 {
             prefix.push_str(", ");
@@ -120,14 +201,20 @@ fn build_sql_insert_prefix(columns: &[ColumnMeta]) -> String {
         }
         prefix.push('"');
     }
-    prefix.push_str(") VALUES (");
+    prefix.push_str(") VALUES ");
     prefix
 }
 
-fn write_csv_quoted(out: &mut impl Write, field: &str) -> io::Result<()> {
-    if !field
-        .bytes()
-        .any(|b| matches!(b, b',' | b'"' | b'\r' | b'\n'))
+fn write_csv_quoted(
+    out: &mut impl Write,
+    field: &str,
+    delimiter: u8,
+    quote_all: bool,
+) -> io::Result<()> {
+    if !quote_all
+        && !field
+            .bytes()
+            .any(|b| b == delimiter || matches!(b, b'"' | b'\r' | b'\n'))
     {
         return out.write_all(field.as_bytes());
     }
@@ -141,23 +228,33 @@ fn write_csv_quoted(out: &mut impl Write, field: &str) -> io::Result<()> {
     out.write_all(b"\"")
 }
 
-fn csv_str_row<'a>(out: &mut impl Write, values: impl Iterator<Item = &'a str>) -> io::Result<()> {
+fn csv_str_row<'a>(
+    out: &mut impl Write,
+    values: impl Iterator<Item = &'a str>,
+    delimiter: u8,
+    quote_all: bool,
+) -> io::Result<()> {
     for (index, value) in values.enumerate() {
         if index > 0 {
-            out.write_all(b",")?;
+            out.write_all(&[delimiter])?;
         }
-        write_csv_quoted(out, value)?;
+        write_csv_quoted(out, value, delimiter, quote_all)?;
     }
     out.write_all(b"\r\n")
 }
 
-fn csv_value_row(out: &mut impl Write, row: &[CellValue]) -> io::Result<()> {
+fn csv_value_row(
+    out: &mut impl Write,
+    row: &[CellValue],
+    delimiter: u8,
+    quote_all: bool,
+) -> io::Result<()> {
     for (index, value) in row.iter().enumerate() {
         if index > 0 {
-            out.write_all(b",")?;
+            out.write_all(&[delimiter])?;
         }
         let field = text(value);
-        write_csv_quoted(out, &field)?;
+        write_csv_quoted(out, &field, delimiter, quote_all)?;
     }
     out.write_all(b"\r\n")
 }
@@ -173,8 +270,8 @@ fn write_sql_string(out: &mut impl Write, text: &str) -> io::Result<()> {
     out.write_all(b"'")
 }
 
-fn sql_row(out: &mut impl Write, prefix: &str, row: &[CellValue]) -> io::Result<()> {
-    out.write_all(prefix.as_bytes())?;
+fn sql_value_tuple(out: &mut impl Write, row: &[CellValue]) -> io::Result<()> {
+    out.write_all(b"(")?;
     for (index, value) in row.iter().enumerate() {
         if index > 0 {
             out.write_all(b", ")?;
@@ -196,7 +293,20 @@ fn sql_row(out: &mut impl Write, prefix: &str, row: &[CellValue]) -> io::Result<
             }
         }
     }
-    out.write_all(b");\n")
+    out.write_all(b")")
+}
+
+struct JsonObjectRow<'a>(&'a [&'a str], &'a [CellValue]);
+
+impl Serialize for JsonObjectRow<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (name, value) in self.0.iter().zip(self.1.iter()) {
+            map.serialize_entry(name, &JsonCell(value))?;
+        }
+        map.end()
+    }
 }
 
 struct JsonRow<'a>(&'a [CellValue]);
@@ -404,5 +514,74 @@ mod tests {
             .is_err()
         );
         assert!(write_result(&store, &id, ExportFormat::Csv, dir.path()).is_err());
+    }
+
+    #[test]
+    fn exports_with_custom_csv_ndjson_and_batched_sql_options() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (store, id) = sample_store(dir.path());
+
+        let csv_path = dir.path().join("custom.csv");
+        let csv_opts = ExportOptions {
+            csv_delimiter: Some(";".into()),
+            csv_include_header: Some(false),
+            csv_quote_all: Some(true),
+            json_ndjson: None,
+            sql_table_name: None,
+            sql_batch_size: None,
+        };
+        assert_eq!(
+            write_result_with_options(&store, &id, ExportFormat::Csv, &csv_path, Some(&csv_opts))
+                .expect("csv"),
+            2
+        );
+        let csv = std::fs::read_to_string(&csv_path).expect("read csv");
+        assert!(csv.starts_with("\"1\";"));
+        assert!(!csv.contains("id;note;flag"));
+
+        let ndjson_path = dir.path().join("out.ndjson");
+        let json_opts = ExportOptions {
+            csv_delimiter: None,
+            csv_include_header: None,
+            csv_quote_all: None,
+            json_ndjson: Some(true),
+            sql_table_name: None,
+            sql_batch_size: None,
+        };
+        assert_eq!(
+            write_result_with_options(
+                &store,
+                &id,
+                ExportFormat::Json,
+                &ndjson_path,
+                Some(&json_opts)
+            )
+            .expect("ndjson"),
+            2
+        );
+        let ndjson_text = std::fs::read_to_string(&ndjson_path).expect("read ndjson");
+        let lines: Vec<&str> = ndjson_text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let first: serde_json::Value = serde_json::from_str(lines[0]).expect("line 1");
+        assert_eq!(first["id"], 1);
+        assert_eq!(first["flag"], true);
+
+        let sql_path = dir.path().join("batched.sql");
+        let sql_opts = ExportOptions {
+            csv_delimiter: None,
+            csv_include_header: None,
+            csv_quote_all: None,
+            json_ndjson: None,
+            sql_table_name: Some("public.orders".into()),
+            sql_batch_size: Some(2),
+        };
+        assert_eq!(
+            write_result_with_options(&store, &id, ExportFormat::Sql, &sql_path, Some(&sql_opts))
+                .expect("sql"),
+            2
+        );
+        let sql = std::fs::read_to_string(&sql_path).expect("read sql");
+        assert_eq!(sql.matches("INSERT INTO \"public\".\"orders\"").count(), 1);
+        assert!(sql.contains("), ("));
     }
 }

@@ -8,15 +8,17 @@ use std::path::PathBuf;
 
 use dbcore_protocol::{
     ApplyTableEditsParams, ApplyTableEditsResult, BinaryPreview, BrowseTableParams,
-    BrowseTableResult, CancelParams, Capabilities, Cell, Column, ColumnValuePair, ConnectConfig,
-    ConnectParams, ConnectResult, DdlColumnSpec, DdlOperation, DescribeTableParams,
+    BrowseTableResult, CancelJobParams, CancelParams, Capabilities, Cell, Column, ColumnValuePair,
+    ConnectConfig, ConnectParams, ConnectResult, DdlColumnSpec, DdlOperation, DescribeTableParams,
     DescribeTableResult, DriverName, EditValue, ErrorCode, ErrorData, ExecuteParams, ExecuteResult,
-    FetchCellParams, FetchCellResult, FetchRowsParams, FetchRowsResult, FilterOperator, FullCell,
-    InitializeParams, InitializeResult, LspServerCapabilities, NetworkConnectConfig, Notice,
-    NoticeSeverity, PlanTableDdlParams, PlanTableDdlResult, PlanTableEditsParams,
-    PlanTableEditsResult, QueryError, QueryEvent, QueryEventParams, ServerInfo, StatementKind,
-    TableColumnMeta, TableEdit, TableEditSummary, TableFilter, TableSort, TestConnectionParams,
-    TestConnectionResult, TextRange, TlsMode, TlsSettings, TruncatedText,
+    ExportFormat, ExportOptions, ExportParams, FetchCellParams, FetchCellResult, FetchRowsParams,
+    FetchRowsResult, FilterOperator, FullCell, ImportColumnMapping, ImportDataParams, ImportFormat,
+    ImportOptions, InitializeParams, InitializeResult, JobEvent, JobEventParams,
+    LspServerCapabilities, NetworkConnectConfig, Notice, NoticeSeverity, PlanTableDdlParams,
+    PlanTableDdlResult, PlanTableEditsParams, PlanTableEditsResult, PreviewImportParams,
+    PreviewImportResult, QueryError, QueryEvent, QueryEventParams, ServerInfo, StartJobResult,
+    StatementKind, TableColumnMeta, TableEdit, TableEditSummary, TableFilter, TableSort,
+    TestConnectionParams, TestConnectionResult, TextRange, TlsMode, TlsSettings, TruncatedText,
 };
 use secrecy::ExposeSecret;
 use serde::Serialize;
@@ -565,6 +567,98 @@ fn describe_and_plan_ddl() {
             ],
             destructive: false,
             warnings: vec![],
+        },
+    );
+}
+
+#[test]
+fn export_import_and_jobs() {
+    assert_golden(
+        "export_params_with_options",
+        &ExportParams {
+            result_id: "r-1".into(),
+            format: ExportFormat::Csv,
+            target_path: "/tmp/out.csv".into(),
+            options: Some(ExportOptions {
+                csv_delimiter: Some(";".into()),
+                csv_include_header: Some(true),
+                csv_quote_all: Some(false),
+                json_ndjson: None,
+                sql_table_name: None,
+                sql_batch_size: None,
+            }),
+        },
+    );
+    assert_golden(
+        "preview_import_params",
+        &PreviewImportParams {
+            source_path: "/tmp/in.csv".into(),
+            format: ImportFormat::Csv,
+            delimiter: Some(",".into()),
+            has_header: Some(true),
+            max_rows: Some(20),
+        },
+    );
+    assert_golden(
+        "preview_import_result",
+        &PreviewImportResult {
+            headers: vec!["id".into(), "name".into()],
+            rows: vec![vec![Some("1".into()), Some("Ada".into())]],
+        },
+    );
+    assert_golden(
+        "import_data_params",
+        &ImportDataParams {
+            session_id: "s-1".into(),
+            profile_id: "p-1".into(),
+            path: vec!["main".into(), "users".into()],
+            format: ImportFormat::Csv,
+            source_path: "/tmp/in.csv".into(),
+            mapping: vec![ImportColumnMapping {
+                source_column: "name".into(),
+                target_column: "name".into(),
+            }],
+            options: Some(ImportOptions {
+                delimiter: Some(",".into()),
+                has_header: Some(true),
+                batch_size: Some(500),
+            }),
+        },
+    );
+    assert_golden(
+        "start_job_result",
+        &StartJobResult {
+            job_id: "j-1".into(),
+        },
+    );
+    assert_golden(
+        "cancel_job_params",
+        &CancelJobParams {
+            job_id: "j-1".into(),
+        },
+    );
+    assert_golden(
+        "job_event_progress",
+        &JobEventParams {
+            job_id: "j-1".into(),
+            event: JobEvent::Progress {
+                completed: 256,
+                total: Some(1024),
+                unit: "pages".into(),
+                message: Some("Copied 256 of 1024 pages…".into()),
+            },
+        },
+    );
+    assert_golden(
+        "job_event_finished",
+        &JobEventParams {
+            job_id: "j-1".into(),
+            event: JobEvent::Finished {
+                rows_processed: Some(1200),
+                bytes_written: None,
+                target_path: None,
+                message: Some("Imported 1200 rows".into()),
+            },
         },
     );
 }

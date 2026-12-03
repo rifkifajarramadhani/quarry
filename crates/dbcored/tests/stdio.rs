@@ -1397,3 +1397,239 @@ fn describe_table_and_plan_ddl_round_trip_create_alter_drop() {
     core.notify("exit", Value::Null);
     assert_eq!(core.finish().0, 0);
 }
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn export_import_and_sqlite_backup_jobs_work_end_to_end() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("ops.db");
+    let mut core = Core::spawn();
+    core.initialize();
+
+    let session = core.result(
+        "db/connect",
+        json!({
+            "profileId": "p-ops",
+            "config": { "driver": "sqlite", "path": db_path, "createIfMissing": true }
+        }),
+    )["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+
+    let setup = core.result(
+        "db/execute",
+        json!({
+            "sessionId": session,
+            "sql": "PRAGMA journal_mode = WAL; CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL, score INTEGER, code TEXT UNIQUE);"
+        }),
+    );
+    assert_eq!(
+        core.outcome(setup["queryId"].as_str().expect("q"))["kind"],
+        "finished"
+    );
+
+    // 1. Preview & import CSV into people.
+    let csv_path = dir.path().join("people.csv");
+    std::fs::write(&csv_path, "id;name;score;code\n1;Ada;100;C1\n2;Grace;;C2\n")
+        .expect("write csv");
+
+    let preview = core.result(
+        "db/previewImport",
+        json!({
+            "sourcePath": csv_path,
+            "format": "csv",
+            "delimiter": ";",
+            "hasHeader": true,
+            "maxRows": 10
+        }),
+    );
+    assert_eq!(preview["headers"], json!(["id", "name", "score", "code"]));
+    assert_eq!(preview["rows"].as_array().expect("rows").len(), 2);
+
+    let import_start = core.result(
+        "db/importData",
+        json!({
+            "sessionId": session,
+            "profileId": "p-ops",
+            "path": ["main", "people"],
+            "format": "csv",
+            "sourcePath": csv_path,
+            "mapping": [
+                { "sourceColumn": "id", "targetColumn": "id" },
+                { "sourceColumn": "name", "targetColumn": "name" },
+                { "sourceColumn": "score", "targetColumn": "score" },
+                { "sourceColumn": "code", "targetColumn": "code" }
+            ],
+            "options": { "delimiter": ";", "hasHeader": true, "batchSize": 10 }
+        }),
+    );
+    let import_job_id = import_start["jobId"].as_str().expect("jobId").to_owned();
+    let import_done = core.wait(|m| {
+        m["method"] == "db/jobEvent"
+            && m["params"]["jobId"] == import_job_id
+            && matches!(
+                m["params"]["kind"].as_str(),
+                Some("finished" | "failed" | "cancelled")
+            )
+    });
+    assert_eq!(import_done["params"]["kind"], "finished", "{import_done}");
+    assert_eq!(import_done["params"]["rowsProcessed"], 2);
+
+    // 2. Failing JSON import rolls back the batch and reports the row range.
+    let bad_json_path = dir.path().join("bad.json");
+    std::fs::write(
+        &bad_json_path,
+        r#"[{"id": 3, "name": "Linus", "score": 50, "code": "C3"}, {"id": 4, "name": "Dup", "score": 10, "code": "C1"}]"#,
+    )
+    .expect("write bad json");
+    let bad_start = core.result(
+        "db/importData",
+        json!({
+            "sessionId": session,
+            "profileId": "p-ops",
+            "path": ["main", "people"],
+            "format": "json",
+            "sourcePath": bad_json_path,
+            "mapping": [
+                { "sourceColumn": "id", "targetColumn": "id" },
+                { "sourceColumn": "name", "targetColumn": "name" },
+                { "sourceColumn": "score", "targetColumn": "score" },
+                { "sourceColumn": "code", "targetColumn": "code" }
+            ],
+            "options": { "batchSize": 10 }
+        }),
+    );
+    let bad_job_id = bad_start["jobId"].as_str().expect("jobId").to_owned();
+    let bad_done = core.wait(|m| {
+        m["method"] == "db/jobEvent"
+            && m["params"]["jobId"] == bad_job_id
+            && matches!(
+                m["params"]["kind"].as_str(),
+                Some("finished" | "failed" | "cancelled")
+            )
+    });
+    assert_eq!(bad_done["params"]["kind"], "failed", "{bad_done}");
+    assert!(
+        bad_done["params"]["error"]["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("rows 1..=2")),
+        "{bad_done}"
+    );
+
+    // 3. Query imported rows and export with NDJSON and batched SQL options.
+    let sel = core.result(
+        "db/execute",
+        json!({ "sessionId": session, "sql": "SELECT id, name, score, code FROM people ORDER BY id" }),
+    );
+    let sel_out = core.outcome(sel["queryId"].as_str().expect("q"));
+    let result_id = sel_out["resultId"].as_str().expect("resultId");
+    let page = core.result(
+        "db/fetchRows",
+        json!({ "resultId": result_id, "offset": 0, "limit": 10 }),
+    );
+    // Row 3 from the rolled-back batch must NOT exist!
+    assert_eq!(
+        page["rows"],
+        json!([[1, "Ada", 100, "C1"], [2, "Grace", null, "C2"]])
+    );
+
+    let ndjson_out = dir.path().join("people.ndjson");
+    let exp = core.result(
+        "db/export",
+        json!({
+            "resultId": result_id,
+            "format": "json",
+            "targetPath": ndjson_out,
+            "options": { "jsonNdjson": true }
+        }),
+    );
+    assert_eq!(exp["rowsWritten"], 2);
+    let ndjson_text = std::fs::read_to_string(&ndjson_out).expect("read ndjson");
+    assert_eq!(ndjson_text.lines().count(), 2);
+
+    // 4. Online SQLite backup + reopen integrity_check + no-overwrite guard.
+    let backup_path = dir.path().join("ops-backup.db");
+    let bak_start = core.result(
+        "db/startBackup",
+        json!({
+            "profileId": "p-ops",
+            "config": { "driver": "sqlite", "path": db_path },
+            "targetPath": backup_path
+        }),
+    );
+    let bak_job_id = bak_start["jobId"].as_str().expect("jobId").to_owned();
+    let bak_done = core.wait(|m| {
+        m["method"] == "db/jobEvent"
+            && m["params"]["jobId"] == bak_job_id
+            && matches!(
+                m["params"]["kind"].as_str(),
+                Some("finished" | "failed" | "cancelled")
+            )
+    });
+    assert_eq!(bak_done["params"]["kind"], "finished", "{bak_done}");
+    assert!(backup_path.exists());
+
+    // Reopen the backup database and verify integrity + rows.
+    let bak_session = core.result(
+        "db/connect",
+        json!({
+            "profileId": "p-ops-bak",
+            "config": { "driver": "sqlite", "path": backup_path, "readOnly": true }
+        }),
+    )["sessionId"]
+        .as_str()
+        .expect("bak session")
+        .to_owned();
+    let check_q = core.result(
+        "db/execute",
+        json!({ "sessionId": bak_session, "sql": "PRAGMA integrity_check" }),
+    );
+    let check_out = core.outcome(check_q["queryId"].as_str().expect("q"));
+    let check_rows = core.result(
+        "db/fetchRows",
+        json!({ "resultId": check_out["resultId"], "offset": 0, "limit": 10 }),
+    );
+    assert_eq!(check_rows["rows"], json!([["ok"]]));
+
+    // Second backup to the exact same path must fail without overwriting.
+    let dup_start = core.result(
+        "db/startBackup",
+        json!({
+            "profileId": "p-ops",
+            "config": { "driver": "sqlite", "path": db_path },
+            "targetPath": backup_path
+        }),
+    );
+    let dup_job_id = dup_start["jobId"].as_str().expect("jobId").to_owned();
+    let dup_done = core.wait(|m| {
+        m["method"] == "db/jobEvent"
+            && m["params"]["jobId"] == dup_job_id
+            && matches!(
+                m["params"]["kind"].as_str(),
+                Some("finished" | "failed" | "cancelled")
+            )
+    });
+    assert_eq!(dup_done["params"]["kind"], "failed", "{dup_done}");
+
+    // db/cancelJob is idempotent on completed/unknown jobs.
+    core.result("db/cancelJob", json!({ "jobId": bak_job_id }));
+
+    // db/startRestore enforces explicit confirmation.
+    assert_eq!(
+        core.error_code(
+            "db/startRestore",
+            json!({
+                "profileId": "p-pg",
+                "config": { "driver": "postgres", "host": "127.0.0.1", "port": 5432, "database": "app", "user": "app" },
+                "sourcePath": backup_path,
+                "confirmed": false
+            })
+        ),
+        "CONFIRMATION_REQUIRED"
+    );
+
+    core.call("shutdown", Value::Null);
+    core.notify("exit", Value::Null);
+    assert_eq!(core.finish().0, 0);
+}

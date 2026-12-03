@@ -9,13 +9,15 @@ use ts_rs::{Config, TS};
 
 use crate::{
     ApplyTableEditsParams, ApplyTableEditsResult, BrowseTableParams, BrowseTableResult,
-    CancelParams, ConnectParams, ConnectResult, DescribeTableParams, DescribeTableResult,
-    DisconnectParams, DisposeResultParams, EmptyResult, ErrorData, ExecuteParams, ExecuteResult,
-    ExportParams, ExportResult, FetchCellParams, FetchCellResult, FetchRowsParams, FetchRowsResult,
-    InitializationOptions, InitializeResult, IntrospectParams, MAX_CELL_BYTES, MAX_PAGE_LIMIT,
-    PROTOCOL_VERSION, PlanTableDdlParams, PlanTableDdlResult, PlanTableEditsParams,
-    PlanTableEditsResult, QueryError, QueryEvent, QueryEventParams, SchemaNode, SplitParams,
-    TestConnectionParams, TestConnectionResult, TransactionParams, methods,
+    CancelJobParams, CancelParams, ConnectParams, ConnectResult, DescribeTableParams,
+    DescribeTableResult, DisconnectParams, DisposeResultParams, EmptyResult, ErrorData,
+    ExecuteParams, ExecuteResult, ExportParams, ExportResult, FetchCellParams, FetchCellResult,
+    FetchRowsParams, FetchRowsResult, ImportDataParams, InitializationOptions, InitializeResult,
+    IntrospectParams, JobEvent, JobEventParams, MAX_CELL_BYTES, MAX_PAGE_LIMIT, PROTOCOL_VERSION,
+    PlanTableDdlParams, PlanTableDdlResult, PlanTableEditsParams, PlanTableEditsResult,
+    PreviewImportParams, PreviewImportResult, QueryError, QueryEvent, QueryEventParams, SchemaNode,
+    SplitParams, StartBackupParams, StartJobResult, StartRestoreParams, TestConnectionParams,
+    TestConnectionResult, TransactionParams, methods,
 };
 
 const HEADER: &str =
@@ -111,6 +113,15 @@ fn export_all(cfg: &Config) -> Result<(), ts_rs::ExportError> {
     FetchCellResult::export_all(cfg)?;
     ExportParams::export_all(cfg)?;
     ExportResult::export_all(cfg)?;
+    PreviewImportParams::export_all(cfg)?;
+    PreviewImportResult::export_all(cfg)?;
+    ImportDataParams::export_all(cfg)?;
+    StartBackupParams::export_all(cfg)?;
+    StartRestoreParams::export_all(cfg)?;
+    StartJobResult::export_all(cfg)?;
+    CancelJobParams::export_all(cfg)?;
+    JobEventParams::export_all(cfg)?;
+    JobEvent::export_all(cfg)?;
     DisposeResultParams::export_all(cfg)?;
     ErrorData::export_all(cfg)?;
     QueryError::export_all(cfg)?;
@@ -145,6 +156,12 @@ fn constants_ts() -> String {
         ("fetchRows", methods::FETCH_ROWS),
         ("fetchCell", methods::FETCH_CELL),
         ("export", methods::EXPORT),
+        ("previewImport", methods::PREVIEW_IMPORT),
+        ("importData", methods::IMPORT_DATA),
+        ("startBackup", methods::START_BACKUP),
+        ("startRestore", methods::START_RESTORE),
+        ("cancelJob", methods::CANCEL_JOB),
+        ("jobEvent", methods::JOB_EVENT),
         ("cancel", methods::CANCEL),
         ("disposeResult", methods::DISPOSE_RESULT),
         ("ping", methods::PING),

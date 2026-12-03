@@ -3,8 +3,11 @@
 //! rusqlite is synchronous, so every call runs on Tokio's blocking pool and
 //! never stalls the async workers that serve `db/cancel` and health pings.
 
+mod backup;
 mod connection;
 mod error;
+
+pub use crate::backup::{BackupOutcome, BackupProgress, remove_stale_backups, run_sqlite_backup};
 
 use std::time::Duration;
 

@@ -7,6 +7,9 @@
 mod convert;
 mod export;
 mod framing;
+mod import;
+mod jobs;
+mod pg_backup;
 mod repl;
 mod rpc;
 mod server;

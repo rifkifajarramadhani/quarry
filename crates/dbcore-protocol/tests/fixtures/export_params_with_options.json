@@ -1,0 +1,10 @@
+{
+  "format": "csv",
+  "options": {
+    "csvDelimiter": ";",
+    "csvIncludeHeader": true,
+    "csvQuoteAll": false
+  },
+  "resultId": "r-1",
+  "targetPath": "/tmp/out.csv"
+}
