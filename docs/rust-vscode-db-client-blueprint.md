@@ -396,13 +396,16 @@ flowchart TB
     P1["<b>Phase 1 · MVP</b> (6–8 weeks, est.)<br/>PostgreSQL + MySQL, connection UI, SecretStorage, TLS<br/>Schema explorer, ResultStore with spill and cap, cancel, CSV/JSON export<br/>Virtual grid, query history, all seven platform VSIX builds"]
     G1{{"Gate: cancel and 1M-row tests pass on every platform; a handful of beta users daily"}}
     P2["<b>Phase 2 · Daily driver</b> (6–8 weeks, est.)<br/>SSH tunnels, production tags, destructive-query confirm, read-only mode<br/>Schema-aware SQL completion over LSP, manual transaction mode<br/>Public release on the VS Code Marketplace and Open VSX"]
-    G2{{"Gate: a month in public with no open data-loss or credential bugs"}}
+    G2{{"Gate: signed full release, clean installs, and 30 days on both registries with zero open data-loss or credential-leak bugs"}}
     P3["<b>Deferred (v2+)</b> · only when users ask for it<br/>Database backup and restore, grid data editing, EXPLAIN plan viewer<br/>ER diagrams, server-side cursors, ~/.ssh/config, MessagePack pages<br/>SQL Server via tiberius and other engines after driver conformance"]
 
     P0 --> G0 --> P1 --> G1 --> P2 --> G2 -.-> P3
 ```
 
 Each gate is a test you can run, not a feeling. Durations are rough estimates for one developer working part-time; the MVP row is where most of the real engineering happens.
+
+See the [Phase 2 exit gate](development-plan.md#phase-2-exit-gate) for release
+status and the remaining verification steps.
 
 ### Database backup and restore
 
@@ -430,11 +433,11 @@ publish atomically without overwriting (`hard_link` + `remove_file`, since POSIX
 `rename` overwrites and the workspace forbids `unsafe_code`). Pace incremental
 batches (e.g., 256–512 pages per step with inter-step throttling) so the copy
 does not saturate the host disk while giving Quarry points to report progress
-and cancel. Because concurrent writes to the source reset the backup cursor to
-page 1, bound retries tightly (e.g., max 3 restarts) and surface a clear failure
-if the copy cannot finish; `VACUUM INTO` remains a future opt-in fallback for
-write-heavy WAL databases (single read snapshot and compacted output, at the
-cost of no page-level progress/pacing and a held WAL read mark).
+and cancel. Writes from other connections can restart the copy inside SQLite.
+Bound the observed restarts and the time without forward progress, then report
+failure if the copy cannot finish. `VACUUM INTO` remains a future opt-in fallback
+for write-heavy WAL databases. It takes one read snapshot and compacts the
+output, while holding a WAL read mark and providing no page-level progress or pacing.
 [SQLite Online Backup API](https://www.sqlite.org/backup.html)
 
 If demand justifies server support, wrap PostgreSQL's `pg_dump` and `pg_restore`

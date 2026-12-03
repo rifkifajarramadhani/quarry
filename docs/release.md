@@ -3,18 +3,16 @@
 The [tagged release workflow](../.github/workflows/release.yml) builds and
 verifies platform-specific VSIX packages before publishing them.
 
-## Publish the first Linux release
+## First Linux release
 
-- Own the `quarry-dev` publisher on the VS Code Marketplace, or update the
-  publisher in the extension manifest to the registered name. Configure
-  [Marketplace Trusted Publishing](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#publish-with-github-actions-and-trusted-publishing)
-  for `release.yml` in the GitHub `release` environment.
-- Set the repository Actions variable `QUARRY_LINUX_RELEASE_TAG` to `v0.1.1`
-  before pushing the tag. Keep that value for retries of that release.
-- After CI passes on `main`, push `v0.1.1` and verify the Linux VSIX installation.
-  The release workflow publishes `linux-x64`, `linux-arm64`, and `alpine-x64`
-  to the Marketplace and attaches the same files and checksums to GitHub.
-  The VSIX includes Quarry's [Apache-2.0 license](../LICENSE).
+[v0.1.1](https://github.com/rifkifajarramadhani/quarry/releases/tag/v0.1.1)
+published `linux-x64`, `linux-arm64`, and `alpine-x64` on 2026-12-03 to the
+[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=quarry-dev.quarry-db)
+and GitHub. Keep the repository Actions variable `QUARRY_LINUX_RELEASE_TAG`
+set to `v0.1.1` for retries of that release. The `quarry-dev` publisher uses
+[Marketplace Trusted Publishing](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#publish-with-github-actions-and-trusted-publishing)
+for `release.yml` in the GitHub `release` environment. The VSIX includes Quarry's
+[Apache-2.0 license](../LICENSE).
 
 ## Configure the full release
 
@@ -29,17 +27,18 @@ versions must match the new tag.
   the bootstrap token.
   [Open VSX trusted publishing](https://github.com/eclipse-openvsx/openvsx/wiki/Trusted-Publishing)
 - Store `APPLE_SIGNING_CERTIFICATE` (base64 P12), `APPLE_CERTIFICATE_PASSWORD`,
-  and `APPLE_NOTARY_KEY` (base64 App Store Connect team API key) as Actions
-  secrets. Set `APPLE_SIGNING_IDENTITY` to the Developer ID Application
-  identity and set `APPLE_NOTARY_KEY_ID` and `APPLE_NOTARY_ISSUER_ID` as
-  Actions variables. The sidecar is a standalone Mach-O inside a VSIX.
+  and `APPLE_NOTARY_KEY` (base64 App Store Connect team API key) as repository
+  Actions secrets so `release.yml` can pass them to the reusable build workflow.
+  Set `APPLE_SIGNING_IDENTITY` to the Developer ID Application identity and
+  set `APPLE_NOTARY_KEY_ID` and `APPLE_NOTARY_ISSUER_ID` as repository Actions
+  variables. The sidecar is a standalone Mach-O inside a VSIX.
   Notarization publishes its ticket for Gatekeeper to retrieve.
   [Apple notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow/)
 - Configure Azure Artifact Signing with an identity that has the Artifact
   Signing Certificate Profile Signer role. Set `AZURE_CLIENT_ID`,
   `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_SIGNING_ENDPOINT`,
-  `AZURE_SIGNING_ACCOUNT`, and `AZURE_SIGNING_PROFILE` as Actions variables.
-  Scope the identity's GitHub federation to the repository's release tags.
+  `AZURE_SIGNING_ACCOUNT`, and `AZURE_SIGNING_PROFILE` as repository Actions
+  variables. Scope the identity's GitHub federation to the repository's release tags.
   The signing job runs on Windows x64. The signed ARM64 package is tested on
   a native Windows ARM64 runner.
   [Microsoft Artifact Signing action](https://github.com/Azure/artifact-signing-action)
@@ -49,6 +48,10 @@ A stable tag such as `v1.2.3` must match the versions in `Cargo.toml` and
 `extension/package.json`.
 
 ## Verify clean installations
+
+The `release` environment requires reviewer approval. While the publish job is
+waiting for approval, download the VSIX artifacts from the tagged build and
+test those packages. Approve the job after the clean installs pass.
 
 Use disposable machines or Windows and macOS VM snapshots that have never
 run Quarry. Install a downloaded VSIX for the machine's architecture, connect
@@ -78,7 +81,8 @@ file byte for byte. A mismatch or failed download leaves the GitHub Release
 in draft. If the draft has an incomplete asset set, complete the staged set
 from the same successful build before retrying.
 
-After publication, confirm the listing and platform packages in each registry
-included in the release. Record the full release's publication date. Phase 2
-closes after the full release runs for 30 days without any open data-loss or
-credential-leak bugs.
+After publication, confirm the full version and all seven platform packages in
+the Marketplace, Open VSX, and GitHub. Start the 30-day observation window when
+the full version is available in both registries. Record the publication date,
+release run, clean-machine results, and any data-loss or credential-leak
+reports with the [Phase 2 exit gate](development-plan.md#phase-2-exit-gate).

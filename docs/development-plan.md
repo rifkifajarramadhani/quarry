@@ -27,7 +27,7 @@ flowchart TB
     P1["<b>Phase 1 · MVP</b> (6–8 weeks, est.)<br/>ResultStore spill/cap/LRU, dialect SQL splitter<br/>Postgres + MySQL drivers + conformance suite, TLS<br/>SecretStorage, schema explorer, Glide virtual grid, export, history, 7-target VSIX"]
     G1{{"Gate 1: Server-side cancel + 1M-row RSS tests pass; 7 VSIX smoke tests green; daily beta"}}
     P2["<b>Phase 2 · Daily driver & release</b> (6–8 weeks, est.)<br/>In-process SSH tunnels (russh + TOFU), prod safety rails & read-only<br/>Manual transaction mode, schema-aware LSP SQL completion<br/>Diagnostics bundle, signing/notarization, Marketplace & Open VSX"]
-    G2{{"Gate 2: 30 days public with zero open data-loss or credential-leak bugs"}}
+    G2{{"Gate 2: Signed full release, clean installs, and 30 days on both registries with zero open data-loss or credential-leak bugs"}}
     P3["<b>Phase 3 · Deferred backlog (v2+)</b><br/>Database backup and restore, grid data editing, SQL Server, EXPLAIN viewer<br/>Server-side cursors, ~/.ssh/config, credential providers, MessagePack"]
 
     P0 --> G0 --> P1 --> G1 --> P2 --> G2 -.-> P3
@@ -275,11 +275,36 @@ Signing and publication are wired in [release.yml](../.github/workflows/release.
 - Clean-machine install checks pass on Linux, macOS (Gatekeeper), and Windows (SmartScreen/Defender)
 - Public Marketplace and Open VSX releases run for 30 days with zero open data-loss or credential-leak bugs
 
+The Phase 2 feature work is in place. At `c5eeb6e`, the
+[Quarry CI run](https://github.com/rifkifajarramadhani/quarry/actions/runs/47048336994)
+passed all seven VSIX build and startup checks, including the packaged Linux
+editor smoke test. The matching
+[driver conformance run](https://github.com/rifkifajarramadhani/quarry/actions/runs/47048336812)
+passed the database and OpenSSH suites. Clean-machine checks for a signed full
+release are still pending.
+
+[v0.1.1](https://github.com/rifkifajarramadhani/quarry/releases/tag/v0.1.1)
+shipped for Linux on the Marketplace and GitHub on 2026-12-03. The 30-day
+observation window starts when a full release is available on both registries.
+
+1. Configure Apple signing and notarization and Windows signing. Confirm the
+   Open VSX namespace and first-publication access. The
+   [full release setup](release.md#configure-the-full-release) lists the inputs.
+2. Build the next version on all seven targets. With publication awaiting
+   approval, run the [clean install checks](release.md#verify-clean-installations)
+   on the release artifacts and record the results.
+3. Approve publication. Verify the version and target packages on the
+   Marketplace, Open VSX, and GitHub. Record when the version became available
+   on both registries and check incoming reports against the exit gate.
+
 ---
 
 ## Phase 3: Deferred backlog (v2+)
 
 Do not start any item below until Phase 2's exit gate is met and user demand justifies the maintenance cost.
+If demand for backups is confirmed, start with a file-backed SQLite snapshot
+that can be reopened as a new database. See the
+[first increment](#first-increment-async-job-runtime-and-sqlite-backup-to-a-new-file).
 
 | Candidate feature | Trigger to build | Prerequisites / guardrails |
 | --- | --- | --- |
@@ -307,11 +332,12 @@ as separate product decisions.
 
 #### First increment: Async job runtime and SQLite backup to a new file
 
-- [ ] Add an additive async job protocol (`db/startBackup`, `db/cancelJob`, and
-  throttled `<= 200 ms` `db/jobEvent` notifications) and a `JobManager` in
-  `dbcored` enforcing a concurrency cap (1 active job per profile, at most 2
-  globally) so backup work never blocks session actors, LSP completions, health
-  pings, or Tokio's shared `spawn_blocking` pool.
+- [ ] Add `db/startBackup`, `db/cancelJob`, and `db/jobEvent` to the protocol.
+  Send progress at most once every 200 ms per job and send terminal events
+  immediately. A `JobManager` in `dbcored` caps concurrency at one active job
+  per profile and two globally. Run backup work outside session actors and
+  Tokio's shared `spawn_blocking` pool so queries, completions, and health
+  pings stay responsive.
 - [ ] Add a backup command for the main database of a file-backed SQLite profile
   wired to a cancellable VS Code progress notification. Enable `rusqlite`'s
   `backup` feature, preflight free disk space on the destination mount (and warn
@@ -325,15 +351,19 @@ as separate product decisions.
   closing the staging connection, call `sync_all()` once and publish atomically
   without overwriting (`hard_link` + `remove_file`, avoiding POSIX `rename`
   clobber and `unsafe` code). Handle locks, disk errors, cancellation, and stale
-  temporary files after a sidecar crash. Reopen the snapshot directly or recover
-  a working copy to another new file with the same backup operation.
+  temporary files after a sidecar crash. Also bound the time spent retrying
+  without progress because SQLite can restart the copy internally. Treat the
+  successful publication step as the point after which cancellation cannot undo
+  the backup. Reopen the snapshot directly or recover a working copy to another
+  new file with the same backup operation.
 - [ ] Prove the round trip with a disposable WAL-mode database under concurrent
   writes. Reopen the result, check integrity, and compare schema objects and data
   against a known committed state. Exercise cancellation, restart-cap abort,
-  low-space/write failure, and a destination collision. Verify that a failed job
-  preserves the source and any existing destination, leaves no partial file at
-  the chosen path, and does not stall concurrent queries. Run the backup and
-  reopen flow through a packaged extension in a remote workspace.
+  low-space/write failure, a destination collision, and a filesystem that
+  rejects the no-overwrite publication operation. Verify that a failed job
+  preserves the source and any existing destination and leaves no partial file
+  at the chosen path. Verify that concurrent queries stay responsive. Run the
+  backup and reopen flow through a packaged extension in a remote workspace.
 
 #### Follow-up: PostgreSQL logical dump and restore
 
