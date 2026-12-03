@@ -397,12 +397,48 @@ flowchart TB
     G1{{"Gate: cancel and 1M-row tests pass on every platform; a handful of beta users daily"}}
     P2["<b>Phase 2 · Daily driver</b> (6–8 weeks, est.)<br/>SSH tunnels, production tags, destructive-query confirm, read-only mode<br/>Schema-aware SQL completion over LSP, manual transaction mode<br/>Public release on the VS Code Marketplace and Open VSX"]
     G2{{"Gate: a month in public with no open data-loss or credential bugs"}}
-    P3["<b>Deferred (v2+)</b> · only when users ask for it<br/>Grid data editing, SQL Server via tiberius, EXPLAIN plan viewer<br/>ER diagrams, server-side cursors, ~/.ssh/config, MessagePack pages<br/>New engines only after they pass the driver conformance suite"]
+    P3["<b>Deferred (v2+)</b> · only when users ask for it<br/>Database backup and restore, grid data editing, EXPLAIN plan viewer<br/>ER diagrams, server-side cursors, ~/.ssh/config, MessagePack pages<br/>SQL Server via tiberius and other engines after driver conformance"]
 
     P0 --> G0 --> P1 --> G1 --> P2 --> G2 -.-> P3
 ```
 
 Each gate is a test you can run, not a feeling. Durations are rough estimates for one developer working part-time; the MVP row is where most of the real engineering happens.
+
+### Database backup and restore
+
+After the Phase 2 exit gate, consider on-demand backups for local recovery and
+logical dumps for refreshing development or staging databases. The unit is one
+database, including its schema and data. `db/export` takes a `resultId` and writes
+the rows retained for that query. Backup jobs use the database engine directly,
+so query row caps and result eviction have no effect on the artifact.
+
+| Approach | Benefits | Costs and limitations |
+| --- | --- | --- |
+| Document the engine tools | Gives users a path now with little Quarry maintenance | Users manage client installation, connection settings, files, and errors outside VS Code |
+| Use each engine's backup API or tools | Keeps engine-specific snapshot and restore behavior and produces artifacts users can use outside Quarry | Adds cancellation, disk and lock handling, and per-engine compatibility testing. Server tools also add executable discovery, version checks, and credential handling |
+| Generate a shared dump format in Rust | Gives Quarry control over the format and avoids external client binaries | Quarry would own snapshot consistency, object dependencies, type fidelity, and compatible restores across engines. Each engine version expands the test and support burden |
+
+Start with the SQLite Online Backup API. Quarry already bundles SQLite, and the
+result is a database file users can reopen directly. Incremental copies give
+Quarry points to report progress and cancel. They still consume disk space and
+I/O, and a source under sustained writes can repeatedly restart the copy.
+Bound retries and surface a clear failure if the copy cannot finish.
+[SQLite Online Backup API](https://www.sqlite.org/backup.html)
+
+If demand justifies server support, wrap PostgreSQL's `pg_dump` and `pg_restore`
+first, then assess MySQL and MariaDB separately. A PostgreSQL archive covers one
+database. Cluster-wide roles and tablespaces and any required extensions must be
+provisioned as appropriate on the target. Tool and server versions constrain
+compatibility, and restore can execute code from the source database. Scope the
+first server restore to a trusted archive and a fresh non-production database.
+[PostgreSQL dump](https://www.postgresql.org/docs/current/app-pgdump.html) · [PostgreSQL restore](https://www.postgresql.org/docs/current/app-pgrestore.html)
+
+The extension chooses and confirms the source and destination. The Rust sidecar
+owns the job on the workspace host and reports its status. Backup files and
+restore inputs stay on that host during the job and carry sensitive data.
+Credentials stay out of child-process argument lists and environments. Both
+credentials and dump contents stay out of logs and diagnostic bundles. See the
+[phased implementation and acceptance checks](development-plan.md#database-backup-and-restore).
 
 ## 11. Risks and open questions
 

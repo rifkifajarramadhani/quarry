@@ -28,7 +28,7 @@ flowchart TB
     G1{{"Gate 1: Server-side cancel + 1M-row RSS tests pass; 7 VSIX smoke tests green; daily beta"}}
     P2["<b>Phase 2 · Daily driver & release</b> (6–8 weeks, est.)<br/>In-process SSH tunnels (russh + TOFU), prod safety rails & read-only<br/>Manual transaction mode, schema-aware LSP SQL completion<br/>Diagnostics bundle, signing/notarization, Marketplace & Open VSX"]
     G2{{"Gate 2: 30 days public with zero open data-loss or credential-leak bugs"}}
-    P3["<b>Phase 3 · Deferred backlog (v2+)</b><br/>Grid data editing, SQL Server (tiberius), EXPLAIN viewer<br/>Server-side cursors, ~/.ssh/config, credential providers, MessagePack"]
+    P3["<b>Phase 3 · Deferred backlog (v2+)</b><br/>Database backup and restore, grid data editing, SQL Server, EXPLAIN viewer<br/>Server-side cursors, ~/.ssh/config, credential providers, MessagePack"]
 
     P0 --> G0 --> P1 --> G1 --> P2 --> G2 -.-> P3
 ```
@@ -283,6 +283,7 @@ Do not start any item below until Phase 2's exit gate is met and user demand jus
 
 | Candidate feature | Trigger to build | Prerequisites / guardrails |
 | --- | --- | --- |
+| Database backup and restore | Repeated requests to snapshot SQLite databases or refresh development databases | Start with SQLite snapshots to new files. Validate server tool integration separately |
 | Inline grid data editing (`UPDATE`/`INSERT`/`DELETE` by PK) | Top user demand post-v1 | Requires PK detection, generated DML preview, explicit transaction apply, and read-only lock checks; keep wire DTOs additive |
 | SQL Server driver (`tiberius`) | Enterprise demand | Pure Rust; must pass the full driver conformance suite before shipping |
 | `EXPLAIN` / execution plan viewer | Performance-focused users | Engine-specific JSON plan parsing + webview visualizer |
@@ -292,6 +293,52 @@ Do not start any item below until Phase 2's exit gate is met and user demand jus
 | MessagePack row pages | Profiling proves JSON paging is a bottleneck | Negotiate via `initialize` capabilities; keep JSON fallback |
 | Standalone CLI or Tauri desktop app | Multi-surface reuse | Enabled by keeping `dbcore-engine` free of LSP types from Phase 0 |
 | Oracle driver (`ODPI-C`) | Only if strategic | Breaks single static binary model; requires explicit packaging strategy |
+
+### Database backup and restore
+
+The [blueprint trade-offs](rust-vscode-db-client-blueprint.md#database-backup-and-restore)
+favor engine-native formats. Scope these milestones to user-initiated operations
+on a single database. Treat scheduled backups, retention, point-in-time recovery,
+and cross-engine migration as separate product decisions.
+
+#### First increment: SQLite backup and recovery to a new file
+
+- [ ] Add a backup command for the main database of a file-backed SQLite profile.
+  Show the source and the new destination on the extension host. Use SQLite's
+  Online Backup API on a dedicated read-only source connection. Copy committed
+  data in bounded batches and report progress and cancellation.
+- [ ] Stage the snapshot in a private temporary file next to the destination and
+  publish it only after a successful copy, using a file operation that refuses
+  to overwrite an existing destination. Handle locks, disk errors, cancellation,
+  and stale temporary files after a sidecar crash. Reopen the snapshot directly
+  or recover a working copy to another new file with the same backup operation.
+- [ ] Prove the round trip with a disposable WAL-mode database under concurrent
+  writes. Reopen the result, check integrity, and compare schema objects and data
+  against a known committed state. Exercise cancellation, write failure, and a
+  destination collision. Verify that a failed job preserves the source and any
+  existing destination, and leaves no partial file at the chosen path. Run the
+  backup and reopen flow through a packaged extension in a remote workspace.
+
+#### Follow-up: PostgreSQL logical dump and restore
+
+- [ ] Confirm demand and validate a compatible `pg_dump` and `pg_restore` pair
+  installed on the workspace host. Define supported server and archive versions
+  before exposing the commands. Verify that tool authentication honors the saved
+  TLS and SSH settings and the existing rules for credentials. Reject unsupported
+  configurations with an actionable error.
+- [ ] Publish a single-database archive only after a successful dump. Restore
+  trusted archives into explicitly confirmed fresh databases on writable
+  non-production profiles. Transfer archive bytes directly between the tool and
+  disk. Bound progress and diagnostic output, stop and reap the tool on
+  cancellation, surface partial restore state when a rollback is unavailable,
+  and require an explicit retry.
+- [ ] Run a disposable PostgreSQL round trip covering schema, rows, constraints,
+  sequence state, and binary data. Cover version mismatch, cancellation,
+  permission errors, credential redaction, and a restore that fails after work
+  starts. Verify file selection and tool discovery in a remote workspace.
+- [ ] Evaluate MySQL and MariaDB separately when demand warrants it. Establish
+  supported tool and server versions, consistency guarantees, and restore tests
+  for each before making a support commitment.
 
 ---
 
