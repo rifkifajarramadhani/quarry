@@ -14,6 +14,7 @@ import { sqlLanguage } from "./query/sql-language";
 import { RESULTS_VIEW_ID, ResultsPanel } from "./results/results-panel";
 import { type ConfirmWarning, confirmWarning } from "./shared/confirm-warning";
 import { TableDataViewManager } from "./tables/table-data-view";
+import { TableDesignerManager } from "./tables/table-designer";
 
 /** Hooks exposed only when VS Code runs the extension under test. */
 export interface TestApi {
@@ -81,19 +82,29 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
     treeDataProvider: connectionsView,
   });
   let tableViews: TableDataViewManager | undefined;
+  let tableDesigner: TableDesignerManager | undefined;
   const results = new ResultsPanel(context.extensionUri, core, pageSize, (queryId) =>
-    Boolean(tableViews?.ownsQuery(queryId)),
+    Boolean(tableViews?.ownsQuery(queryId) || tableDesigner?.ownsQuery(queryId)),
   );
   tableViews = new TableDataViewManager(context.extensionUri, core, sessions, pageSize, ask);
+  tableDesigner = new TableDesignerManager(
+    context.extensionUri,
+    core,
+    sessions,
+    connectionsView,
+    ask,
+  );
   const history = new HistoryStore(context.globalStorageUri.fsPath);
   const runner = new QueryRunner(core, sessions, results, output, history, ask);
   const liveSessions = sessions;
   const liveTableViews = tableViews;
+  const liveTableDesigner = tableDesigner;
 
   context.subscriptions.push(
     output,
     results,
     liveTableViews,
+    liveTableDesigner,
     runner,
     liveSessions,
     connectionEditor,
@@ -134,25 +145,89 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
       return profile;
     }),
     vscode.commands.registerCommand("dbclient.openTableView", async (arg?: unknown) => {
-      if (
-        typeof arg !== "object" ||
-        arg === null ||
-        !("profile" in arg) ||
-        !("node" in arg) ||
-        !("path" in arg) ||
-        !Array.isArray((arg as { path: unknown }).path)
-      ) {
-        return;
-      }
-      const entry = arg as {
-        profile: Profile;
-        path: string[];
-        node?: { kind?: string };
-      };
-      if (entry.node?.kind !== "table" && entry.node?.kind !== "view") {
+      const entry = parseTreeNodeArg(arg);
+      if (!entry || (entry.node?.kind !== "table" && entry.node?.kind !== "view")) {
         return;
       }
       await liveTableViews.open(entry.profile, entry.path, entry.node.kind === "view");
+    }),
+    vscode.commands.registerCommand("dbclient.viewDdl", async (arg?: unknown) => {
+      const entry = parseTreeNodeArg(arg);
+      if (entry) {
+        await liveTableDesigner.openViewDdl(entry.profile, entry.path);
+      }
+    }),
+    vscode.commands.registerCommand("dbclient.createTable", async (arg?: unknown) => {
+      const entry = parseTreeNodeArg(arg);
+      if (!entry) return;
+      const schema = entry.node?.kind === "schema" ? entry.node.name : undefined;
+      await liveTableDesigner.openCreateTable(entry.profile, schema);
+    }),
+    vscode.commands.registerCommand("dbclient.designTable", async (arg?: unknown) => {
+      const entry = parseTreeNodeArg(arg);
+      if (entry && entry.node?.kind === "table") {
+        await liveTableDesigner.openAlterTable(entry.profile, entry.path);
+      }
+    }),
+    vscode.commands.registerCommand("dbclient.createDatabase", async (arg?: unknown) => {
+      const entry = parseTreeNodeArg(arg);
+      if (entry) {
+        await liveTableDesigner.openObjectOp(entry.profile, "createDatabase", entry.path);
+      }
+    }),
+    vscode.commands.registerCommand("dbclient.createSchema", async (arg?: unknown) => {
+      const entry = parseTreeNodeArg(arg);
+      if (entry) {
+        await liveTableDesigner.openObjectOp(entry.profile, "createSchema", entry.path);
+      }
+    }),
+    vscode.commands.registerCommand("dbclient.renameTable", async (arg?: unknown) => {
+      const entry = parseTreeNodeArg(arg);
+      if (entry) {
+        await liveTableDesigner.openObjectOp(entry.profile, "renameTable", entry.path);
+      }
+    }),
+    vscode.commands.registerCommand("dbclient.truncateTable", async (arg?: unknown) => {
+      const entry = parseTreeNodeArg(arg);
+      if (entry) {
+        await liveTableDesigner.openObjectOp(entry.profile, "truncateTable", entry.path);
+      }
+    }),
+    vscode.commands.registerCommand("dbclient.dropTable", async (arg?: unknown) => {
+      const entry = parseTreeNodeArg(arg);
+      if (entry) {
+        await liveTableDesigner.openObjectOp(entry.profile, "dropTable", entry.path);
+      }
+    }),
+    vscode.commands.registerCommand("dbclient.dropView", async (arg?: unknown) => {
+      const entry = parseTreeNodeArg(arg);
+      if (entry) {
+        await liveTableDesigner.openObjectOp(entry.profile, "dropView", entry.path);
+      }
+    }),
+    vscode.commands.registerCommand("dbclient.copyQualifiedName", async (arg?: unknown) => {
+      const entry = parseTreeNodeArg(arg);
+      if (entry) {
+        await liveTableDesigner.copySqlAction(entry.profile, entry.path, "qualifiedName");
+      }
+    }),
+    vscode.commands.registerCommand("dbclient.copyAsSelect", async (arg?: unknown) => {
+      const entry = parseTreeNodeArg(arg);
+      if (entry) {
+        await liveTableDesigner.copySqlAction(entry.profile, entry.path, "select");
+      }
+    }),
+    vscode.commands.registerCommand("dbclient.copyAsInsert", async (arg?: unknown) => {
+      const entry = parseTreeNodeArg(arg);
+      if (entry) {
+        await liveTableDesigner.copySqlAction(entry.profile, entry.path, "insert");
+      }
+    }),
+    vscode.commands.registerCommand("dbclient.copyAsUpdate", async (arg?: unknown) => {
+      const entry = parseTreeNodeArg(arg);
+      if (entry) {
+        await liveTableDesigner.copySqlAction(entry.profile, entry.path, "update");
+      }
     }),
     vscode.commands.registerCommand("dbclient.selectConnection", () => runner.selectConnection()),
     vscode.commands.registerCommand("dbclient.runStatement", () => runner.runStatement()),
@@ -207,4 +282,19 @@ function isOpenArgs(value: unknown): value is OpenSqliteArgs {
     value !== null &&
     typeof (value as { path?: unknown }).path === "string"
   );
+}
+
+function parseTreeNodeArg(
+  arg: unknown,
+): { profile: Profile; path: string[]; node?: { kind?: string; name?: string } } | undefined {
+  if (
+    typeof arg !== "object" ||
+    arg === null ||
+    !("profile" in arg) ||
+    !("path" in arg) ||
+    !Array.isArray((arg as { path: unknown }).path)
+  ) {
+    return undefined;
+  }
+  return arg as { profile: Profile; path: string[]; node?: { kind?: string; name?: string } };
 }

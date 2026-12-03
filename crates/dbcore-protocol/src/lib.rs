@@ -36,6 +36,8 @@ pub mod methods {
     pub const TEST_CONNECTION: &str = "db/testConnection";
     pub const DISCONNECT: &str = "db/disconnect";
     pub const INTROSPECT: &str = "db/introspect";
+    pub const DESCRIBE_TABLE: &str = "db/describeTable";
+    pub const PLAN_TABLE_DDL: &str = "db/planTableDdl";
     pub const TRANSACTION: &str = "db/transaction";
     pub const SESSION_LOST: &str = "db/sessionLost";
     pub const BIND_DOCUMENT: &str = "db/bindDocument";

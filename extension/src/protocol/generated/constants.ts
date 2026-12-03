@@ -10,6 +10,8 @@ export const Methods = {
   disconnect: "db/disconnect",
   sessionLost: "db/sessionLost",
   introspect: "db/introspect",
+  describeTable: "db/describeTable",
+  planTableDdl: "db/planTableDdl",
   execute: "db/execute",
   browseTable: "db/browseTable",
   planTableEdits: "db/planTableEdits",

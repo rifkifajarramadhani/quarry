@@ -97,6 +97,74 @@
         "icon": "$(table)"
       },
       {
+        "command": "dbclient.viewDdl",
+        "title": "View DDL",
+        "category": "DB Client",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "dbclient.createTable",
+        "title": "Create Table…",
+        "category": "DB Client",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "dbclient.designTable",
+        "title": "Design / Alter Table…",
+        "category": "DB Client",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "dbclient.createDatabase",
+        "title": "Create Database…",
+        "category": "DB Client"
+      },
+      {
+        "command": "dbclient.createSchema",
+        "title": "Create Schema…",
+        "category": "DB Client"
+      },
+      {
+        "command": "dbclient.renameTable",
+        "title": "Rename Table…",
+        "category": "DB Client"
+      },
+      {
+        "command": "dbclient.truncateTable",
+        "title": "Truncate Table…",
+        "category": "DB Client"
+      },
+      {
+        "command": "dbclient.dropTable",
+        "title": "Drop Table…",
+        "category": "DB Client"
+      },
+      {
+        "command": "dbclient.dropView",
+        "title": "Drop View…",
+        "category": "DB Client"
+      },
+      {
+        "command": "dbclient.copyQualifiedName",
+        "title": "Copy Qualified Name",
+        "category": "DB Client"
+      },
+      {
+        "command": "dbclient.copyAsSelect",
+        "title": "Copy as SELECT",
+        "category": "DB Client"
+      },
+      {
+        "command": "dbclient.copyAsInsert",
+        "title": "Copy as INSERT",
+        "category": "DB Client"
+      },
+      {
+        "command": "dbclient.copyAsUpdate",
+        "title": "Copy as UPDATE",
+        "category": "DB Client"
+      },
+      {
         "command": "dbclient.browseRows",
         "title": "Browse Rows in SQL Editor",
         "category": "DB Client",
@@ -267,6 +335,71 @@
           "command": "dbclient.browseRows",
           "when": "view == dbclient.connections && (viewItem == table || viewItem == view)",
           "group": "navigation@2"
+        },
+        {
+          "command": "dbclient.viewDdl",
+          "when": "view == dbclient.connections && (viewItem == table || viewItem == view)",
+          "group": "1_design@1"
+        },
+        {
+          "command": "dbclient.designTable",
+          "when": "view == dbclient.connections && viewItem == table",
+          "group": "1_design@2"
+        },
+        {
+          "command": "dbclient.createTable",
+          "when": "view == dbclient.connections && (viewItem == profile || viewItem == database || viewItem == schema)",
+          "group": "1_design@1"
+        },
+        {
+          "command": "dbclient.createDatabase",
+          "when": "view == dbclient.connections && viewItem == profile",
+          "group": "1_design@2"
+        },
+        {
+          "command": "dbclient.createSchema",
+          "when": "view == dbclient.connections && (viewItem == profile || viewItem == database)",
+          "group": "1_design@3"
+        },
+        {
+          "command": "dbclient.copyQualifiedName",
+          "when": "view == dbclient.connections && (viewItem == table || viewItem == view)",
+          "group": "2_copy@1"
+        },
+        {
+          "command": "dbclient.copyAsSelect",
+          "when": "view == dbclient.connections && (viewItem == table || viewItem == view)",
+          "group": "2_copy@2"
+        },
+        {
+          "command": "dbclient.copyAsInsert",
+          "when": "view == dbclient.connections && viewItem == table",
+          "group": "2_copy@3"
+        },
+        {
+          "command": "dbclient.copyAsUpdate",
+          "when": "view == dbclient.connections && viewItem == table",
+          "group": "2_copy@4"
+        },
+        {
+          "command": "dbclient.renameTable",
+          "when": "view == dbclient.connections && viewItem == table",
+          "group": "3_danger@1"
+        },
+        {
+          "command": "dbclient.truncateTable",
+          "when": "view == dbclient.connections && viewItem == table",
+          "group": "3_danger@2"
+        },
+        {
+          "command": "dbclient.dropTable",
+          "when": "view == dbclient.connections && viewItem == table",
+          "group": "3_danger@3"
+        },
+        {
+          "command": "dbclient.dropView",
+          "when": "view == dbclient.connections && viewItem == view",
+          "group": "3_danger@3"
         },
         {
           "command": "dbclient.testConnection",

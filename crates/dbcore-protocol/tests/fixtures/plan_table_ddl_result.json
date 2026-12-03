@@ -1,0 +1,7 @@
+{
+  "destructive": false,
+  "statements": [
+    "CREATE TABLE \"users\" (\n    \"id\" INTEGER PRIMARY KEY AUTOINCREMENT\n);"
+  ],
+  "warnings": []
+}

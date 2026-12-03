@@ -9,10 +9,11 @@ use ts_rs::{Config, TS};
 
 use crate::{
     ApplyTableEditsParams, ApplyTableEditsResult, BrowseTableParams, BrowseTableResult,
-    CancelParams, ConnectParams, ConnectResult, DisconnectParams, DisposeResultParams, EmptyResult,
-    ErrorData, ExecuteParams, ExecuteResult, ExportParams, ExportResult, FetchCellParams,
-    FetchCellResult, FetchRowsParams, FetchRowsResult, InitializationOptions, InitializeResult,
-    IntrospectParams, MAX_CELL_BYTES, MAX_PAGE_LIMIT, PROTOCOL_VERSION, PlanTableEditsParams,
+    CancelParams, ConnectParams, ConnectResult, DescribeTableParams, DescribeTableResult,
+    DisconnectParams, DisposeResultParams, EmptyResult, ErrorData, ExecuteParams, ExecuteResult,
+    ExportParams, ExportResult, FetchCellParams, FetchCellResult, FetchRowsParams, FetchRowsResult,
+    InitializationOptions, InitializeResult, IntrospectParams, MAX_CELL_BYTES, MAX_PAGE_LIMIT,
+    PROTOCOL_VERSION, PlanTableDdlParams, PlanTableDdlResult, PlanTableEditsParams,
     PlanTableEditsResult, QueryError, QueryEvent, QueryEventParams, SchemaNode, SplitParams,
     TestConnectionParams, TestConnectionResult, TransactionParams, methods,
 };
@@ -83,6 +84,10 @@ fn export_all(cfg: &Config) -> Result<(), ts_rs::ExportError> {
     TestConnectionParams::export_all(cfg)?;
     TestConnectionResult::export_all(cfg)?;
     IntrospectParams::export_all(cfg)?;
+    DescribeTableParams::export_all(cfg)?;
+    DescribeTableResult::export_all(cfg)?;
+    PlanTableDdlParams::export_all(cfg)?;
+    PlanTableDdlResult::export_all(cfg)?;
     SchemaNode::export_all(cfg)?;
     DisconnectParams::export_all(cfg)?;
     crate::SessionLostParams::export_all(cfg)?;
@@ -126,6 +131,8 @@ fn constants_ts() -> String {
         ("disconnect", methods::DISCONNECT),
         ("sessionLost", methods::SESSION_LOST),
         ("introspect", methods::INTROSPECT),
+        ("describeTable", methods::DESCRIBE_TABLE),
+        ("planTableDdl", methods::PLAN_TABLE_DDL),
         ("execute", methods::EXECUTE),
         ("browseTable", methods::BROWSE_TABLE),
         ("planTableEdits", methods::PLAN_TABLE_EDITS),

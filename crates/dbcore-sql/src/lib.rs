@@ -7,6 +7,7 @@
 
 mod browse;
 mod classify;
+mod ddl;
 mod dml;
 pub mod editor;
 pub mod offsets;
@@ -17,6 +18,9 @@ pub use browse::{
     MAX_BROWSE_LIMIT, build_browse_table_sql, quote_ident, quote_literal, quote_relation_path,
 };
 pub use classify::{StatementKind, classify, is_destructive};
+pub use ddl::{
+    AlterTableChange, DdlColumn, DdlForeignKey, DdlIndex, DdlOperationSpec, DdlPlan, plan_ddl,
+};
 pub use dml::{
     PlannedDmlStatement, SqlValue, TableEditOperation, TableEditsPlan, plan_table_edits,
 };

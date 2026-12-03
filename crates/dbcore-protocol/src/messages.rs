@@ -739,3 +739,221 @@ pub struct ApplyTableEditsResult {
     pub deleted: u64,
     pub elapsed_ms: u64,
 }
+
+// ---------------------------------------------------------------------------
+// db/describeTable, db/planTableDdl (Phase 3)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DescribeTableParams {
+    pub session_id: String,
+    pub path: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TableColumnMeta {
+    pub name: String,
+    pub data_type: String,
+    pub nullable: bool,
+    pub default_value: Option<String>,
+    pub is_primary_key: bool,
+    pub is_auto_increment: bool,
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TableIndexMeta {
+    pub name: String,
+    pub columns: Vec<String>,
+    pub unique: bool,
+    pub primary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TableForeignKeyMeta {
+    pub name: String,
+    pub columns: Vec<String>,
+    pub referenced_table: String,
+    pub referenced_columns: Vec<String>,
+    pub on_update: Option<String>,
+    pub on_delete: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TableConstraintMeta {
+    pub name: String,
+    pub kind: String,
+    pub definition: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DescribeTableResult {
+    pub schema: Option<String>,
+    pub table: String,
+    pub is_view: bool,
+    pub columns: Vec<TableColumnMeta>,
+    pub primary_key: Vec<String>,
+    pub indexes: Vec<TableIndexMeta>,
+    pub foreign_keys: Vec<TableForeignKeyMeta>,
+    pub constraints: Vec<TableConstraintMeta>,
+    pub comment: Option<String>,
+    pub ddl: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DdlColumnSpec {
+    pub name: String,
+    pub data_type: String,
+    pub nullable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub default_value: Option<String>,
+    #[serde(default)]
+    pub primary_key: bool,
+    #[serde(default)]
+    pub auto_increment: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DdlIndexSpec {
+    pub name: String,
+    pub columns: Vec<String>,
+    #[serde(default)]
+    pub unique: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DdlForeignKeySpec {
+    pub name: String,
+    pub columns: Vec<String>,
+    pub referenced_table: String,
+    pub referenced_columns: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub on_update: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub on_delete: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum AlterTableOp {
+    AddColumn {
+        column: DdlColumnSpec,
+    },
+    DropColumn {
+        name: String,
+    },
+    RenameColumn {
+        from: String,
+        to: String,
+    },
+    AlterColumn {
+        name: String,
+        data_type: String,
+        nullable: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        default_value: Option<String>,
+    },
+    AddIndex {
+        index: DdlIndexSpec,
+    },
+    DropIndex {
+        name: String,
+    },
+    AddForeignKey {
+        foreign_key: DdlForeignKeySpec,
+    },
+    DropForeignKey {
+        name: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum DdlOperation {
+    CreateTable {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        schema: Option<String>,
+        name: String,
+        columns: Vec<DdlColumnSpec>,
+        #[serde(default)]
+        primary_key: Vec<String>,
+        #[serde(default)]
+        indexes: Vec<DdlIndexSpec>,
+        #[serde(default)]
+        foreign_keys: Vec<DdlForeignKeySpec>,
+    },
+    AlterTable {
+        path: Vec<String>,
+        changes: Vec<AlterTableOp>,
+    },
+    RenameTable {
+        path: Vec<String>,
+        new_name: String,
+    },
+    TruncateTable {
+        path: Vec<String>,
+    },
+    DropTable {
+        path: Vec<String>,
+        #[serde(default)]
+        if_exists: bool,
+    },
+    DropView {
+        path: Vec<String>,
+        #[serde(default)]
+        if_exists: bool,
+    },
+    CreateDatabase {
+        name: String,
+    },
+    DropDatabase {
+        name: String,
+        #[serde(default)]
+        if_exists: bool,
+    },
+    CreateSchema {
+        name: String,
+    },
+    DropSchema {
+        name: String,
+        #[serde(default)]
+        if_exists: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanTableDdlParams {
+    pub session_id: String,
+    pub operation: DdlOperation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanTableDdlResult {
+    pub statements: Vec<String>,
+    pub destructive: bool,
+    pub warnings: Vec<String>,
+}

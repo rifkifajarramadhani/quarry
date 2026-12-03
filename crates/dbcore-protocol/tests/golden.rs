@@ -9,13 +9,14 @@ use std::path::PathBuf;
 use dbcore_protocol::{
     ApplyTableEditsParams, ApplyTableEditsResult, BinaryPreview, BrowseTableParams,
     BrowseTableResult, CancelParams, Capabilities, Cell, Column, ColumnValuePair, ConnectConfig,
-    ConnectParams, ConnectResult, DriverName, EditValue, ErrorCode, ErrorData, ExecuteParams,
-    ExecuteResult, FetchCellParams, FetchCellResult, FetchRowsParams, FetchRowsResult,
-    FilterOperator, FullCell, InitializeParams, InitializeResult, LspServerCapabilities,
-    NetworkConnectConfig, Notice, NoticeSeverity, PlanTableEditsParams, PlanTableEditsResult,
-    QueryError, QueryEvent, QueryEventParams, ServerInfo, StatementKind, TableEdit,
-    TableEditSummary, TableFilter, TableSort, TestConnectionParams, TestConnectionResult,
-    TextRange, TlsMode, TlsSettings, TruncatedText,
+    ConnectParams, ConnectResult, DdlColumnSpec, DdlOperation, DescribeTableParams,
+    DescribeTableResult, DriverName, EditValue, ErrorCode, ErrorData, ExecuteParams, ExecuteResult,
+    FetchCellParams, FetchCellResult, FetchRowsParams, FetchRowsResult, FilterOperator, FullCell,
+    InitializeParams, InitializeResult, LspServerCapabilities, NetworkConnectConfig, Notice,
+    NoticeSeverity, PlanTableDdlParams, PlanTableDdlResult, PlanTableEditsParams,
+    PlanTableEditsResult, QueryError, QueryEvent, QueryEventParams, ServerInfo, StatementKind,
+    TableColumnMeta, TableEdit, TableEditSummary, TableFilter, TableSort, TestConnectionParams,
+    TestConnectionResult, TextRange, TlsMode, TlsSettings, TruncatedText,
 };
 use secrecy::ExposeSecret;
 use serde::Serialize;
@@ -499,6 +500,71 @@ fn table_edits() {
             updated: 1,
             deleted: 1,
             elapsed_ms: 5,
+        },
+    );
+}
+
+#[test]
+fn describe_and_plan_ddl() {
+    assert_golden(
+        "describe_table_params",
+        &DescribeTableParams {
+            session_id: "s-1".into(),
+            path: vec!["main".into(), "users".into()],
+        },
+    );
+    assert_golden(
+        "describe_table_result",
+        &DescribeTableResult {
+            schema: Some("main".into()),
+            table: "users".into(),
+            is_view: false,
+            columns: vec![TableColumnMeta {
+                name: "id".into(),
+                data_type: "INTEGER".into(),
+                nullable: false,
+                default_value: None,
+                is_primary_key: true,
+                is_auto_increment: true,
+                comment: None,
+            }],
+            primary_key: vec!["id".into()],
+            indexes: vec![],
+            foreign_keys: vec![],
+            constraints: vec![],
+            comment: None,
+            ddl: "CREATE TABLE \"users\" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT);".into(),
+        },
+    );
+    assert_golden(
+        "plan_table_ddl_params",
+        &PlanTableDdlParams {
+            session_id: "s-1".into(),
+            operation: DdlOperation::CreateTable {
+                schema: None,
+                name: "users".into(),
+                columns: vec![DdlColumnSpec {
+                    name: "id".into(),
+                    data_type: "INTEGER".into(),
+                    nullable: false,
+                    default_value: None,
+                    primary_key: true,
+                    auto_increment: true,
+                }],
+                primary_key: vec!["id".into()],
+                indexes: vec![],
+                foreign_keys: vec![],
+            },
+        },
+    );
+    assert_golden(
+        "plan_table_ddl_result",
+        &PlanTableDdlResult {
+            statements: vec![
+                "CREATE TABLE \"users\" (\n    \"id\" INTEGER PRIMARY KEY AUTOINCREMENT\n);".into(),
+            ],
+            destructive: false,
+            warnings: vec![],
         },
     );
 }

@@ -1,0 +1,21 @@
+{
+  "operation": {
+    "columns": [
+      {
+        "autoIncrement": true,
+        "dataType": "INTEGER",
+        "name": "id",
+        "nullable": false,
+        "primaryKey": true
+      }
+    ],
+    "foreignKeys": [],
+    "indexes": [],
+    "kind": "createTable",
+    "name": "users",
+    "primaryKey": [
+      "id"
+    ]
+  },
+  "sessionId": "s-1"
+}

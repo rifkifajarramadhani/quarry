@@ -1,0 +1,24 @@
+{
+  "columns": [
+    {
+      "comment": null,
+      "dataType": "INTEGER",
+      "defaultValue": null,
+      "isAutoIncrement": true,
+      "isPrimaryKey": true,
+      "name": "id",
+      "nullable": false
+    }
+  ],
+  "comment": null,
+  "constraints": [],
+  "ddl": "CREATE TABLE \"users\" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT);",
+  "foreignKeys": [],
+  "indexes": [],
+  "isView": false,
+  "primaryKey": [
+    "id"
+  ],
+  "schema": "main",
+  "table": "users"
+}

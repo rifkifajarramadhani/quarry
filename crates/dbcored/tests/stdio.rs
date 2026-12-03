@@ -1276,3 +1276,124 @@ fn inline_table_edits_enforce_pk_types_rollback_and_read_only() {
     core.notify("exit", Value::Null);
     assert_eq!(core.finish().0, 0);
 }
+
+#[test]
+fn describe_table_and_plan_ddl_round_trip_create_alter_drop() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("ddl.db");
+    let mut core = Core::spawn();
+    core.initialize();
+
+    let session = core.result(
+        "db/connect",
+        json!({
+            "profileId": "p-ddl",
+            "config": { "driver": "sqlite", "path": db_path, "createIfMissing": true }
+        }),
+    )["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+
+    // Plan and run CREATE TABLE.
+    let create_plan = core.result(
+        "db/planTableDdl",
+        json!({
+            "sessionId": session,
+            "operation": {
+                "kind": "createTable",
+                "name": "widgets",
+                "columns": [
+                    { "name": "id", "dataType": "INTEGER", "nullable": false, "primaryKey": true, "autoIncrement": true },
+                    { "name": "title", "dataType": "TEXT", "nullable": false }
+                ],
+                "primaryKey": ["id"],
+                "indexes": [{ "name": "idx_widgets_title", "columns": ["title"], "unique": true }],
+                "foreignKeys": []
+            }
+        }),
+    );
+    assert_eq!(create_plan["destructive"], false);
+    let create_sql = create_plan["statements"]
+        .as_array()
+        .expect("statements")
+        .iter()
+        .map(|v| v.as_str().expect("str"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let run_create = core.result(
+        "db/execute",
+        json!({ "sessionId": session, "sql": create_sql }),
+    );
+    assert_eq!(
+        core.outcome(run_create["queryId"].as_str().expect("q"))["kind"],
+        "finished"
+    );
+
+    // Describe the created table on the metadata connection.
+    let desc = core.result(
+        "db/describeTable",
+        json!({ "sessionId": session, "path": ["main", "widgets"] }),
+    );
+    assert_eq!(desc["table"], "widgets");
+    assert_eq!(desc["primaryKey"], json!(["id"]));
+    assert_eq!(desc["columns"].as_array().expect("cols").len(), 2);
+    assert!(
+        desc["ddl"]
+            .as_str()
+            .is_some_and(|s| s.contains("CREATE TABLE"))
+    );
+
+    // Plan and run ALTER TABLE (add column).
+    let alter_plan = core.result(
+        "db/planTableDdl",
+        json!({
+            "sessionId": session,
+            "operation": {
+                "kind": "alterTable",
+                "path": ["main", "widgets"],
+                "changes": [
+                    { "kind": "addColumn", "column": { "name": "sku", "dataType": "TEXT", "nullable": true } }
+                ]
+            }
+        }),
+    );
+    let alter_sql = alter_plan["statements"][0].as_str().expect("alter sql");
+    let run_alter = core.result(
+        "db/execute",
+        json!({ "sessionId": session, "sql": alter_sql }),
+    );
+    assert_eq!(
+        core.outcome(run_alter["queryId"].as_str().expect("q"))["kind"],
+        "finished"
+    );
+
+    let desc_after = core.result(
+        "db/describeTable",
+        json!({ "sessionId": session, "path": ["main", "widgets"] }),
+    );
+    assert_eq!(desc_after["columns"].as_array().expect("cols").len(), 3);
+
+    // Plan and run DROP TABLE.
+    let drop_plan = core.result(
+        "db/planTableDdl",
+        json!({
+            "sessionId": session,
+            "operation": { "kind": "dropTable", "path": ["main", "widgets"], "ifExists": true }
+        }),
+    );
+    assert_eq!(drop_plan["destructive"], true);
+    let drop_sql = drop_plan["statements"][0].as_str().expect("drop sql");
+    let run_drop = core.result(
+        "db/execute",
+        json!({ "sessionId": session, "sql": drop_sql }),
+    );
+    assert_eq!(
+        core.outcome(run_drop["queryId"].as_str().expect("q"))["kind"],
+        "finished"
+    );
+
+    core.call("shutdown", Value::Null);
+    core.notify("exit", Value::Null);
+    assert_eq!(core.finish().0, 0);
+}

@@ -588,6 +588,8 @@ impl Server {
                         .collect::<Vec<_>>(),
                 )
             }
+            methods::DESCRIBE_TABLE => self.describe_table(params).await,
+            methods::PLAN_TABLE_DDL => self.plan_table_ddl(params),
             methods::FETCH_ROWS => self.fetch_rows(params).await,
             methods::FETCH_CELL => self.fetch_cell(params).await,
             methods::PLAN_TABLE_EDITS => self.plan_table_edits(params).await,
@@ -910,6 +912,80 @@ impl Server {
         })
     }
 
+    async fn describe_table(&self, params: Option<Value>) -> Result<Value, RpcError> {
+        let p: wire::DescribeTableParams = parse(params)?;
+        let desc = self
+            .core()?
+            .engine
+            .describe_table(&SessionId::from(p.session_id), p.path)
+            .await?;
+        to_value(&wire::DescribeTableResult {
+            schema: desc.schema,
+            table: desc.name,
+            is_view: desc.is_view,
+            columns: desc
+                .columns
+                .into_iter()
+                .map(|c| wire::TableColumnMeta {
+                    name: c.name,
+                    data_type: c.data_type,
+                    nullable: c.nullable,
+                    default_value: c.default_value,
+                    is_primary_key: c.is_primary_key,
+                    is_auto_increment: c.is_auto_increment,
+                    comment: c.comment,
+                })
+                .collect(),
+            primary_key: desc.primary_key,
+            indexes: desc
+                .indexes
+                .into_iter()
+                .map(|i| wire::TableIndexMeta {
+                    name: i.name,
+                    columns: i.columns,
+                    unique: i.unique,
+                    primary: i.primary,
+                })
+                .collect(),
+            foreign_keys: desc
+                .foreign_keys
+                .into_iter()
+                .map(|f| wire::TableForeignKeyMeta {
+                    name: f.name,
+                    columns: f.columns,
+                    referenced_table: f.referenced_table,
+                    referenced_columns: f.referenced_columns,
+                    on_update: f.on_update,
+                    on_delete: f.on_delete,
+                })
+                .collect(),
+            constraints: desc
+                .constraints
+                .into_iter()
+                .map(|c| wire::TableConstraintMeta {
+                    name: c.name,
+                    kind: c.kind,
+                    definition: c.definition,
+                })
+                .collect(),
+            comment: desc.comment,
+            ddl: desc.ddl,
+        })
+    }
+
+    fn plan_table_ddl(&self, params: Option<Value>) -> Result<Value, RpcError> {
+        let p: wire::PlanTableDdlParams = parse(params)?;
+        let session_id = SessionId::from(p.session_id);
+        let dialect = self.core()?.engine.session_dialect(&session_id)?;
+        let spec = convert_ddl_operation(p.operation);
+        let plan = dbcore_sql::plan_ddl(&spec, dialect).map_err(RpcError::invalid_params)?;
+        to_value(&wire::PlanTableDdlResult {
+            statements: plan.statements,
+            destructive: plan.destructive,
+            warnings: plan.warnings,
+        })
+    }
+
     async fn fetch_rows(&self, params: Option<Value>) -> Result<Value, RpcError> {
         let p: wire::FetchRowsParams = parse(params)?;
         if p.limit > MAX_PAGE_LIMIT {
@@ -1058,6 +1134,122 @@ fn sql_value_to_cell(value: dbcore_sql::SqlValue) -> dbcore_domain::CellValue {
         dbcore_sql::SqlValue::Text(s) => dbcore_domain::CellValue::Text(s),
         dbcore_sql::SqlValue::Json(s) => dbcore_domain::CellValue::Json(s),
         dbcore_sql::SqlValue::Bytes(b) => dbcore_domain::CellValue::Bytes(b),
+    }
+}
+
+fn convert_ddl_col(col: wire::DdlColumnSpec) -> dbcore_sql::DdlColumn {
+    dbcore_sql::DdlColumn {
+        name: col.name,
+        data_type: col.data_type,
+        nullable: col.nullable,
+        default_value: col.default_value,
+        primary_key: col.primary_key,
+        auto_increment: col.auto_increment,
+    }
+}
+
+fn convert_ddl_idx(idx: wire::DdlIndexSpec) -> dbcore_sql::DdlIndex {
+    dbcore_sql::DdlIndex {
+        name: idx.name,
+        columns: idx.columns,
+        unique: idx.unique,
+    }
+}
+
+fn convert_ddl_fk(fk: wire::DdlForeignKeySpec) -> dbcore_sql::DdlForeignKey {
+    dbcore_sql::DdlForeignKey {
+        name: fk.name,
+        columns: fk.columns,
+        referenced_table: fk.referenced_table,
+        referenced_columns: fk.referenced_columns,
+        on_update: fk.on_update,
+        on_delete: fk.on_delete,
+    }
+}
+
+fn convert_ddl_operation(op: wire::DdlOperation) -> dbcore_sql::DdlOperationSpec {
+    match op {
+        wire::DdlOperation::CreateTable {
+            schema,
+            name,
+            columns,
+            primary_key,
+            indexes,
+            foreign_keys,
+        } => dbcore_sql::DdlOperationSpec::CreateTable {
+            schema,
+            name,
+            columns: columns.into_iter().map(convert_ddl_col).collect(),
+            primary_key,
+            indexes: indexes.into_iter().map(convert_ddl_idx).collect(),
+            foreign_keys: foreign_keys.into_iter().map(convert_ddl_fk).collect(),
+        },
+        wire::DdlOperation::AlterTable { path, changes } => {
+            dbcore_sql::DdlOperationSpec::AlterTable {
+                path,
+                changes: changes
+                    .into_iter()
+                    .map(|c| match c {
+                        wire::AlterTableOp::AddColumn { column } => {
+                            dbcore_sql::AlterTableChange::AddColumn(convert_ddl_col(column))
+                        }
+                        wire::AlterTableOp::DropColumn { name } => {
+                            dbcore_sql::AlterTableChange::DropColumn { name }
+                        }
+                        wire::AlterTableOp::RenameColumn { from, to } => {
+                            dbcore_sql::AlterTableChange::RenameColumn { from, to }
+                        }
+                        wire::AlterTableOp::AlterColumn {
+                            name,
+                            data_type,
+                            nullable,
+                            default_value,
+                        } => dbcore_sql::AlterTableChange::AlterColumn {
+                            name,
+                            data_type,
+                            nullable,
+                            default_value,
+                        },
+                        wire::AlterTableOp::AddIndex { index } => {
+                            dbcore_sql::AlterTableChange::AddIndex(convert_ddl_idx(index))
+                        }
+                        wire::AlterTableOp::DropIndex { name } => {
+                            dbcore_sql::AlterTableChange::DropIndex { name }
+                        }
+                        wire::AlterTableOp::AddForeignKey { foreign_key } => {
+                            dbcore_sql::AlterTableChange::AddForeignKey(convert_ddl_fk(foreign_key))
+                        }
+                        wire::AlterTableOp::DropForeignKey { name } => {
+                            dbcore_sql::AlterTableChange::DropForeignKey { name }
+                        }
+                    })
+                    .collect(),
+            }
+        }
+        wire::DdlOperation::RenameTable { path, new_name } => {
+            dbcore_sql::DdlOperationSpec::RenameTable { path, new_name }
+        }
+        wire::DdlOperation::TruncateTable { path } => {
+            dbcore_sql::DdlOperationSpec::TruncateTable { path }
+        }
+        wire::DdlOperation::DropTable { path, if_exists } => {
+            dbcore_sql::DdlOperationSpec::DropTable { path, if_exists }
+        }
+        wire::DdlOperation::DropView { path, if_exists } => {
+            dbcore_sql::DdlOperationSpec::DropView { path, if_exists }
+        }
+        wire::DdlOperation::CreateDatabase { name } => {
+            dbcore_sql::DdlOperationSpec::CreateDatabase { name }
+        }
+        wire::DdlOperation::DropDatabase { name, if_exists } => {
+            dbcore_sql::DdlOperationSpec::DropDatabase { name, if_exists }
+        }
+        wire::DdlOperation::CreateSchema { name } => {
+            dbcore_sql::DdlOperationSpec::CreateSchema { name }
+        }
+        wire::DdlOperation::DropSchema { name, if_exists } => {
+            dbcore_sql::DdlOperationSpec::DropSchema { name, if_exists }
+        }
     }
 }
 
