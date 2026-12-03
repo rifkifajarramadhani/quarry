@@ -353,7 +353,7 @@ Use `rustls` everywhere instead of OpenSSL. That one choice removes most cross-c
 
 1. **PR checks:** `cargo fmt --check`, `clippy -D warnings`, `cargo test`, `cargo deny` (licences and advisories), TS lint and unit tests, and the generated-types diff check.
 2. **Integration:** driver tests against real databases in service containers (Postgres 13–17, MySQL 8, MariaDB, SQLite).
-3. **Release on tag:** build the matrix, sign the macOS and Windows sidecars, package seven VSIX files, and smoke-test each by sending `initialize`. Publish the verified packages to the Marketplace and Open VSX, then publish the GitHub Release with checksums. See the [release runbook](release.md).
+3. **Release on tag:** build and smoke-test the selected VSIX packages. The first Linux release publishes three Linux packages to the Marketplace and GitHub. Full releases build seven packages, sign and verify the macOS and Windows sidecars, and publish to both registries and GitHub. GitHub releases include checksums. See the [release runbook](release.md).
 
 ### Dev loop
 

@@ -1,22 +1,32 @@
 # Release Quarry
 
-The [tagged release workflow](../.github/workflows/release.yml) builds seven
-VSIX targets, signs the macOS and Windows sidecars, and runs the packaged
-startup checks before publication. The public release and its 30-day observation
-period are pending.
+The [tagged release workflow](../.github/workflows/release.yml) builds and
+verifies platform-specific VSIX packages before publishing them.
 
-## Configure the publishers and signers
+## Publish the first Linux release
 
-- Own the `quarry-dev` publisher on the VS Code Marketplace and the namespace
-  on Open VSX, or update the publisher in the extension manifest to the
-  registered name. The VSIX includes Quarry's [Apache-2.0 license](../LICENSE).
-- Configure Marketplace Trusted Publishing for `release.yml` in the GitHub
-  `release` environment. Open VSX requires its Publisher Agreement and an
-  active extension version before setting up Trusted Publishing. For the first
-  release, store a PAT as `OVSX_BOOTSTRAP_PAT` in the `release` environment.
-  Register Trusted Publishing for the same workflow and environment once the
-  first version is active, then remove the bootstrap token.
-  [Marketplace publishing](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#publish-with-github-actions-and-trusted-publishing)
+- Own the `quarry-dev` publisher on the VS Code Marketplace, or update the
+  publisher in the extension manifest to the registered name. Configure
+  [Marketplace Trusted Publishing](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#publish-with-github-actions-and-trusted-publishing)
+  for `release.yml` in the GitHub `release` environment.
+- Set the repository Actions variable `QUARRY_LINUX_RELEASE_TAG` to `v0.1.0`
+  before pushing the tag. Keep that value for retries of that release.
+- After CI passes on `main`, push `v0.1.0` and verify the Linux VSIX installation.
+  The release workflow publishes `linux-x64`, `linux-arm64`, and `alpine-x64`
+  to the Marketplace and attaches the same files and checksums to GitHub.
+  The VSIX includes Quarry's [Apache-2.0 license](../LICENSE).
+
+## Configure the full release
+
+A new version with a different tag uses all seven targets, signs the macOS and
+Windows sidecars, and publishes to both registries. The extension and workspace
+versions must match the new tag.
+
+- Own the matching namespace on Open VSX and sign its Publisher Agreement.
+  Store an access token as `OVSX_BOOTSTRAP_PAT` in the `release` environment
+  for the first Open VSX publication. Register Trusted Publishing for the
+  same workflow and environment once the first version is active, then remove
+  the bootstrap token.
   [Open VSX trusted publishing](https://github.com/eclipse-openvsx/openvsx/wiki/Trusted-Publishing)
 - Store `APPLE_SIGNING_CERTIFICATE` (base64 P12), `APPLE_CERTIFICATE_PASSWORD`,
   and `APPLE_NOTARY_KEY` (base64 App Store Connect team API key) as Actions
@@ -59,8 +69,8 @@ outcomes before closing the clean install gate.
 
 ## Recover a partial publication
 
-The publish job stages the seven VSIX files and `SHA256SUMS` in a draft
-GitHub Release. Both registries receive those exact files. An existing
+The publish job stages the selected VSIX files and `SHA256SUMS` in a draft
+GitHub Release. The configured registries receive those exact files. An existing
 registry version fails the first publication attempt. A retry verifies the
 staged checksums. If an upload fails, it downloads that exact platform and
 version from the registry and proceeds only if the VSIX matches the staged
@@ -68,6 +78,7 @@ file byte for byte. A mismatch or failed download leaves the GitHub Release
 in draft. If the draft has an incomplete asset set, complete the staged set
 from the same successful build before retrying.
 
-After publication, confirm the listing and platform packages in both
-registries. Record the publication date. Phase 2 closes after 30 days
-without any open data-loss or credential-leak bugs.
+After publication, confirm the listing and platform packages in each registry
+included in the release. Record the full release's publication date. Phase 2
+closes after the full release runs for 30 days without any open data-loss or
+credential-leak bugs.

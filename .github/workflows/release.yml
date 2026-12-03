@@ -14,11 +14,16 @@ permissions:
 jobs:
   validate-tag:
     runs-on: ubuntu-24.04
+    outputs:
+      linux-only: ${{ steps.version.outputs.linux-only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Match the tag to both package versions
+        id: version
+        env:
+          LINUX_RELEASE_TAG: ${{ vars.QUARRY_LINUX_RELEASE_TAG }}
         run: |
           python3 - <<'PY'
           import json
@@ -34,6 +39,9 @@ jobs:
           core_version = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
           if core_version != extension_version or tag != f"v{extension_version}":
               raise SystemExit("The tag and both package versions must match")
+          linux_only = tag == os.environ["LINUX_RELEASE_TAG"]
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+              print(f"linux-only={str(linux_only).lower()}", file=output)
           PY
 
   build:
@@ -44,13 +52,14 @@ jobs:
       id-token: write
     with:
       release: true
+      linux-only: ${{ needs.validate-tag.outputs.linux-only == 'true' }}
     secrets:
       APPLE_SIGNING_CERTIFICATE: ${{ secrets.APPLE_SIGNING_CERTIFICATE }}
       APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
       APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
 
   publish:
-    needs: build
+    needs: [validate-tag, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: release
@@ -79,13 +88,15 @@ jobs:
         id: stage
         env:
           GH_TOKEN: ${{ github.token }}
+          LINUX_ONLY: ${{ needs.validate-tag.outputs.linux-only }}
+          VSIX_TARGETS: ${{ needs.build.outputs.vsix-targets }}
         run: |
           version="${GITHUB_REF_NAME#v}"
           mkdir staged
-          packages=()
-          for target in alpine-x64 darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64; do
-            packages+=("quarry-$target-$version.vsix")
-          done
+          package_names="$(jq -er --arg version "$version" '
+            select(length > 0) | .[] | "quarry-\(.)-\($version).vsix"
+          ' <<< "$VSIX_TARGETS")"
+          mapfile -t packages <<< "$package_names"
 
           if gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft > release-state; then
             gh release download "$GITHUB_REF_NAME" --dir staged --pattern '*.vsix' --pattern SHA256SUMS
@@ -99,14 +110,18 @@ jobs:
             for package in "${packages[@]}" SHA256SUMS; do
               cp -- "incoming/$package" "staged/$package"
             done
-            gh release create "$GITHUB_REF_NAME" staged/* --verify-tag --draft --generate-notes
+            notes=()
+            if [[ "$LINUX_ONLY" == true ]]; then
+              notes=(--notes "This release supports Linux x64, Linux ARM64, and Alpine x64.")
+            fi
+            gh release create "$GITHUB_REF_NAME" staged/* --verify-tag --draft --generate-notes "${notes[@]}"
             draft=true
             retry=false
           fi
           (
             cd staged
             sha256sum "${packages[@]}" | cmp SHA256SUMS -
-            test "$(find . -maxdepth 1 -name '*.vsix' | wc -l)" -eq 7
+            test "$(find . -maxdepth 1 -name '*.vsix' | wc -l)" -eq "${#packages[@]}"
           )
           printf 'draft=%s\nretry=%s\n' "$draft" "$retry" >> "$GITHUB_OUTPUT"
       - name: Publish to VS Code Marketplace
@@ -115,7 +130,7 @@ jobs:
           RETRY: ${{ steps.stage.outputs.retry }}
         run: bash extension/scripts/publish-vsix.sh marketplace "$RETRY" "$PWD"/staged/*.vsix
       - name: Publish to Open VSX
-        if: steps.stage.outputs.draft == 'true'
+        if: steps.stage.outputs.draft == 'true' && needs.validate-tag.outputs.linux-only != 'true'
         env:
           OVSX_PAT: ${{ secrets.OVSX_BOOTSTRAP_PAT }}
           RETRY: ${{ steps.stage.outputs.retry }}

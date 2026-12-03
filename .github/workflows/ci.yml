@@ -7,6 +7,13 @@ on:
       release:
         type: boolean
         default: false
+      linux-only:
+        type: boolean
+        default: false
+    outputs:
+      vsix-targets:
+        description: VSIX targets selected for this run, as a JSON array
+        value: ${{ jobs.plan-vsix.outputs.targets }}
     secrets:
       APPLE_SIGNING_CERTIFICATE:
         required: false
@@ -25,6 +32,27 @@ permissions:
   contents: read
 
 jobs:
+  plan-vsix:
+    name: Select VSIX targets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      targets: ${{ steps.plan.outputs.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          LINUX_ONLY: ${{ inputs.linux-only && 'true' || 'false' }}
+        run: |
+          matrix="$(jq -c --argjson linux_only "$LINUX_ONLY" '
+            { include: map(select(($linux_only | not) or (."rust-target" | contains("-linux-")))) }
+          ' .github/vsix-targets.json)"
+          targets="$(jq -ce '.include | select(length > 0) | map(.target)' <<< "$matrix")"
+          printf 'matrix=%s\ntargets=%s\n' "$matrix" "$targets" >> "$GITHUB_OUTPUT"
+
   rust:
     name: Rust checks
     runs-on: ubuntu-24.04
@@ -47,6 +75,7 @@ jobs:
 
   vsix:
     name: VSIX (${{ matrix.target }})
+    needs: plan-vsix
     # Microsoft's signer runs on Windows x64. Verify the cross-built ARM64
     # package on a native runner after signing.
     runs-on: ${{ inputs.release && matrix.target == 'win32-arm64' && 'windows-2025' || matrix.runner }}
@@ -56,31 +85,7 @@ jobs:
     timeout-minutes: 50
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - target: linux-x64
-            runner: ubuntu-24.04
-            rust-target: x86_64-unknown-linux-gnu
-            glibc-image: quay.io/pypa/manylinux_2_28_x86_64
-          - target: linux-arm64
-            runner: ubuntu-24.04-arm
-            rust-target: aarch64-unknown-linux-gnu
-            glibc-image: quay.io/pypa/manylinux_2_28_aarch64
-          - target: alpine-x64
-            runner: ubuntu-24.04
-            rust-target: x86_64-unknown-linux-musl
-          - target: darwin-x64
-            runner: macos-15-intel
-            rust-target: x86_64-apple-darwin
-          - target: darwin-arm64
-            runner: macos-15
-            rust-target: aarch64-apple-darwin
-          - target: win32-x64
-            runner: windows-2025
-            rust-target: x86_64-pc-windows-msvc
-          - target: win32-arm64
-            runner: windows-11-arm
-            rust-target: aarch64-pc-windows-msvc
+      matrix: ${{ fromJSON(needs.plan-vsix.outputs.matrix) }}
     defaults:
       run:
         working-directory: extension
@@ -213,7 +218,7 @@ jobs:
 
   signed-windows-arm:
     name: Verify signed Windows ARM64 VSIX
-    if: inputs.release
+    if: inputs.release && !inputs.linux-only
     needs: vsix
     runs-on: windows-11-arm
     timeout-minutes: 10
