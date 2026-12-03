@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { registerConnectionCommands } from "./connections/connection-commands";
+import { ConnectionEditorManager } from "./connections/connection-editor";
 import { ConnectionStore, type Profile } from "./connections/connection-store";
 import { ConnectionsView } from "./connections/connections-view";
 import { Sessions } from "./connections/sessions";
@@ -69,6 +70,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
   const ask: ConfirmWarning = (message, action, detail) => confirm(message, action, detail);
   sessions = new Sessions(context.workspaceState, core, connections, ask);
   const connectionsView = new ConnectionsView(sessions, core);
+  const connectionEditor = new ConnectionEditorManager(
+    context.extensionUri,
+    connections,
+    sessions,
+    connectionsView,
+  );
   const tree = vscode.window.createTreeView("dbclient.connections", {
     treeDataProvider: connectionsView,
   });
@@ -82,10 +89,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
     results,
     runner,
     liveSessions,
+    connectionEditor,
     queryStatus(liveSessions, results, runner),
     statementLenses(core, liveSessions),
     sqlLanguage(core, liveSessions),
     connectionsView,
+    connectionsView.onDidChangeFilter((filter) => {
+      tree.description = filter ? `Filtered: ${filter}` : "";
+    }),
     tree,
     tree.onDidCollapseElement(({ element }) => connectionsView.cancel(element)),
     tree.onDidChangeVisibility(({ visible }) => {
@@ -95,7 +106,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
         connectionsView.cancel();
       }
     }),
-    ...registerConnectionCommands(connections, sessions, connectionsView, runner),
+    ...registerConnectionCommands(connections, sessions, connectionsView, runner, connectionEditor),
     vscode.window.registerWebviewViewProvider(RESULTS_VIEW_ID, results, {
       webviewOptions: { retainContextWhenHidden: false },
     }),

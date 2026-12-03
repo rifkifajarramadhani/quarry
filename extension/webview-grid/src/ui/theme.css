@@ -468,3 +468,9 @@ body {
 .q-muted {
   color: var(--vscode-descriptionForeground);
 }
+
+.q-fieldset {
+  border: none;
+  margin: 0;
+  padding: 0;
+}

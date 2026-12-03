@@ -102,8 +102,35 @@
         "category": "DB Client"
       },
       {
+        "command": "dbclient.duplicateConnection",
+        "title": "Duplicate Connection…",
+        "category": "DB Client"
+      },
+      {
         "command": "dbclient.deleteConnection",
         "title": "Delete Connection…",
+        "category": "DB Client"
+      },
+      {
+        "command": "dbclient.filterConnections",
+        "title": "Filter Connections…",
+        "category": "DB Client",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "dbclient.clearConnectionsFilter",
+        "title": "Clear Connections Filter",
+        "category": "DB Client",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "dbclient.exportConnections",
+        "title": "Export Connection Profiles (JSON)…",
+        "category": "DB Client"
+      },
+      {
+        "command": "dbclient.importConnections",
+        "title": "Import Connection Profiles (JSON)…",
         "category": "DB Client"
       },
       {
@@ -185,9 +212,29 @@
           "group": "navigation@1"
         },
         {
-          "command": "dbclient.refreshConnections",
+          "command": "dbclient.filterConnections",
           "when": "view == dbclient.connections",
           "group": "navigation@2"
+        },
+        {
+          "command": "dbclient.refreshConnections",
+          "when": "view == dbclient.connections",
+          "group": "navigation@3"
+        },
+        {
+          "command": "dbclient.clearConnectionsFilter",
+          "when": "view == dbclient.connections",
+          "group": "1_filter@1"
+        },
+        {
+          "command": "dbclient.exportConnections",
+          "when": "view == dbclient.connections",
+          "group": "2_transfer@1"
+        },
+        {
+          "command": "dbclient.importConnections",
+          "when": "view == dbclient.connections",
+          "group": "2_transfer@2"
         }
       ],
       "view/item/context": [
@@ -217,9 +264,14 @@
           "group": "1_connection@2"
         },
         {
-          "command": "dbclient.disconnectConnection",
+          "command": "dbclient.duplicateConnection",
           "when": "view == dbclient.connections && viewItem == profile",
           "group": "1_connection@3"
+        },
+        {
+          "command": "dbclient.disconnectConnection",
+          "when": "view == dbclient.connections && viewItem == profile",
+          "group": "1_connection@4"
         },
         {
           "command": "dbclient.deleteConnection",

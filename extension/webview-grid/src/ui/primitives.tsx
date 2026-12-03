@@ -32,9 +32,9 @@ export function Button({
 
 export interface FieldProps {
   label: string;
-  htmlFor?: string;
-  hint?: string;
-  error?: string;
+  htmlFor?: string | undefined;
+  hint?: string | undefined;
+  error?: string | undefined;
   children: ReactNode;
 }
 
@@ -85,7 +85,7 @@ export function Checkbox({ id, checked, onChange, label, disabled }: CheckboxPro
 export interface TabItem<T extends string> {
   id: T;
   label: string;
-  badge?: string | number;
+  badge?: string | number | undefined;
 }
 
 export function Tabs<T extends string>({

@@ -6,6 +6,12 @@ export type Environment = "dev" | "staging" | "production";
 interface ProfileOptions {
   environment?: Environment;
   readOnly?: boolean;
+  group?: string;
+}
+
+export interface SaveSecretOptions {
+  clearPassword?: boolean;
+  clearSshSecret?: boolean;
 }
 
 export interface SqliteProfile extends ProfileOptions {
@@ -68,15 +74,24 @@ export class ConnectionStore {
     return this.cached;
   }
 
-  save(profile: Profile, password?: string, sshSecret?: string): Promise<void> {
+  save(
+    profile: Profile,
+    password?: string,
+    sshSecret?: string,
+    options?: SaveSecretOptions,
+  ): Promise<void> {
     return this.write(async () => {
-      if (password !== undefined) {
+      if (options?.clearPassword) {
+        await this.secrets.delete(this.secretKey(profile.id));
+      } else if (password !== undefined) {
         await this.secrets.store(this.secretKey(profile.id), password);
       }
       const previous = this.all()[profile.id];
       const oldSsh = previous?.driver !== "sqlite" ? previous?.ssh : undefined;
       const ssh = profile.driver !== "sqlite" ? profile.ssh : undefined;
-      if (sshSecret !== undefined) {
+      if (options?.clearSshSecret) {
+        await this.secrets.delete(this.sshSecretKey(profile.id));
+      } else if (sshSecret !== undefined) {
         await this.secrets.store(this.sshSecretKey(profile.id), sshSecret);
       } else if (
         oldSsh &&
@@ -114,6 +129,16 @@ export class ConnectionStore {
 
   sshSecret(id: string): Thenable<string | undefined> {
     return this.secrets.get(this.sshSecretKey(id));
+  }
+
+  async hasPassword(id: string): Promise<boolean> {
+    const value = await this.secrets.get(this.secretKey(id));
+    return value !== undefined && value.length > 0;
+  }
+
+  async hasSshSecret(id: string): Promise<boolean> {
+    const value = await this.secrets.get(this.sshSecretKey(id));
+    return value !== undefined && value.length > 0;
   }
 
   private sshSecretKey(id: string): string {

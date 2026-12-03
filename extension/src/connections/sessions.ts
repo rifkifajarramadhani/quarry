@@ -6,6 +6,8 @@ import type {
   ConnectParams,
   ConnectResult,
   DisconnectParams,
+  TestConnectionParams,
+  TestConnectionResult,
   TransactionAction,
   TransactionParams,
 } from "../protocol/generated";
@@ -287,10 +289,113 @@ export class Sessions implements vscode.Disposable {
     }
   }
 
-  async testProfile(profile: Profile): Promise<void> {
-    const sessionId = await this.connect(profile, false);
-    const params: DisconnectParams = { sessionId };
-    await this.core.request(Methods.disconnect, params);
+  async testProfile(profile: Profile): Promise<TestConnectionResult> {
+    const params: TestConnectionParams = {
+      config:
+        profile.driver === "sqlite"
+          ? {
+              driver: "sqlite",
+              path: profile.path,
+              createIfMissing: false,
+              readOnly: profile.readOnly ?? false,
+            }
+          : { driver: profile.driver, ...profile.config, readOnly: profile.readOnly ?? false },
+    };
+    if (profile.driver !== "sqlite") {
+      const password = await this.store.password(profile.id);
+      if (password !== undefined) {
+        params.secret = password;
+      }
+      if (profile.ssh) {
+        params.ssh = profile.ssh;
+        if (profile.ssh.authentication !== "agent") {
+          const sshSecret = await this.store.sshSecret(profile.id);
+          if (sshSecret !== undefined) {
+            params.sshSecret = sshSecret;
+          }
+        }
+      }
+    }
+    return this.testConnectionParams(params);
+  }
+
+  async testConnectionParams(
+    params: TestConnectionParams,
+    savedSecrets?: { profileId?: string; useSavedPassword?: boolean; useSavedSshSecret?: boolean },
+  ): Promise<TestConnectionResult> {
+    const request: TestConnectionParams = { ...params };
+    if (
+      request.secret === undefined &&
+      savedSecrets?.profileId &&
+      savedSecrets.useSavedPassword &&
+      request.config.driver !== "sqlite"
+    ) {
+      const saved = await this.store.password(savedSecrets.profileId);
+      if (saved !== undefined) {
+        request.secret = saved;
+      }
+    }
+    if (
+      request.ssh &&
+      request.ssh.authentication !== "agent" &&
+      request.sshSecret === undefined &&
+      savedSecrets?.profileId &&
+      savedSecrets.useSavedSshSecret
+    ) {
+      const saved = await this.store.sshSecret(savedSecrets.profileId);
+      if (saved !== undefined) {
+        request.sshSecret = saved;
+      }
+    }
+    if (request.config.readOnly) {
+      await this.core.requireFeature("querySafety");
+    }
+    if (request.ssh) {
+      const ssh = request.ssh;
+      await this.core.requireFeature("sshTunnels");
+      return vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: "Testing connection through SSH",
+          cancellable: true,
+        },
+        async (_progress, token) => {
+          try {
+            return await this.core.request<TestConnectionResult>(
+              Methods.testConnection,
+              request,
+              token,
+            );
+          } catch (error) {
+            const reason = toCoreError(error);
+            if (
+              reason.code !== "SSH_HOST_UNTRUSTED" ||
+              !reason.sshFingerprint ||
+              token.isCancellationRequested
+            ) {
+              throw error;
+            }
+            const approved = await this.confirm(
+              `Trust the SSH host key for ${ssh.host}:${ssh.port}?`,
+              "Trust SSH Host Key",
+              `Compare this fingerprint with a trusted copy before accepting.\n${reason.sshFingerprint}`,
+            );
+            if (!approved || token.isCancellationRequested) {
+              throw new CoreError("SSH connection canceled.", "CANCELLED");
+            }
+            return this.core.request<TestConnectionResult>(
+              Methods.testConnection,
+              {
+                ...request,
+                approvedSshFingerprint: reason.sshFingerprint,
+              },
+              token,
+            );
+          }
+        },
+      );
+    }
+    return this.core.request<TestConnectionResult>(Methods.testConnection, request);
   }
 
   private async connect(profile: Profile, createIfMissing: boolean): Promise<string> {
