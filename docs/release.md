@@ -9,9 +9,9 @@ verifies platform-specific VSIX packages before publishing them.
   publisher in the extension manifest to the registered name. Configure
   [Marketplace Trusted Publishing](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#publish-with-github-actions-and-trusted-publishing)
   for `release.yml` in the GitHub `release` environment.
-- Set the repository Actions variable `QUARRY_LINUX_RELEASE_TAG` to `v0.1.0`
+- Set the repository Actions variable `QUARRY_LINUX_RELEASE_TAG` to `v0.1.1`
   before pushing the tag. Keep that value for retries of that release.
-- After CI passes on `main`, push `v0.1.0` and verify the Linux VSIX installation.
+- After CI passes on `main`, push `v0.1.1` and verify the Linux VSIX installation.
   The release workflow publishes `linux-x64`, `linux-arm64`, and `alpine-x64`
   to the Marketplace and attaches the same files and checksums to GitHub.
   The VSIX includes Quarry's [Apache-2.0 license](../LICENSE).
