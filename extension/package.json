@@ -2,7 +2,7 @@
   "name": "quarry-db",
   "displayName": "Quarry Database Client",
   "description": "A fast database client for VS Code, powered by a Rust core.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "quarry-dev",
   "icon": "media/icon.png",
   "galleryBanner": {
