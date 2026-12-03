@@ -4,7 +4,7 @@ Nov 30, 2026 · Rifki Fajar Ramadhani
 
 ## 1. Goals, requirements and constraints
 
-**Recommendation in one line:** a thin TypeScript VS Code extension that talks over JSON-RPC (stdio) to a Rust sidecar binary (`dbcored`). All connection handling, query execution, streaming, schema introspection and result buffering run in Rust. The UI runs in TypeScript plus one webview for the result grid. The rest of this doc explains why and how.
+**Recommendation in one line:** a thin TypeScript VS Code extension that talks over JSON-RPC (stdio) to a Rust sidecar binary (`dbcored`). All connection handling, query execution, streaming, schema introspection, SQL/DDL generation, and result buffering run in Rust. The UI runs in TypeScript plus a shared multi-entry React webview layer: v1 ships the results grid with native VS Code dialogs, and Phase 3 adds GUI-first editor tabs (Connection Editor, Table Data View, Table Designer, Export/Import/Backup, and Query History) inspired by `database-client.com`. The rest of this doc explains why and how.
 
 **Why Rust at all:** VS Code extensions *must* have a JS/TS entry point. Rust earns its place here through (a) predictable memory use on 1M+ row result sets, (b) real concurrency for many connections and cancellable queries, (c) mature drivers (`tokio-postgres`, `mysql_async`, `rusqlite`, `tiberius`), and (d) a core you can reuse later in a CLI, a JetBrains plugin or a Tauri app. If none of those matter to you, a pure-TS extension is simpler. Be honest with yourself about that.
 
@@ -29,11 +29,12 @@ Nov 30, 2026 · Rifki Fajar Ramadhani
 | Platforms | win32-x64, win32-arm64, darwin-x64, darwin-arm64, linux-x64, linux-arm64, alpine-x64 |
 | Remote | Works in Remote-SSH, WSL, Dev Containers and Codespaces (the sidecar runs on the remote side) |
 
-### Non-goals for v1
+### Non-goals for v1 (and permanent scope boundaries)
 
-- Visual query builder, ER diagram editor, data diffing
-- NoSQL engines (Mongo, Redis). Design the driver trait so they *can* come later, but don't bend the SQL model to fit them now
-- Running in vscode.dev (the browser host). That would need a WASM build, which most native drivers cannot do
+- **Deferred past v1 (scheduled for Phase 3):** GUI Connection Editor, editor-tab Table Data View with visual filter/sort and inline PK-based editing, Visual Table Designer with dialect DDL preview, and GUI Export/Import/Backup and History workspaces.
+- **Deferred past Phase 3 (v3+):** ER diagram viewer, mock data generator, visual query builder, data diffing, and `EXPLAIN` plan visualizer.
+- **Out of scope for the relational core:** turning Quarry into a 40-engine infrastructure suite (NoSQL engines like Mongo/Redis, Kafka/RabbitMQ, Docker, SFTP/SSH terminal). Design the driver trait cleanly, but keep Quarry focused on being a fast, rock-solid relational database client rather than duplicating broad multi-protocol tool suites.
+- **Running in vscode.dev (the browser host):** requires a WASM build, which native TCP/TLS database drivers cannot do today.
 
 ### Assumptions
 
@@ -47,8 +48,9 @@ Run Rust as a **separate sidecar process**. It speaks the LSP base protocol (JSO
 ```mermaid
 flowchart TB
     subgraph VSC["VS Code window · extension host (TypeScript)"]
-        WV["Results webview<br/>virtual grid, paging"]
-        TREE["Tree + commands<br/>explorer, Run lens"]
+        WV["Results WebviewView<br/>virtual grid, paging"]
+        GUI["GUI WebviewPanels (Phase 3)<br/>Connection Editor, Table Data View,<br/>Table Designer, Import/Export/Backup"]
+        TREE["Tree + commands<br/>explorer, groups, Run lens"]
         SEC["SecretStorage<br/>OS keychain"]
         CC["CoreClient<br/>spawn, restart, RPC"]
     end
@@ -56,7 +58,9 @@ flowchart TB
         TR["Transport<br/>LSP + db/* methods"]
         SM["SessionManager<br/>one actor per session"]
         RS["ResultStore<br/>memory, spill, cap"]
+        JM["JobManager (Phase 3)<br/>import, backup, restore"]
         IN["Introspector<br/>own metadata conn"]
+        SQL["dbcore-sql<br/>split, classify, DML/DDL plan"]
         PG["Postgres driver<br/>tokio-postgres"]
         MY["MySQL driver<br/>mysql_async"]
         SL["SQLite driver<br/>rusqlite"]
@@ -72,7 +76,7 @@ flowchart TB
     SL -- "local file" --> SLDB
 ```
 
-Everything below the stdio link is Rust. The webview never talks to the sidecar directly: pages go webview → extension → `db/fetchRows` → ResultStore.
+Everything below the stdio link is Rust. No webview ever talks to the sidecar directly: every GUI operation goes webview → validated extension host handler → `db/*` RPC → `dbcored`.
 
 | Option | How it works | Pros | Cons | Verdict |
 | --- | --- | --- | --- | --- |
@@ -106,7 +110,7 @@ dbclient/
 │  └─ dbcored/                # binary: LSP/JSON-RPC transport, wiring, tracing
 ├─ extension/                 # TypeScript VS Code extension
 │  ├─ src/
-│  └─ webview-grid/           # React or Svelte app for results
+│  └─ webview-grid/           # React webview bundle (evolves to multi-entry GUI surfaces in Phase 3)
 └─ .github/workflows/
 ```
 
@@ -203,6 +207,23 @@ The protocol is **command plus pull**. `db/execute` returns at once with a `quer
 
 Clients can set `structuredPreviews: true` on `db/fetchRows` to receive structured long-text previews. Other clients receive those previews as strings.
 
+### Additive Phase 3 methods (GUI workspace and background jobs)
+
+Phase 3 keeps the existing protocol major version and adds structured RPCs so GUI panels never assemble raw SQL strings or run heavy file I/O in TypeScript:
+
+| Method | Kind | Params → Result |
+| --- | --- | --- |
+| `db/testConnection` | request | `{config, secret?, ssh?, sshSecret?, approvedSshFingerprint?}` → `{serverVersion, latencyMs, tlsActive}` (connects, pings, and closes without registering a live session) |
+| `db/browseTable` | request | `{sessionId, path, filters?, sort?, limit?, offset?}` → `{queryId, sql}` (builds dialect-safe quoted SQL in Rust and streams into `ResultStore`) |
+| `db/describeTable` | request | `{sessionId, path}` → `{table, columns, primaryKey, indexes, foreignKeys, constraints, ddl}` (runs on the separate metadata connection) |
+| `db/planTableEdits` | request | `{sessionId, path, edits[]}` → `{statements[], destructive, summary}` (validates PK identity and renders dialect-correct DML preview) |
+| `db/applyTableEdits` | request | `{sessionId, path, edits[], confirmed?}` → `{inserted, updated, deleted, elapsedMs}` (runs parameterized DML inside one transaction; rolls back on error) |
+| `db/planTableDdl` | request | `{sessionId, operation}` → `{statements[], destructive, warnings[]}` (generates dialect-correct `CREATE`/`ALTER`/`DROP`/`TRUNCATE` SQL preview for the Table Designer and object forms) |
+| `db/importData` | request | `{sessionId, path, format: csv \| json, sourcePath, mapping, options}` → `{jobId}` (streams workspace file into batched transactional inserts in Rust) |
+| `db/startBackup` / `db/startRestore` | request | `{profileId, config, secret?, ssh?, ..., targetPath \| sourcePath, options}` → `{jobId}` (async engine-native backup/restore under `JobManager`) |
+| `db/cancelJob` | request | `{jobId}` → `{}` (idempotent cancellation of import/backup/restore jobs) |
+| `db/jobEvent` | notification (core → ext) | `{jobId, kind: started \| progress \| finished \| failed \| cancelled, ...}` (throttled at most every 200 ms; terminal events immediate) |
+
 ### Flow of one query
 
 1. User presses Ctrl+Enter. The extension finds the statement under the cursor and sends `db/execute`.
@@ -227,12 +248,15 @@ The TypeScript layer stays thin. It owns UI, user settings and secrets, and it r
 | Component | VS Code API | Responsibility |
 | --- | --- | --- |
 | `CoreClient` | `vscode-languageclient` | Spawns `dbcored`, restarts it on crash, exposes typed `db/*` calls |
-| `ConnectionStore` | `globalState` + `SecretStorage` | Profiles (non-secret) in state, passwords and keys in the OS keychain |
-| `ConnectionsView` | `TreeDataProvider` in the Activity Bar | Connections → schemas → tables → columns, loaded one level at a time |
+| `ConnectionStore` | `globalState` + `SecretStorage` | Profiles (non-secret) and groups in state, passwords and keys in the OS keychain |
+| `ConnectionsView` | `TreeDataProvider` in the Activity Bar | Groups → connections → schemas → tables → columns, with quick filter and object actions |
+| `ConnectionEditor` (Phase 3) | `WebviewPanel` (editor tab) | Unified GUI connection form, URI paste, TLS/SSH tabs, host file pickers, live Test Connection |
+| `TableDataView` (Phase 3) | `WebviewPanel` (editor tab) | Dedicated multi-tab table browser (Glide grid), visual filter/sort bar, cell inspector, staged inline PK editing |
+| `TableDesigner` (Phase 3) | `WebviewPanel` (editor tab) | Visual Create/Alter Table editor, indexes/FKs, DDL viewer, and Rust-generated SQL preview |
 | `QueryRunner` | Commands, `CodeLensProvider` | Open bound SQL editors and run statements from the editor toolbar, keybinding, or CodeLens |
-| `ResultsPanel` | `WebviewView` in the panel area | Hosts the grid; relays `fetchRows` between the webview and the core |
-| `StatusBar` | `StatusBarItem` | Active connection for this editor, running-query spinner, Cancel |
-| `HistoryStore` | `globalStorageUri` (SQLite or JSONL) | Last N queries per profile, searchable |
+| `ResultsPanel` | `WebviewView` in the panel area | Hosts the SQL query result grid; relays `fetchRows` between the webview and the core |
+| `StatusBar` | `StatusBarItem` | Active connection for this editor, running-query spinner, transaction badge, Cancel |
+| `HistoryStore` | `globalStorageUri` (SQLite or JSONL) | Last N queries + saved snippets per profile, backed by a searchable GUI panel in Phase 3 |
 
 **Binding editors to connections:** keep a map of `document.uri → profileId`, persisted in `workspaceState`. Show the binding in the status bar. Running a query on an unbound `.sql` file opens a quick pick. This is the UX detail people notice most.
 
@@ -249,6 +273,26 @@ shows the generated SQL. User-authored statements keep their original text.
 - **Security:** strict CSP with a nonce, `localResourceRoots` limited to the bundled assets, no remote scripts. Cell values render as text, never as HTML. A `<script>` in a varchar column must stay a string.
 - **Lifecycle:** avoid `retainContextWhenHidden` because it costs memory per panel. Keep grid state (scroll position, column widths) in `vscode.setState`, and refetch pages when the panel is shown again.
 - **Multiple result sets:** a script with three SELECTs shows three tabs inside one panel, plus a Messages tab for notices, affected rows and errors.
+
+### GUI workspace architecture (Phase 3)
+
+Phase 0–2 proved the core using native VS Code `QuickPick`/`InputBox` flows (for example, a 15+ step dialog sequence to configure a Postgres connection with TLS and SSH) and a single bottom `ResultsPanel`. Inspired by `database-client.com`, Phase 3 replaces brittle multi-step native dialogs with dedicated editor-area GUI `WebviewPanel`s while preserving Quarry's security and Rust-ownership boundaries.
+
+#### Frontend packaging trade-offs
+
+| Option | How it works | Pros | Cons | Verdict |
+| --- | --- | --- | --- | --- |
+| A. Separate frontend package per webview | `webview-grid/`, `webview-connection/`, `webview-designer/`, ... | Complete isolation per surface | Duplicated build configs, lockfile/dependency drift, inconsistent styling and message schemas | Reject |
+| **B. Single multi-entry React webview package** | One workspace package with shared `--vscode-*` UI primitives and per-surface esbuild entrypoints (`grid.js`, `connection.js`, `table-view.js`, `table-designer.js`, `ops.js`) | Shared design system, shared strict `postMessage` validators, lightweight bundles for forms (Glide Data Grid stays out of the connection form) | Requires discipline to keep shared primitives small and decoupled from grid code | **Recommended** |
+| C. Single monolithic SPA bundle | One JS bundle loaded by every webview, routed by panel kind | Simplest bundler config | Ships canvas grid code into simple forms, slower webview startup and larger memory footprint | Reject |
+
+#### Non-negotiable GUI invariants
+
+1. **Zero-secret webview boundary:** When opening the Connection Editor for an existing profile, the extension host sends only boolean presence indicators (`hasSavedPassword`, `hasSavedSshSecret`)—never the stored password, passphrase, or token. Newly typed secrets travel webview → extension host only on explicit **Save** or **Test Connection**, are stripped immediately from form state after saving, and are **never** stored in `vscode.setState` or logged.
+2. **Host-mediated file pickers:** Webviews never trust raw user-typed local paths alone or attempt direct filesystem access. File browse buttons (SQLite file, TLS CA/cert/key, SSH private key, CSV/JSON import, backup target) send a typed request to the extension host, which opens a remote-aware `vscode.window.showOpenDialog`/`showSaveDialog` and validates paths with `resolveCoreHostPath`.
+3. **Rust-generated SQL and mandatory preview before mutation:** Inline grid edits, Table Designer alterations, and destructive object operations (`DROP`, `TRUNCATE`, `ALTER`) send structured intent to `dbcored`, receive dialect-correct SQL previews back, and require explicit user confirmation. Read-only profiles disable mutation controls in the UI and remain enforced at the database session level; production profiles trigger `dbclient.confirmDestructive` warnings.
+4. **Bounded lifecycle and memory:** All GUI `WebviewPanel`s keep `retainContextWhenHidden: false`, persist only non-secret UI state (selected tab, filter inputs, column widths, unsaved form draft excluding secrets) in `vscode.setState`, and send `db/disposeResult` whenever a Table Data View tab is closed.
+5. **Keyboard-first fallback stays intact:** Fast Command Palette / QuickPick commands (`Open SQLite Database`, `Select Connection`, `Run Statement`) remain available alongside GUI panels so keyboard-driven workflows never regress.
 
 ### Settings worth having from day one
 
@@ -402,23 +446,40 @@ flowchart TB
     G1{{"Gate: cancel and 1M-row tests pass on every platform; a handful of beta users daily"}}
     P2["<b>Phase 2 · Daily driver</b> (6–8 weeks, est.)<br/>SSH tunnels, production tags, destructive-query confirm, read-only mode<br/>Schema-aware SQL completion over LSP, manual transaction mode<br/>Public release on the VS Code Marketplace and Open VSX"]
     G2{{"Gate: signed full release, clean installs, and 30 days on both registries with zero open data-loss or credential-leak bugs"}}
-    P3["<b>Deferred (v2+)</b> · only when users ask for it<br/>Database backup and restore, grid data editing, EXPLAIN plan viewer<br/>ER diagrams, server-side cursors, ~/.ssh/config, MessagePack pages<br/>SQL Server via tiberius and other engines after driver conformance"]
+    P3["<b>Phase 3 · GUI workspace & visual operations</b> (8–10 weeks, est.)<br/>Shared multi-entry React webview kit, GUI Connection Editor + groups<br/>Dedicated Table Data View (filter, sort, inspector) & safe inline PK editing<br/>Visual Table Designer + DDL preview, GUI export/import/backup & history"]
+    G3{{"Gate: GUI flows replace multi-step native dialogs; Playwright + real-DB DML/DDL/backup suites pass; zero secret leaks in webview state"}}
+    P4["<b>Phase 4 · Deferred (v3+)</b> · only when users ask for it<br/>ER diagram viewer, mock data generator, EXPLAIN plan viewer<br/>Server-side cursors, ~/.ssh/config, credential providers, MessagePack pages<br/>SQL Server via tiberius and other engines after driver conformance"]
 
-    P0 --> G0 --> P1 --> G1 --> P2 --> G2 -.-> P3
+    P0 --> G0 --> P1 --> G1 --> P2 --> G2 --> P3 --> G3 -.-> P4
 ```
 
-Each gate is a test you can run, not a feeling. Durations are rough estimates for one developer working part-time; the MVP row is where most of the real engineering happens.
+Each gate is a test you can run, not a feeling. Durations are rough estimates for one developer working part-time; MVP and Phase 3's GUI workspace are where most of the product engineering happens.
 
 See the [Phase 2 exit gate](development-plan.md#phase-2-exit-gate) for release
 status and the remaining verification steps.
 
+### GUI workspace and visual operations (Phase 3)
+
+`database-client.com` demonstrates why developers prefer GUI-first workflows inside VS Code over chaining modal `QuickPick` and `InputBox` prompts: a single connection screen with URI paste and live testing, editor-tab table views with instant filtering and inline edits, and a visual table designer that previews dialect DDL before running it. Quarry adopts those high-value workflows in Phase 3 while rejecting scope sprawl that would dilute reliability:
+
+| Capability in `database-client.com` | Quarry Phase 3 stance | Architectural boundary |
+| --- | --- | --- |
+| Visual Connection Form (tabs, URI paste, SSL/SSH, Test Connection) + Explorer groups/search | **Adopt (Milestone 3.1)** | `WebviewPanel` form + host-mediated pickers + `db/testConnection`; secrets never echoed to webview or `vscode.setState` |
+| Dedicated Table Data View (multi-tab, filter/sort, cell inspector) | **Adopt (Milestone 3.2)** | Editor-area `WebviewPanel` reusing Glide Data Grid + `ResultStore`; filter/sort SQL built in Rust (`db/browseTable`) |
+| Inline cell editing, add/clone/delete rows | **Adopt (Milestone 3.3)** | PK-keyed parameterized DML planned & applied transactionally in Rust (`db/planTableEdits`, `db/applyTableEdits`) with mandatory SQL preview |
+| Visual Table Designer, View DDL, GUI create/alter/drop/truncate | **Adopt (Milestone 3.4)** | Catalog introspection (`db/describeTable`) + Rust dialect DDL planner (`db/planTableDdl`); honors `readOnly` and `confirmDestructive` |
+| GUI Export/Import/Backup wizards & Query History/Saved Queries | **Adopt (Milestone 3.5)** | Rust-streamed `db/export` & `db/importData`, plus `JobManager` backup/restore (`db/startBackup`, `db/startRestore`, `db/jobEvent`) |
+| ER Diagrams & Mock Data Generator | **Defer to Phase 4 (v3+)** | Useful visual tools, but lower daily urgency than connection, browsing, editing, and DDL workflows |
+| 40+ engines (NoSQL, Kafka, RabbitMQ, Docker, SFTP/SSH terminal) | **Out of scope** | Keep Quarry focused on relational engines passing the shared Rust conformance suite |
+
 ### Database backup and restore
 
-After the Phase 2 exit gate, consider on-demand backups for local recovery and
-logical dumps for refreshing development or staging databases. The unit is one
-database, including its schema and data. `db/export` takes a `resultId` and writes
-the rows retained for that query. Backup jobs use the database engine directly,
-so query row caps and result eviction have no effect on the artifact.
+Integrated into Phase 3 (Milestone 3.5) behind the GUI Backup/Restore panel and
+async job runtime, on-demand backups cover local recovery and logical dumps for
+refreshing development or staging databases. The unit is one database, including
+its schema and data. `db/export` takes a `resultId` and writes the rows retained
+for that query. Backup jobs use the database engine directly, so query row caps
+and result eviction have no effect on the artifact.
 
 | Approach | Benefits | Costs and limitations |
 | --- | --- | --- |
@@ -488,18 +549,21 @@ The biggest risk is not technical: it's scope. Database clients grow without end
 
 | Risk | Likelihood | Impact | Mitigation |
 | --- | --- | --- | --- |
-| Scope creep: too many engines and features before the core is stable | High | High | Phase gates (section 10); each new engine must pass the shared driver conformance suite first |
+| Scope creep: chasing 40+ engines or infra tools (Docker/SFTP/NoSQL) before relational workflows are great | High | High | Phase gates (section 10); adopt GUI ergonomics without engine sprawl; every new engine must pass the conformance suite |
 | Cancel doesn't actually stop server-side work on some engine | Medium | High | Dedicated `CancelHandle` per engine; integration test that checks server activity, not just the client future |
 | Cross-platform build breakage (glibc, musl, arm64) | Medium | Medium | `rustls` only, `zigbuild`/`cross`, a smoke test per VSIX in CI |
 | Grid performance on wide tables (200+ columns) or huge cells | Medium | Medium | Canvas grid, column virtualization, 64 KB cell truncation |
 | Sidecar blocked by antivirus or corporate policy on Windows | Low–Medium | High | Code-sign the Windows binary; document the binary path for allow-listing |
 | SQL splitter mis-splits vendor syntax and runs half a statement | Medium | High | Lexer-based splitter + fuzzing; "run selection" always sends exactly what is selected |
-| Credential leak through logs or crash reports | Low | Very high | `secrecy` types, redaction tests, no SQL in logs by default |
+| Credential leak through logs, webview state, or crash reports | Low | Very high | `secrecy` types, redaction tests, no SQL in logs by default, never echo saved secrets to webviews or `vscode.setState` |
+| SQL injection or data corruption from inline grid edits or Table Designer | Medium | Very high | Build parameterized DML and dialect DDL strictly in Rust, require PK identity and SQL preview, apply in one transaction with rollback, enforce `readOnly` at DB level |
+| Multi-tab Table Data Views exhausting sidecar memory or leaking `resultId`s | Medium | Medium | Enforce global `ResultStore` LRU + memory cap, dispose `resultId` on tab close, keep `retainContextWhenHidden: false` |
 
 ### Open questions
 
-- Do you need SQL Server and Oracle? SQL Server (`tiberius`) is feasible in pure Rust. Oracle needs Oracle's client library (ODPI-C), which breaks the "one static binary" model. Decide before you promise it.
-- macOS: confirm whether binaries extracted from a VSIX need signing and notarization to avoid Gatekeeper prompts. Test this on a clean machine early, not in release week.
-- Data editing in the grid (UPDATE by primary key) is the most requested feature in every DB client. Is it v1 or v2? It needs PK detection, generated DML, preview and transactions. Plan the protocol for it now even if you build it later.
-- Should the core also power a standalone CLI or a Tauri desktop app? If so, keep `dbcore-engine` free of any LSP types from day one.
-- Business model: open source (MIT/Apache) vs freemium. It affects whether you can take dependencies with copyleft licences; `cargo deny` should enforce the answer.
+- Do you need SQL Server and Oracle? SQL Server (`tiberius`) is feasible in pure Rust for Phase 4. Oracle needs Oracle's client library (ODPI-C), which breaks the "one static binary" model. Decide before promising it.
+- macOS: confirm whether binaries extracted from a VSIX need signing and notarization to avoid Gatekeeper prompts. Complete the clean-machine checks before the signed full release.
+- Inline grid editing on tables without an explicit primary key (e.g., SQLite `rowid`, Postgres `ctid`, or read-only fallback): Phase 3 starts strictly with explicit primary keys; decide later whether opt-in `rowid`/full-row matching is safe enough to expose.
+- ER diagram and mock data priority in Phase 4: validate post-Phase-3 user demand before adding a graph layout engine or synthetic data generator to the webview bundle.
+- Should the core also power a standalone CLI or a Tauri desktop app? Keep `dbcore-engine` free of any LSP types so that option stays open.
+- Business model: open source (Apache-2.0) is locked in `LICENSE`; keep `cargo deny` enforcing dependency license compatibility.

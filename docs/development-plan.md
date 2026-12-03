@@ -16,7 +16,7 @@ Quarry is a thin TypeScript VS Code extension paired with a Rust sidecar binary 
 | Crash & hang isolation | Never hangs VS Code; zero auto-replay | Separate process, `panic = "unwind"` per session, 30 s health ping, explicit reconnect |
 | Remote environments | Remote-SSH, WSL, Dev Containers, Codespaces | `extensionKind: ["workspace"]`; credentials stay in VS Code `SecretStorage` |
 | Distribution | 7 platform VSIX packages, offline-ready | `rustls` everywhere (no OpenSSL), prebuilt `dbcored` per VSIX, smoke-tested in CI |
-| Team & timeline assumptions | 1 developer part-time (or small team) | Strict phase gates to prevent scope creep (extra engines, data editing, ER diagrams) |
+| Team & timeline assumptions | 1 developer part-time (or small team) | Strict phase gates to prevent scope creep (chasing 40+ engines or infra tools before core relational UX is solid) |
 
 ### Phase flow and gates
 
@@ -28,9 +28,11 @@ flowchart TB
     G1{{"Gate 1: Server-side cancel + 1M-row RSS tests pass; 7 VSIX smoke tests green; daily beta"}}
     P2["<b>Phase 2 · Daily driver & release</b> (6–8 weeks, est.)<br/>In-process SSH tunnels (russh + TOFU), prod safety rails & read-only<br/>Manual transaction mode, schema-aware LSP SQL completion<br/>Diagnostics bundle, signing/notarization, Marketplace & Open VSX"]
     G2{{"Gate 2: Signed full release, clean installs, and 30 days on both registries with zero open data-loss or credential-leak bugs"}}
-    P3["<b>Phase 3 · Deferred backlog (v2+)</b><br/>Database backup and restore, grid data editing, SQL Server, EXPLAIN viewer<br/>Server-side cursors, ~/.ssh/config, credential providers, MessagePack"]
+    P3["<b>Phase 3 · GUI workspace & visual operations</b> (8–10 weeks, est.)<br/>Multi-entry React webview kit, GUI Connection Editor + groups & URI paste<br/>Editor-tab Table Data View (filter, sort, inspector) & safe inline PK editing<br/>Visual Table Designer + DDL preview, GUI export/import/backup & history"]
+    G3{{"Gate 3: GUI flows replace multi-step native dialogs; Playwright + real-DB DML/DDL/backup suites pass; zero secret leaks in webview state"}}
+    P4["<b>Phase 4 · Deferred backlog (v3+)</b><br/>ER diagram viewer, mock data generator, SQL Server, EXPLAIN viewer<br/>Server-side cursors, ~/.ssh/config, credential providers, MessagePack"]
 
-    P0 --> G0 --> P1 --> G1 --> P2 --> G2 -.-> P3
+    P0 --> G0 --> P1 --> G1 --> P2 --> G2 --> P3 --> G3 -.-> P4
 ```
 
 ## Non-negotiable architectural invariants
@@ -42,7 +44,7 @@ Enforce these rules from the first commit so later phases never require a rewrit
 3. **Single-owner connection actors:** Each session runs as a Tokio task owning its `Box<dyn DbConnection>` behind an `mpsc` channel (no `Mutex` around connections). Schema browsing always uses a separate metadata connection per profile.
 4. **Real engine-level cancellation:** Acquire `Arc<dyn CancelHandle>` before executing a statement; never rely on dropping a future to stop server-side work. `db/cancel` must be idempotent.
 5. **Single source of truth for wire types:** `dbcore-protocol` owns DTOs and generates TypeScript definitions. CI fails if freshly generated types differ from tracked files. Integers beyond JavaScript's safe range (`> 2^53`) and decimals travel as strings.
-6. **Zero-trust security boundaries:** Secrets live only in VS Code `SecretStorage`, cross stdio only per connect, and are wrapped in `secrecy::SecretString` in Rust (never in CLI args, env vars, logs, or diagnostics). Webview messages are validated at the extension boundary, CSP uses a nonce, `localResourceRoots` is restricted to bundled assets, and database values render strictly as text.
+6. **Zero-trust security boundaries:** Secrets live only in VS Code `SecretStorage`, cross stdio only per connect or test, and are wrapped in `secrecy::SecretString` in Rust (never in CLI args, env vars, logs, or diagnostics). Saved secrets are never echoed back into webview HTML, messages, or `vscode.setState`. Webview messages are validated at the extension boundary, CSP uses a nonce, `localResourceRoots` is restricted to bundled assets, and database values render strictly as text.
 7. **Verbatim user SQL:** Never rewrite user SQL silently (e.g., injecting `LIMIT`). Send an editor selection verbatim.
 
 ---
@@ -304,36 +306,82 @@ observation window starts when a full release is available on both registries.
 
 ---
 
-## Phase 3: Deferred backlog (v2+)
+## Phase 3: GUI workspace and visual operations (8–10 weeks, est.)
 
-Do not start any item below until Phase 2's exit gate is met and user demand justifies the maintenance cost.
-If demand for backups is confirmed, start with a file-backed SQLite snapshot
-that can be reopened as a new database. See the
-[first increment](#first-increment-async-job-runtime-and-sqlite-backup-to-a-new-file).
+**Objective:** Elevate Quarry from native VS Code `QuickPick`/`InputBox` dialogs and a single bottom results pane into a cohesive, GUI-first VS Code database workspace inspired by `database-client.com`—visual connection management, multi-tab table browsing with filter/sort/inline editing, visual table design with DDL preview, and GUI export/import/backup/history—without compromising Quarry's Rust core, bounded memory, or zero-trust security invariants.
 
-| Candidate feature | Trigger to build | Prerequisites / guardrails |
-| --- | --- | --- |
-| Database backup and restore | Repeated requests to snapshot SQLite databases or refresh development databases | Start with SQLite snapshots to new files. Validate server tool integration separately |
-| Inline grid data editing (`UPDATE`/`INSERT`/`DELETE` by PK) | Top user demand post-v1 | Requires PK detection, generated DML preview, explicit transaction apply, and read-only lock checks; keep wire DTOs additive |
-| SQL Server driver (`tiberius`) | Enterprise demand | Pure Rust; must pass the full driver conformance suite before shipping |
-| `EXPLAIN` / execution plan viewer | Performance-focused users | Engine-specific JSON plan parsing + webview visualizer |
-| Server-side cursor mode | Users exploring massive tables without full drain | Opt-in per query; clear UI warning for open transactions/locks |
-| Pluggable `CredentialProvider`s | Cloud / ops users | `.pgpass`, `~/.my.cnf`, AWS IAM / GCP / Azure token auth |
-| Advanced SSH (`~/.ssh/config`, `ProxyJump`, jump chains) | Multi-hop bastion users | Keep `known_hosts` pinning strict across every hop |
-| MessagePack row pages | Profiling proves JSON paging is a bottleneck | Negotiate via `initialize` capabilities; keep JSON fallback |
-| Standalone CLI or Tauri desktop app | Multi-surface reuse | Enabled by keeping `dbcore-engine` free of LSP types from Phase 0 |
-| Oracle driver (`ODPI-C`) | Only if strategic | Breaks single static binary model; requires explicit packaging strategy |
+Start Phase 3 feature milestones cleanly on additive protocol DTOs; keep Phase 2's signed full release closeout tracked independently in [Phase 2 exit gate](#phase-2-exit-gate).
+
+### Milestone 3.1: Shared webview UI kit and GUI connection editor
+
+Replace the 15+ step `QuickPick`/`InputBox` connection wizard with a fast, single-screen GUI Connection Editor and better explorer organization.
+
+- [ ] Refactor the webview frontend into a shared multi-entry React package (per-surface esbuild entrypoints such as `grid`, `connection`, `table-view`, `table-designer`, `ops`) with shared `--vscode-*` form/button/tab/modal primitives, strict nonce CSP, validated typed `postMessage` envelopes, and `retainContextWhenHidden: false`—keeping Glide Data Grid out of lightweight form bundles
+- [ ] Add `db/testConnection` to `dbcore-protocol` and `dbcored` (connects, pings, returns `{ serverVersion, latencyMs, tlsActive }`, and disconnects atomically without registering a session in `SessionManager`), regenerating tracked TypeScript types with golden JSON tests
+- [ ] Build `ConnectionEditor` (`WebviewPanel`) for creating and editing connections:
+  - [ ] Engine selector tiles (PostgreSQL, MySQL/MariaDB, SQLite) and unified tabbed/sectioned form (General, TLS/SSL, SSH Tunnel, Safety & Environment)
+  - [ ] Connection URI paste & parse (`postgres://`, `postgresql://`, `mysql://`, `sqlite://`) populating form fields cleanly without logging or persisting embedded passwords
+  - [ ] Host-mediated remote-aware file pickers (`showOpenDialog` + `resolveCoreHostPath`) for SQLite database files, custom TLS CA/client cert/key files, and SSH private keys
+  - [ ] Inline **Test Connection** showing server version, round-trip latency, TLS status, and interactive SSH TOFU fingerprint confirmation before saving
+  - [ ] Enforce the zero-secret webview rule: when editing an existing profile, send only `hasSavedPassword` / `hasSavedSshSecret` booleans (never saved secret values), strip secrets from form state after Save, and never write secrets to `vscode.setState`
+- [ ] Upgrade `ConnectionsView` with connection groups/folders, quick filter/search across connections and loaded objects, connection duplicate/clone action, and non-secret profile JSON export/import (stripping all credentials)
+- [ ] Keep keyboard-first Command Palette shortcuts (`Open SQLite Database`, `Select Connection`) intact alongside the new GUI editor
+- [ ] Add Playwright tests for the Connection Editor (create/edit/URI parse/validation/test-result states/theme switching) and unit tests proving zero secrets appear in host-to-webview payloads or `vscode.setState`
+
+### Milestone 3.2: Dedicated table data view (editor-tab browser)
+
+Give tables and views their own multi-tab editor-area data workspace—like `database-client.com`'s Table View—leaving the bottom `ResultsPanel` free for ad-hoc `.sql` scripts.
+
+- [ ] Add `db/browseTable` to `dbcore-protocol`, `dbcore-sql`, and `dbcored`: accept structured `{ sessionId, path, filters?, sort?, limit?, offset? }`, build dialect-safe quoted SQL in Rust (never concatenating identifiers in TypeScript), stream rows into `ResultStore`, and return `{ queryId, sql }`
+- [ ] Build `TableDataView` (`WebviewPanel` in the editor area) triggered by clicking/opening a table or view in `ConnectionsView`, supporting multiple tables open simultaneously in separate tabs
+- [ ] Reuse Glide Data Grid and Quarry's bounded LRU page cache inside `TableDataView`, wiring tab close cleanly to `db/disposeResult` so sidecar memory stays bounded
+- [ ] Add an interactive GUI toolbar: column sort toggles on headers, visual filter builder (`column` / `operator` / `value` chips plus optional raw `WHERE` clause), page-size / row-limit selector, refresh button, SQL preview popover ("Open SQL in Editor"), and direct Export button
+- [ ] Add a collapsible right-side Cell / Row Detail Inspector panel (formatted JSON viewer, full text via `db/fetchCell`, binary hex preview, copy cell/row as JSON or CSV)
+- [ ] Add Playwright tests covering multi-tab table views, visual filter/sort interactions, SQL preview, cell inspector, and `disposeResult` cleanup on tab disposal
+
+### Milestone 3.3: Safe inline grid data editing
+
+Enable spreadsheet-like inline editing in `TableDataView` with strict primary-key safety, mandatory SQL preview, and transactional rollback.
+
+- [ ] Populate `ColumnMeta.is_primary_key` and `Capabilities.editable` (already reserved in `dbcore-domain` and `dbcore-protocol`) across PostgreSQL, MySQL/MariaDB, and SQLite drivers via metadata lookup on the browsed relation
+- [ ] Add `db/planTableEdits` and `db/applyTableEdits` to `dbcore-protocol`, `dbcore-sql`, and `dbcored`:
+  - [ ] Support cell updates, new row inserts, row cloning, and row deletes keyed strictly by primary key (rejecting tables without a PK cleanly with a read-only banner rather than guessing)
+  - [ ] Preserve exact types (bigints > 2^53, decimals, `NULL` vs `""`, JSON, booleans, temporal strings) via parameterized execution in Rust
+  - [ ] `db/planTableEdits` returns human-readable dialect-correct SQL preview statements plus destructive-change flags; `db/applyTableEdits` executes all staged edits inside a single transaction and rolls back completely if any statement fails
+- [ ] Wire inline editing UX in `TableDataView`: double-click / Enter to edit cell, set `NULL`, Add Row, Duplicate Row, Delete Row, visual dirty-cell and staged-row highlights, Undo/Discard staged edits, and an explicit **Review SQL & Apply** modal honoring `readOnly` profiles and `dbclient.confirmDestructive`
+- [ ] Add driver integration tests across PostgreSQL, MySQL/MariaDB, and SQLite proving PK-keyed `UPDATE`/`INSERT`/`DELETE`, exact decimal/bigint round-tripping, full rollback on constraint violation, and database-enforced rejection on read-only profiles
+
+### Milestone 3.4: Visual table designer, DDL viewer, and GUI object operations
+
+Replace hand-written boilerplate DDL and modal object prompts with a visual Table Designer and reviewable SQL previews.
+
+- [ ] Add `db/describeTable` to `dbcore-protocol` and all three drivers (running on the separate metadata connection) returning structured table metadata (`columns`, data types, nullability, defaults, auto-increment/identity, `primaryKey`, `indexes`, `foreignKeys`, `constraints`, comments, and canonical `CREATE TABLE` DDL)
+- [ ] Add `db/planTableDdl` in `dbcore-sql` and `dbcored` generating dialect-correct DDL (`CREATE TABLE`, `ALTER TABLE` add/alter/drop columns/indexes/foreign keys—including SQLite table-rebuild caveats where `ALTER TABLE` is restricted—plus `CREATE`/`DROP` database/schema and `RENAME`/`TRUNCATE`/`DROP` table) with explicit destructive warnings
+- [ ] Add **View DDL** action on tables and views opening a read-only formatted SQL document bound to the profile
+- [ ] Build `TableDesigner` (`WebviewPanel`) with visual tabs for **Columns**, **Indexes**, **Foreign Keys**, and **SQL Preview** supporting both **Create Table** and **Alter Table** flows; apply changes only after previewing generated DDL and passing `readOnly` / `confirmDestructive` gates
+- [ ] Replace remaining native input dialogs for explorer object operations with lightweight GUI forms/modals (Create Database, Create Schema, Rename Table, Truncate Table, Drop Table/View) plus one-click context actions (**Copy Qualified Name**, **Copy as SELECT / INSERT / UPDATE**)
+- [ ] Add Rust unit/property tests for dialect DDL generation (Postgres, MySQL, SQLite identifier quoting and edge cases) and driver integration tests for visual Create/Alter/Drop Table round trips
+
+### Milestone 3.5: GUI export, import, backup/restore, and query history workspace
+
+Deliver visual workflows for moving data in and out of databases and revisiting prior SQL, backed by Rust streaming and an asynchronous job runtime.
+
+- [ ] Upgrade **Export** with a GUI options dialog/drawer (format: CSV/JSON/SQL `INSERT`, delimiter/header/quoting options, JSON array vs NDJSON, SQL table name and batch size) while keeping all row streaming strictly inside Rust (`db/export`)
+- [ ] Add **GUI Data Import** (`db/importData` under `JobManager`): remote-aware CSV/JSON file picker -> preview first rows and column mapping -> batched transactional insert streamed in Rust with progress notifications, cancellation, and row-level error reporting (never buffering whole files in the extension host)
+- [ ] Build a **Query History and Saved Queries** GUI panel (or Activity Bar webview/editor tab) replacing QuickPick-only history: search, filter by connection or status, inspect full SQL/duration/row count, pin/save named reusable queries, and open or re-run in one click
+- [ ] Wire the async job runtime and GUI Backup/Restore panel to the milestones in [Database backup and restore](#database-backup-and-restore) below
 
 ### Database backup and restore
 
 The [blueprint trade-offs](rust-vscode-db-client-blueprint.md#database-backup-and-restore)
 favor engine-native formats executed as asynchronous background jobs with
-explicit disk I/O controls. Scope these milestones to user-initiated operations
-on a single local, development, or staging database; warn on large databases
-(multi-GB) where server-side or continuous backup tools (`pgBackRest`, cloud
-snapshots, `litestream`) belong instead. Treat scheduled backups, retention,
-point-in-time recovery, OS copy-on-write snapshots, and cross-engine migration
-as separate product decisions.
+explicit disk I/O controls, surfaced through Milestone 3.5's Backup/Restore GUI
+dialog and cancellable job status indicator. Scope these milestones to
+user-initiated operations on a single local, development, or staging database;
+warn on large databases (multi-GB) where server-side or continuous backup tools
+(`pgBackRest`, cloud snapshots, `litestream`) belong instead. Treat scheduled
+backups, retention, point-in-time recovery, OS copy-on-write snapshots, and
+cross-engine migration as separate product decisions.
 
 #### First increment: Async job runtime and SQLite backup to a new file
 
@@ -343,11 +391,11 @@ as separate product decisions.
   per profile and two globally. Run backup work outside session actors and
   Tokio's shared `spawn_blocking` pool so queries, completions, and health
   pings stay responsive.
-- [ ] Add a backup command for the main database of a file-backed SQLite profile
-  wired to a cancellable VS Code progress notification. Enable `rusqlite`'s
-  `backup` feature, preflight free disk space on the destination mount (and warn
-  on large source files), and run SQLite's Online Backup API on a dedicated
-  named OS thread using a dedicated read-only source connection.
+- [ ] Add a backup command and GUI dialog for the main database of a file-backed
+  SQLite profile wired to a cancellable VS Code progress notification. Enable
+  `rusqlite`'s `backup` feature, preflight free disk space on the destination
+  mount (and warn on large source files), and run SQLite's Online Backup API on
+  a dedicated named OS thread using a dedicated read-only source connection.
 - [ ] Minimize staging disk I/O by opening the private temporary destination
   next to the target path with `PRAGMA journal_mode = OFF`, `PRAGMA synchronous
   = OFF`, and `PRAGMA temp_store = MEMORY`, pacing `backup_step` in bounded
@@ -374,13 +422,13 @@ as separate product decisions.
 
 - [ ] Confirm demand and validate a compatible `pg_dump` and `pg_restore` pair
   installed on the workspace host. Define supported server and archive versions
-  before exposing the commands. Verify that tool authentication honors saved TLS
-  and SSH settings: pass passwords exclusively via an ephemeral `0600`
-  `PGPASSFILE` (passing only the path in the environment, cleaned up via RAII
-  and startup sweep—never CLI args or `PGPASSWORD`), and pass `host=<real-host>
-  hostaddr=127.0.0.1 port=<tunnel-port>` when routing through `dbcore-tunnel` so
-  `sslmode=verify-full` preserves SNI and hostname checks. Reject unsupported
-  configurations with an actionable error.
+  before exposing the commands and GUI options. Verify that tool authentication
+  honors saved TLS and SSH settings: pass passwords exclusively via an ephemeral
+  `0600` `PGPASSFILE` (passing only the path in the environment, cleaned up via
+  RAII and startup sweep—never CLI args or `PGPASSWORD`), and pass
+  `host=<real-host> hostaddr=127.0.0.1 port=<tunnel-port>` when routing through
+  `dbcore-tunnel` so `sslmode=verify-full` preserves SNI and hostname checks.
+  Reject unsupported configurations with an actionable error.
 - [ ] Run `pg_dump` and `pg_restore` asynchronously via `tokio::process::Command`
   (`kill_on_drop(true)`, `application_name` tagging) under `JobManager`
   concurrency limits and preflight space/size checks. Default dumps to custom
@@ -402,6 +450,42 @@ as separate product decisions.
   supported tool and server versions, consistency guarantees, and restore tests
   for each before making a support commitment.
 
+### Phase 3 exit gate
+
+Phase 3 is complete only when all of the following pass on a clean CI run:
+
+- Full Rust baseline (`cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, `cargo test --locked --workspace --all-features`, `cargo deny check`) and zero TypeScript generated-type drift
+- Full TypeScript baseline (`check`, `typecheck`, `test`, `build`) across the extension and all multi-entry webview bundles, with Playwright suites green for Connection Editor, Table Data View, inline editing, Table Designer, and Export/Import/History in light, dark, and high-contrast themes
+- Zero-secret webview security tests prove saved passwords/passphrases never enter webview payloads, DOM state, `vscode.setState`, or diagnostic logs
+- Real-database conformance/integration tests pass for PostgreSQL, MySQL/MariaDB, and SQLite covering PK-keyed inline DML + transactional rollback, read-only enforcement, visual Create/Alter/Drop Table DDL, CSV/JSON streaming import, and SQLite/PostgreSQL backup round trips
+- Packaged VSIX smoke tests pass in local and remote (Remote-SSH / WSL / Dev Container) workspaces verifying host-mediated file pickers and `disposeResult` cleanup across multiple open Table Data View tabs
+
+### Phase 3 failure modes to watch
+
+- **Secrets leaking into webview state:** Never echo saved passwords or SSH passphrases from `SecretStorage` into the Connection Editor, and never include password inputs in `vscode.setState`.
+- **SQL assembly drifting into TypeScript:** Identifier quoting, `WHERE`/`ORDER BY` clauses, inline `UPDATE`/`INSERT`/`DELETE`, and `CREATE`/`ALTER` DDL must stay in Rust (`dbcore-sql` + drivers) so dialect rules and parameterization remain testable in one place.
+- **Unbounded webview and sidecar memory:** Opening 10 Table Data View tabs without disposing closed `resultId`s or enabling `retainContextWhenHidden: true` will bloat RAM; keep `retainContextWhenHidden: false` and dispose results strictly on tab close.
+- **Bundle bloat in lightweight forms:** Do not import `@glideapps/glide-data-grid` into the Connection Editor or Table Designer entrypoints.
+
+---
+
+## Phase 4: Deferred backlog (v3+)
+
+Do not start any item below until Phase 3's exit gate is met and user demand justifies the maintenance cost. Permanently keep 40-engine NoSQL/infra sprawl (Redis, MongoDB, Kafka, Docker, SFTP/SSH terminal) out of Quarry's relational core.
+
+| Candidate feature | Trigger to build | Prerequisites / guardrails |
+| --- | --- | --- |
+| ER diagram viewer | Users needing visual schema navigation across complex relational schemas | Read-only FK graph rendered from `db/describeTable` metadata first; keep graph layout library isolated in its own webview entrypoint |
+| Mock data generator | Dev/test users seeding tables visually | Stream generated rows in Rust via `JobManager`; explicit row cap and non-production guardrail |
+| SQL Server driver (`tiberius`) | Enterprise demand | Pure Rust; must pass the full driver conformance suite (including Phase 3 DML/DDL metadata) before shipping |
+| `EXPLAIN` / execution plan viewer | Performance-focused users | Engine-specific JSON plan parsing + dedicated webview visualizer |
+| Server-side cursor mode | Users exploring massive tables without full drain | Opt-in per query; clear UI warning for open transactions/locks |
+| Pluggable `CredentialProvider`s | Cloud / ops users | `.pgpass`, `~/.my.cnf`, AWS IAM / GCP / Azure token auth |
+| Advanced SSH (`~/.ssh/config`, `ProxyJump`, jump chains) | Multi-hop bastion users | Keep `known_hosts` pinning strict across every hop |
+| MessagePack row pages | Profiling proves JSON paging is a bottleneck | Negotiate via `initialize` capabilities; keep JSON fallback |
+| Standalone CLI or Tauri desktop app | Multi-surface reuse | Enabled by keeping `dbcore-engine` free of LSP types from Phase 0 |
+| Oracle driver (`ODPI-C`) | Only if strategic | Breaks single static binary model; requires explicit packaging strategy |
+
 ---
 
 ## Decisions to lock and their deadlines
@@ -414,9 +498,12 @@ Several open questions from the blueprint do not need answers today, while a few
 | TS type generator | `ts-rs` vs `specta` | `ts-rs` (mature, minimal macro footprint, easy deterministic file emission in CI) | Before Milestone 0.4 |
 | Webview UI framework | React vs Svelte | React (first-class integration with Glide Data Grid, which is React-based) | Before Milestone 0.5 |
 | Node package manager | `pnpm` vs `npm` | `pnpm` with pinned `packageManager` field (fast, strict workspace isolation) | Before Milestone 0.1 |
-| Grid editing protocol hooks | Defer completely vs reserve capability flags now | Reserve `Capabilities.editable` and `ColumnMeta.isPrimaryKey` as optional fields in Phase 1 | Before Milestone 1.3 |
-| macOS notarization & Windows signing | Defer to release week vs test early | Test VSIX-extracted binary execution on clean macOS/Windows during Milestone 1.6 | Before Phase 2 |
-| Oracle / SQL Server commitment | Promise in v1 vs defer | Commit to Postgres/MySQL/SQLite for v1; SQL Server (`tiberius`) in v2; do not promise Oracle | Now (locked) |
+| Grid editing protocol hooks | Defer completely vs reserve capability flags now | Reserve `Capabilities.editable` and `ColumnMeta.isPrimaryKey` as optional fields in Phase 1 (now exercised in Milestone 3.3) | Decided |
+| Multi-webview bundling | Separate packages vs multi-entry shared package vs single SPA | Single multi-entry React webview package with shared `--vscode-*` primitives and per-surface esbuild bundles | Before Milestone 3.1 |
+| PK-less table inline editing | Support `rowid`/`ctid`/full-row matching vs require explicit PK | Require explicit primary key in Milestone 3.3; fall back to read-only browse on PK-less tables | Before Milestone 3.3 |
+| SQLite `ALTER TABLE` limitations | Hide unsupported alters vs automated table-rebuild DDL | Support native `ALTER TABLE` first; explicitly warn or generate transactional rebuild DDL with preview for unsupported column mutations | Before Milestone 3.4 |
+| macOS notarization & Windows signing | Defer to release week vs test early | Test VSIX-extracted binary execution on clean macOS/Windows before full release | Before Phase 2 exit gate |
+| Oracle / SQL Server commitment | Promise in v1 vs defer | Commit to Postgres/MySQL/SQLite through Phase 3; SQL Server (`tiberius`) in Phase 4; do not promise Oracle | Locked |
 
 ---
 
@@ -424,14 +511,14 @@ Several open questions from the blueprint do not need answers today, while a few
 
 All commands align with the [engineering guidelines](../AGENTS.md#verification).
 
-| Verification layer | Phase 0 | Phase 1 | Phase 2 |
-| --- | --- | --- | --- |
-| Rust format, Clippy (`-D warnings`), `cargo deny` | Required on every PR | Required on every PR | Required on every PR |
-| Domain & `dbcore-sql` unit + property + fuzz tests | Unit tests | Unit + `proptest` + `cargo-fuzz` | + destructive-SQL classifier tests |
-| Engine tests with `FakeDriver` | Cancel, paging, panic isolation | + spill, cap, backpressure, LRU | + manual tx, read-only guards |
-| Driver integration (`testcontainers`) | SQLite (in-process) | Postgres 13–17, MySQL 8, MariaDB, SQLite | + OpenSSH container tunnel tests |
-| Protocol golden JSON + TS typegen drift check | Required on every PR | Required on every PR | Required on every PR |
-| Secret redaction & stdout purity checks | Required on every PR | Required on every PR | + diagnostics bundle redaction test |
-| Extension E2E (`@vscode/test-electron`) | SQLite query + sidecar crash/restart | + explorer, export, cancel, history | + TOFU prompt, prod confirm, LSP completion |
-| Grid UI (Playwright against mocked pages) | Basic smoke | 1M-row scroll, copy, resize, themes | Regression suite |
-| VSIX build + binary `initialize` smoke test | `linux-x64` | All 7 targets + size budget | All 7 targets + signing/Gatekeeper check |
+| Verification layer | Phase 0 | Phase 1 | Phase 2 | Phase 3 |
+| --- | --- | --- | --- | --- |
+| Rust format, Clippy (`-D warnings`), `cargo deny` | Required on every PR | Required on every PR | Required on every PR | Required on every PR |
+| Domain & `dbcore-sql` unit + property + fuzz tests | Unit tests | Unit + `proptest` + `cargo-fuzz` | + destructive-SQL classifier tests | + dialect filter/sort, DML planner, and DDL generator tests |
+| Engine tests with `FakeDriver` | Cancel, paging, panic isolation | + spill, cap, backpressure, LRU | + manual tx, read-only guards | + `JobManager` concurrency/cancel, `testConnection`, DML rollback |
+| Driver integration (`testcontainers`) | SQLite (in-process) | Postgres 13–17, MySQL 8, MariaDB, SQLite | + OpenSSH container tunnel tests | + PK inline DML, Create/Alter/Drop DDL, CSV/JSON import, backup round trips |
+| Protocol golden JSON + TS typegen drift check | Required on every PR | Required on every PR | Required on every PR | Required on every PR (additive Phase 3 DTOs) |
+| Secret redaction & stdout purity checks | Required on every PR | Required on every PR | + diagnostics bundle redaction test | + zero-secret webview payload & `vscode.setState` tests |
+| Extension E2E (`@vscode/test-electron`) | SQLite query + sidecar crash/restart | + explorer, export, cancel, history | + TOFU prompt, prod confirm, LSP completion | + GUI Connection Editor, multi-tab Table Data View, host pickers, remote workspace |
+| Webview UI (Playwright against mocked pages) | Basic smoke | 1M-row scroll, copy, resize, themes | Regression suite | + Connection Editor, Table Data View, inline edit preview, Table Designer, ops/history |
+| VSIX build + binary `initialize` smoke test | `linux-x64` | All 7 targets + size budget | All 7 targets + signing/Gatekeeper check | All 7 targets + webview bundle size & startup checks |
