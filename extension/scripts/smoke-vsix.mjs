@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,6 +12,11 @@ import {
   resolveCliArgsFromVSCodeExecutablePath,
   runTests,
 } from "@vscode/test-electron";
+
+const { publisher, name } = JSON.parse(
+  await readFile(new URL("../package.json", import.meta.url), "utf8"),
+);
+const extensionId = `${publisher}.${name}`;
 
 const vsix = process.argv[2];
 assert(vsix && process.argv.length === 3, "usage: smoke-vsix.mjs <path-to-linux-x64.vsix>");
@@ -112,8 +117,8 @@ try {
     timeout: 60_000,
   });
 
-  const installs = (await readdir(extensions)).filter((name) =>
-    name.startsWith("quarry-dev.quarry-"),
+  const installs = (await readdir(extensions)).filter((entry) =>
+    entry.startsWith(`${extensionId}-`),
   );
   assert.equal(installs.length, 1, "expected one VSIX installation");
   // Point test mode at the installed extension so its PID test hook is available.
@@ -122,6 +127,7 @@ try {
     extensionDevelopmentPath: join(extensions, installs[0]),
     extensionTestsPath: fileURLToPath(new URL("../test/e2e/phase-zero.cjs", import.meta.url)),
     extensionTestsEnv: {
+      QUARRY_EXTENSION_ID: extensionId,
       QUARRY_SMOKE_ROOT: root,
       QUARRY_SMOKE_SSH_PORT: sshPort?.toString(),
       QUARRY_SMOKE_SSH_CONTAINER: bastion,

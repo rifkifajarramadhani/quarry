@@ -61,7 +61,7 @@ to a disposable SQLite database, and run a query through the editor.
 - On Windows, keep Defender and SmartScreen enabled. Verify the installed
   `dbcored.exe` with `Get-AuthenticodeSignature` and check that VS Code can
   start it. The default desktop allow-list path is
-  `%USERPROFILE%\.vscode\extensions\quarry-dev.quarry-<version>-win32-<arch>\bin\dbcored.exe`.
+  `%USERPROFILE%\.vscode\extensions\quarry-dev.quarry-db-<version>-win32-<arch>\bin\dbcored.exe`.
   A custom extensions directory changes the prefix.
 
 Record the tested versions, architectures, signature results, and editor

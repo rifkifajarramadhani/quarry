@@ -1,6 +1,6 @@
 {
-  "name": "quarry",
-  "displayName": "Quarry",
+  "name": "quarry-db",
+  "displayName": "Quarry Database Client",
   "description": "A fast database client for VS Code, powered by a Rust core.",
   "version": "0.1.0",
   "publisher": "quarry-dev",

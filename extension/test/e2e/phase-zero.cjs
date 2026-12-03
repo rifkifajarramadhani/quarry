@@ -6,6 +6,8 @@ const { setTimeout: delay } = require("node:timers/promises");
 const { chromium } = require("playwright-core");
 const vscode = require("vscode");
 
+const { publisher, name } = require("../../package.json");
+const EXTENSION_ID = process.env["QUARRY_EXTENSION_ID"] || `${publisher}.${name}`;
 const TIMEOUT = 15_000;
 
 async function waitFor(read, description) {
@@ -51,9 +53,9 @@ async function run() {
     const cell = (name) => grid.locator('[role="gridcell"]').filter({ hasText: name });
     const runStatement = () => vscode.commands.executeCommand("dbclient.runStatement");
 
-    const extension = vscode.extensions.getExtension("quarry-dev.quarry");
+    const extension = vscode.extensions.getExtension(EXTENSION_ID);
     assert(extension);
-    assert(extension.extensionPath.startsWith(join(root, "extensions", "quarry-dev.quarry-")));
+    assert(extension.extensionPath.startsWith(join(root, "extensions", `${EXTENSION_ID}-`)));
     const api = await extension.activate();
     assert.equal(api.corePid(), undefined, "activation should leave the sidecar stopped");
 
@@ -129,7 +131,7 @@ async function run() {
       "user-data",
       "User",
       "globalStorage",
-      "quarry-dev.quarry",
+      EXTENSION_ID,
       "history.jsonl",
     );
     await waitFor(async () => {
