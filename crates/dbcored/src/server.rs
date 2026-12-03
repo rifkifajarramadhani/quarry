@@ -269,7 +269,10 @@ impl Server {
             return Flow::Continue;
         }
 
-        let cancellation = if matches!(method.as_str(), methods::INTROSPECT | methods::CONNECT) {
+        let cancellation = if matches!(
+            method.as_str(),
+            methods::INTROSPECT | methods::CONNECT | methods::TEST_CONNECTION
+        ) {
             let (sender, receiver) = oneshot::channel();
             let mut requests = self
                 .cancel_requests
@@ -306,7 +309,10 @@ impl Server {
             })
             .catch_unwind()
             .await;
-            if matches!(method.as_str(), methods::INTROSPECT | methods::CONNECT) {
+            if matches!(
+                method.as_str(),
+                methods::INTROSPECT | methods::CONNECT | methods::TEST_CONNECTION
+            ) {
                 server
                     .cancel_requests
                     .lock()
@@ -501,6 +507,18 @@ impl Server {
                     "connecting timed out",
                 )
             })?,
+            methods::TEST_CONNECTION => tokio::time::timeout(
+                EngineConfig::default().connect_timeout,
+                self.test_connection(params),
+            )
+            .await
+            .map_err(|_| {
+                RpcError::new(
+                    rpc_codes::SERVER_ERROR,
+                    ErrorCode::Timeout,
+                    "testing the connection timed out",
+                )
+            })?,
             methods::COMPLETION => {
                 let core = self.core()?;
                 let items = core.language.complete(&core.engine, parse(params)?).await;
@@ -649,6 +667,41 @@ impl Server {
             session_id: info.session_id.to_string(),
             server_version: info.server_version,
             capabilities: convert::capabilities(info.capabilities),
+        })
+    }
+
+    async fn test_connection(&self, params: Option<Value>) -> Result<Value, RpcError> {
+        // Parse errors can echo field values, so never include serde's
+        // message: the params carry secrets.
+        let p: wire::TestConnectionParams = params
+            .ok_or(())
+            .and_then(|v| serde_json::from_value(v).map_err(|_| ()))
+            .map_err(|()| RpcError::invalid_params("invalid db/testConnection params"))?;
+        let credentials = p
+            .secret
+            .map_or_else(Credentials::none, |secret: SecretString| {
+                Credentials::with_password(secret)
+            });
+        let core = self.core()?;
+        let mut config = convert::connect_config(p.config);
+        let _tunnel = match p.ssh {
+            Some(ssh) => Some(
+                crate::ssh::open(
+                    &mut config,
+                    ssh,
+                    p.ssh_secret,
+                    p.approved_ssh_fingerprint,
+                    core.known_hosts.clone(),
+                )
+                .await?,
+            ),
+            None => None,
+        };
+        let info = core.engine.test_connection(config, credentials).await?;
+        to_value(&wire::TestConnectionResult {
+            server_version: info.server_version,
+            latency_ms: info.latency_ms,
+            tls_active: info.tls_active,
         })
     }
 

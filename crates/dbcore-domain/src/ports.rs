@@ -45,6 +45,11 @@ pub trait DbConnection: Send + std::fmt::Debug {
     /// The server version string, for display.
     fn server_version(&self) -> String;
 
+    /// Whether this connection is currently encrypted with TLS.
+    fn is_tls_active(&self) -> bool {
+        false
+    }
+
     /// Runs one statement and streams rows into `sink`.
     ///
     /// The driver must call [`RowSink::columns`] before any row when the

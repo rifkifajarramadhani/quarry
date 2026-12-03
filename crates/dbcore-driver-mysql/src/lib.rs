@@ -138,14 +138,14 @@ impl DatabaseDriver for MysqlDriver {
         let secure = base
             .clone()
             .ssl_opts((tls.mode != TlsMode::Disable).then_some(ssl));
-        let (mut conn, opts) = tokio::time::timeout(DEADLINE, async {
+        let (mut conn, opts, tls_active) = tokio::time::timeout(DEADLINE, async {
             match Conn::new(secure.clone()).await {
-                Ok(conn) => Ok((conn, secure.into())),
+                Ok(conn) => Ok((conn, secure.into(), tls.mode != TlsMode::Disable)),
                 Err(Error::Driver(DriverError::NoClientSslFlagFromServer))
                     if tls.mode == TlsMode::Prefer =>
                 {
                     let conn = Conn::new(base.clone()).await?;
-                    Ok((conn, base.into()))
+                    Ok((conn, base.into(), false))
                 }
                 Err(error) => Err(error),
             }
@@ -163,6 +163,7 @@ impl DatabaseDriver for MysqlDriver {
             opts,
             credentials,
             pending: None,
+            tls_active,
         }))
     }
 }
@@ -172,6 +173,7 @@ struct MysqlConnection {
     opts: Opts,
     credentials: Credentials,
     pending: Option<Arc<MysqlCancelHandle>>,
+    tls_active: bool,
 }
 
 impl fmt::Debug for MysqlConnection {
@@ -316,6 +318,10 @@ impl DbConnection for MysqlConnection {
             let (major, minor, patch) = conn.server_version();
             format!("{major}.{minor}.{patch}")
         })
+    }
+
+    fn is_tls_active(&self) -> bool {
+        self.tls_active
     }
 
     async fn execute_query(

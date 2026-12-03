@@ -12,7 +12,8 @@ use crate::{
     ErrorData, ExecuteParams, ExecuteResult, ExportParams, ExportResult, FetchCellParams,
     FetchCellResult, FetchRowsParams, FetchRowsResult, InitializationOptions, InitializeResult,
     IntrospectParams, MAX_CELL_BYTES, MAX_PAGE_LIMIT, PROTOCOL_VERSION, QueryError, QueryEvent,
-    QueryEventParams, SchemaNode, SplitParams, TransactionParams, methods,
+    QueryEventParams, SchemaNode, SplitParams, TestConnectionParams, TestConnectionResult,
+    TransactionParams, methods,
 };
 
 const HEADER: &str =
@@ -78,6 +79,8 @@ fn export_all(cfg: &Config) -> Result<(), ts_rs::ExportError> {
     InitializeResult::export_all(cfg)?;
     ConnectParams::export_all(cfg)?;
     ConnectResult::export_all(cfg)?;
+    TestConnectionParams::export_all(cfg)?;
+    TestConnectionResult::export_all(cfg)?;
     IntrospectParams::export_all(cfg)?;
     SchemaNode::export_all(cfg)?;
     DisconnectParams::export_all(cfg)?;
@@ -112,6 +115,7 @@ fn constants_ts() -> String {
     let _ = writeln!(out, "export const Methods = {{");
     for (name, value) in [
         ("connect", methods::CONNECT),
+        ("testConnection", methods::TEST_CONNECTION),
         ("disconnect", methods::DISCONNECT),
         ("sessionLost", methods::SESSION_LOST),
         ("introspect", methods::INTROSPECT),

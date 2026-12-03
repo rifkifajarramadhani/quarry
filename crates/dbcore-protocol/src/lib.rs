@@ -33,6 +33,7 @@ pub mod methods {
     pub const CANCEL_REQUEST: &str = "$/cancelRequest";
 
     pub const CONNECT: &str = "db/connect";
+    pub const TEST_CONNECTION: &str = "db/testConnection";
     pub const DISCONNECT: &str = "db/disconnect";
     pub const INTROSPECT: &str = "db/introspect";
     pub const TRANSACTION: &str = "db/transaction";

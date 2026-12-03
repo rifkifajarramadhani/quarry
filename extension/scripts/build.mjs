@@ -36,18 +36,28 @@ if (only !== "webview") {
     }),
   );
 }
+const WEBVIEW_SURFACES = [
+  { name: "grid", entry: "webview-grid/src/main.tsx" },
+  { name: "connection", entry: "webview-grid/src/entries/connection.tsx" },
+  { name: "table-view", entry: "webview-grid/src/entries/table-view.tsx" },
+  { name: "table-designer", entry: "webview-grid/src/entries/table-designer.tsx" },
+  { name: "ops", entry: "webview-grid/src/entries/ops.tsx" },
+];
+
 if (only !== "extension") {
-  jobs.push(
-    build({
-      ...common,
-      entryPoints: [join(root, "webview-grid/src/main.tsx")],
-      outfile: join(root, "dist/webview/grid.js"),
-      platform: "browser",
-      format: "iife",
-      target: "es2022",
-      jsx: "automatic",
-      define: { "process.env.NODE_ENV": dev ? '"development"' : '"production"' },
-    }),
-  );
+  for (const surface of WEBVIEW_SURFACES) {
+    jobs.push(
+      build({
+        ...common,
+        entryPoints: [join(root, surface.entry)],
+        outfile: join(root, `dist/webview/${surface.name}.js`),
+        platform: "browser",
+        format: "iife",
+        target: "es2022",
+        jsx: "automatic",
+        define: { "process.env.NODE_ENV": dev ? '"development"' : '"production"' },
+      }),
+    );
+  }
 }
 await Promise.all(jobs);

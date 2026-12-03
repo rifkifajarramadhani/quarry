@@ -6,6 +6,7 @@ export const MAX_CELL_BYTES = 65536;
 
 export const Methods = {
   connect: "db/connect",
+  testConnection: "db/testConnection",
   disconnect: "db/disconnect",
   sessionLost: "db/sessionLost",
   introspect: "db/introspect",

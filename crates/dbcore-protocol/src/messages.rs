@@ -214,6 +214,34 @@ pub struct ConnectResult {
     pub capabilities: Capabilities,
 }
 
+/// `db/testConnection` params. Secrets travel as `SecretString` so `Debug`
+/// redacts them.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TestConnectionParams {
+    pub config: ConnectConfig,
+    #[serde(default)]
+    #[ts(optional, type = "string")]
+    pub secret: Option<SecretString>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub ssh: Option<SshSettings>,
+    #[serde(default)]
+    #[ts(optional, type = "string")]
+    pub ssh_secret: Option<SecretString>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub approved_ssh_fingerprint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TestConnectionResult {
+    pub server_version: String,
+    pub latency_ms: u64,
+    pub tls_active: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[allow(clippy::struct_excessive_bools)] // Independent feature flags.
 pub struct Capabilities {

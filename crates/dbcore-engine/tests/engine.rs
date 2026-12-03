@@ -677,3 +677,16 @@ async fn prepared_execution_submitted_after_disconnect_fails_cleanly() {
     let outcome = h.outcome(&query_id).await;
     assert_eq!(error_code(&outcome), ErrorCode::SessionLost);
 }
+
+#[tokio::test]
+async fn test_connection_pings_and_closes_without_registering_a_session() {
+    let h = harness(EngineConfig::default());
+    let info = h
+        .manager
+        .test_connection(fake_config(), Default::default())
+        .await
+        .expect("test connection");
+    assert!(!info.server_version.is_empty());
+    assert!(!info.tls_active);
+    assert_eq!(h.manager.session_count(), 0);
+}

@@ -11,8 +11,8 @@ use dbcore_protocol::{
     ConnectResult, DriverName, ErrorCode, ErrorData, ExecuteParams, ExecuteResult, FetchCellParams,
     FetchCellResult, FetchRowsParams, FetchRowsResult, FullCell, InitializeParams,
     InitializeResult, LspServerCapabilities, NetworkConnectConfig, Notice, NoticeSeverity,
-    QueryError, QueryEvent, QueryEventParams, ServerInfo, StatementKind, TextRange, TlsMode,
-    TlsSettings, TruncatedText,
+    QueryError, QueryEvent, QueryEventParams, ServerInfo, StatementKind, TestConnectionParams,
+    TestConnectionResult, TextRange, TlsMode, TlsSettings, TruncatedText,
 };
 use secrecy::ExposeSecret;
 use serde::Serialize;
@@ -101,6 +101,28 @@ fn connect() {
                 introspection: true,
                 editable: false,
             },
+        },
+    );
+}
+
+#[test]
+fn test_connection() {
+    let params: TestConnectionParams =
+        serde_json::from_value(read_fixture("test_connection_params")).unwrap();
+    assert_eq!(
+        params.secret.as_ref().map(|s| s.expose_secret().to_owned()),
+        Some("sentinel-test-password".into())
+    );
+    assert!(
+        !format!("{params:?}").contains("sentinel-test-password"),
+        "Debug must redact testConnection secrets"
+    );
+    assert_golden(
+        "test_connection_result",
+        &TestConnectionResult {
+            server_version: "PostgreSQL 17.2".into(),
+            latency_ms: 18,
+            tls_active: true,
         },
     );
 }

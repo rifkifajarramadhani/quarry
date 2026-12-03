@@ -20,6 +20,7 @@ use std::io;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 
 use dbcore_domain::{DbError, ErrorCode, TlsConfig, TlsMode};
@@ -45,6 +46,7 @@ pub(crate) fn provider() -> Arc<CryptoProvider> {
 #[derive(Clone)]
 pub(crate) struct RustlsConnect {
     config: Arc<ClientConfig>,
+    tls_active: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for RustlsConnect {
@@ -88,7 +90,12 @@ impl RustlsConnect {
         };
         Ok(Self {
             config: Arc::new(config),
+            tls_active: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    pub(crate) fn is_tls_active(&self) -> bool {
+        self.tls_active.load(Ordering::Acquire)
     }
 }
 
@@ -259,6 +266,7 @@ impl MakeTlsConnect<Socket> for RustlsConnect {
         Ok(RustlsConnectOne {
             config: self.config.clone(),
             name,
+            tls_active: self.tls_active.clone(),
         })
     }
 }
@@ -266,6 +274,7 @@ impl MakeTlsConnect<Socket> for RustlsConnect {
 pub(crate) struct RustlsConnectOne {
     config: Arc<ClientConfig>,
     name: ServerName<'static>,
+    tls_active: Arc<AtomicBool>,
 }
 
 impl TlsConnect<Socket> for RustlsConnectOne {
@@ -278,6 +287,7 @@ impl TlsConnect<Socket> for RustlsConnectOne {
             let stream = tokio_rustls::TlsConnector::from(self.config)
                 .connect(self.name, stream)
                 .await?;
+            self.tls_active.store(true, Ordering::Release);
             Ok(RustlsStream(stream))
         })
     }

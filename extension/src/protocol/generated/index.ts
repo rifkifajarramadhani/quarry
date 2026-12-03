@@ -47,6 +47,8 @@ export type { SqliteConnectConfig } from "./SqliteConnectConfig";
 export type { SshAuthentication } from "./SshAuthentication";
 export type { SshSettings } from "./SshSettings";
 export type { StatementKind } from "./StatementKind";
+export type { TestConnectionParams } from "./TestConnectionParams";
+export type { TestConnectionResult } from "./TestConnectionResult";
 export type { TextRange } from "./TextRange";
 export type { TlsMode } from "./TlsMode";
 export type { TlsSettings } from "./TlsSettings";

@@ -6,7 +6,10 @@ export interface WebviewHtmlInput {
   scriptUri: string;
   styleUri: string;
   nonce: string;
+  title?: string;
 }
+
+export type WebviewSurface = "grid" | "connection" | "table-view" | "table-designer" | "ops";
 
 export function createNonce(): string {
   return randomBytes(16).toString("base64");
@@ -26,6 +29,7 @@ function escapeAttribute(value: string): string {
  */
 export function buildWebviewHtml(input: WebviewHtmlInput): string {
   const nonce = escapeAttribute(input.nonce);
+  const title = escapeAttribute(input.title ?? "Quarry results");
   const csp = [
     "default-src 'none'",
     `script-src 'nonce-${nonce}'`,
@@ -40,7 +44,7 @@ export function buildWebviewHtml(input: WebviewHtmlInput): string {
 <meta http-equiv="Content-Security-Policy" content="${escapeAttribute(csp)}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="${escapeAttribute(input.styleUri)}">
-<title>Quarry results</title>
+<title>${title}</title>
 </head>
 <body>
 <div id="root"></div>

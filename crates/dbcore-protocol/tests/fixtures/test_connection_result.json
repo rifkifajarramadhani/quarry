@@ -1,0 +1,5 @@
+{
+  "latencyMs": 18,
+  "serverVersion": "PostgreSQL 17.2",
+  "tlsActive": true
+}

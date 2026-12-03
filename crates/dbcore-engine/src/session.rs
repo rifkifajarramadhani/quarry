@@ -136,6 +136,13 @@ pub struct SessionInfo {
     pub capabilities: Capabilities,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestConnectionInfo {
+    pub server_version: String,
+    pub latency_ms: u64,
+    pub tls_active: bool,
+}
+
 /// Owns every session, the queries in flight, and their results.
 pub struct SessionManager {
     registry: DriverRegistry,
@@ -243,6 +250,42 @@ impl SessionManager {
     #[must_use]
     pub fn session_count(&self) -> usize {
         lock(&self.shared.sessions).len()
+    }
+
+    /// Opens a connection, pings it, and closes it without registering a session.
+    pub async fn test_connection(
+        &self,
+        config: ConnectConfig,
+        credentials: Credentials,
+    ) -> Result<TestConnectionInfo, EngineError> {
+        let kind = config.driver();
+        let driver = self
+            .registry
+            .get(kind)
+            .ok_or(EngineError::DriverUnavailable(kind.as_str()))?;
+        let started = Instant::now();
+        let (server_version, tls_active) =
+            tokio::time::timeout(self.config.connect_timeout, async {
+                let mut conn = driver.connect(&config, credentials).await?;
+                conn.ping().await?;
+                Ok::<_, DbError>((conn.server_version(), conn.is_tls_active()))
+            })
+            .await
+            .map_err(|_| {
+                DbError::new(
+                    ErrorCode::Timeout,
+                    format!(
+                        "testing the connection timed out after {} s",
+                        self.config.connect_timeout.as_secs()
+                    ),
+                )
+            })??;
+        let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        Ok(TestConnectionInfo {
+            server_version,
+            latency_ms,
+            tls_active,
+        })
     }
 
     /// Opens a connection and starts its session actor.

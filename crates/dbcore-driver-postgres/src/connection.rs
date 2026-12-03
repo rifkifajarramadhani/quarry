@@ -428,6 +428,10 @@ impl DbConnection for PostgresConnection {
         self.version.clone()
     }
 
+    fn is_tls_active(&self) -> bool {
+        self.tls.is_tls_active()
+    }
+
     async fn execute_query(
         &mut self,
         statement: &Statement,

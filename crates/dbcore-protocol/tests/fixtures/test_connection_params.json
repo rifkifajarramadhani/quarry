@@ -1,0 +1,13 @@
+{
+  "config": {
+    "driver": "postgres",
+    "host": "db.example.com",
+    "port": 5432,
+    "user": "app",
+    "database": "app",
+    "tls": {
+      "mode": "verify-full"
+    }
+  },
+  "secret": "sentinel-test-password"
+}

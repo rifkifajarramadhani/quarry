@@ -976,3 +976,46 @@ fn sql_language_uses_bound_catalog_and_refreshes_during_queries() {
     core.notify("exit", Value::Null);
     assert_eq!(core.finish().0, 0);
 }
+
+#[test]
+fn test_connection_checks_connectivity_without_opening_a_session() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("probe.db");
+    let mut core = Core::spawn();
+    core.initialize();
+
+    let result = core.result(
+        "db/testConnection",
+        json!({
+            "config": {
+                "driver": "sqlite",
+                "path": db_path,
+                "createIfMissing": true
+            },
+            "secret": "sentinel-probe-secret"
+        }),
+    );
+    assert!(
+        result["serverVersion"]
+            .as_str()
+            .is_some_and(|v| v.contains("SQLite")),
+        "{result}"
+    );
+    assert!(result["latencyMs"].is_u64(), "{result}");
+    assert_eq!(result["tlsActive"], false);
+
+    // Invalid params must not echo the secret back.
+    let bad = core.call(
+        "db/testConnection",
+        json!({ "config": "bad", "secret": "sentinel-bad-secret" }),
+    );
+    assert_eq!(bad["error"]["data"]["code"], "INVALID_PARAMS");
+    assert!(!bad.to_string().contains("sentinel-bad-secret"));
+
+    core.call("shutdown", Value::Null);
+    core.notify("exit", Value::Null);
+    let stderr = core.stderr();
+    assert_eq!(core.finish().0, 0);
+    assert!(!stderr.contains("sentinel-probe-secret"));
+    assert!(!stderr.contains("sentinel-bad-secret"));
+}
