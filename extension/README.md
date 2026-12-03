@@ -4,25 +4,36 @@ Quarry is a database client for VS Code. A Rust core (`dbcored`) runs
 SQLite, PostgreSQL, and MySQL/MariaDB queries in a separate process.
 
 Open **Quarry** from the VS Code Activity Bar and choose **Add Connection…** to
-save a PostgreSQL, MySQL/MariaDB, or SQLite connection. Expand a connection to
-browse its databases, schemas, tables, and columns. The tree opens a separate
-metadata connection on first expansion.
+open the GUI Connection Editor for PostgreSQL, MySQL/MariaDB, or SQLite (with
+connection URI paste, inline Test Connection, TLS/SSH settings, and explorer
+groups, filtering, duplication, and non-secret JSON profile export/import).
+Expand a connection to browse its databases, schemas, tables, and columns. The
+tree opens a separate metadata connection on first expansion.
 
 Network profiles default to `verify-full` for remote hosts and `prefer`
 for loopback. The tree shows the configured TLS policy. Passwords are stored
-in VS Code SecretStorage. Use **DB Client: Test Connection…** to check a
-saved profile. The connection wizard accepts optional CA, client certificate,
-and private key paths on the extension host.
+in VS Code SecretStorage and never sent back into webview state. Use
+**DB Client: Test Connection…** (or the Connection Editor's inline Test button)
+to verify connectivity without opening a session.
 
-The Results toolbar can export the current finished result as CSV, JSON, or
-SQL INSERT statements. JSON includes column names and positional rows.
-For SQL export, create a table named `result` with matching columns before
-importing the script. Exports include only the rows stored by Quarry.
+Click a table or view to open a multi-tab **Table Data View** in the editor area
+with visual filter chips, raw `WHERE`, column header sorting, a collapsible Cell
+Inspector, and PK-safe inline data editing with SQL preview and transactional
+rollback. Use **Create Table…**, **Design / Alter Table…**, and **View DDL** to
+inspect and modify schema visually with dialect-aware DDL previews.
 
-**DB Client: Open Query History…** searches recent executions (up to 500 per
-connection, 2,000 total) by statement or connection. Quarry stores SQL and
-execution metadata in the extension's storage directory on the machine running
-the extension host. Use **DB Client: Clear Query History** to remove saved history.
+The **Export Result…** workspace exports finished results directly from Rust as
+CSV (custom delimiter/header/quoting), JSON / NDJSON, or batched SQL `INSERT`
+statements. **Import Data (CSV / JSON)…** streams previewed and column-mapped
+rows in transactional batches under the async job runtime. **Backup Database…**
+and **Restore Database…** provide online SQLite backups and PostgreSQL
+`pg_dump` / `pg_restore` archives with cancellable progress notifications.
+
+**DB Client: Open Query History…** and **Open Saved Queries…** provide a GUI
+workspace to search and filter recent executions (up to 500 per connection,
+2,000 total), inspect full SQL and timings, pin reusable queries, and open or
+run them in one click. Use **DB Client: Clear Query History** to remove saved
+history.
 
 ## Use it
 
@@ -48,23 +59,27 @@ reconnect. It never re-runs SQL on its own.
 
 ## Commands
 
-| Command                                  | What it does                                               |
-| ---------------------------------------- | ---------------------------------------------------------- |
-| DB Client: Add Connection…               | Adds a PostgreSQL, MySQL/MariaDB, or SQLite connection     |
-| DB Client: Edit Connection…              | Edits a saved connection profile                           |
-| DB Client: Delete Connection…            | Deletes a saved connection and removes its stored password |
-| DB Client: Test Connection…              | Tests a saved connection without opening a query editor    |
-| DB Client: Disconnect                    | Closes the active session for a saved connection           |
-| DB Client: Open SQLite Database…         | Opens a SQLite file and binds the current SQL editor to it |
-| DB Client: New Query                     | Opens a new SQL editor bound to a saved connection         |
-| DB Client: Select Connection for Editor… | Binds or switches the connection for the active SQL editor |
-| DB Client: Run Statement / Selection     | Runs the selection, or the statement under the cursor      |
-| DB Client: Run File                      | Runs every statement in the active SQL editor              |
-| DB Client: Cancel Query                  | Cancels the running query                                  |
-| DB Client: Export Result…                | Exports the active finished result to CSV, JSON, or SQL    |
-| DB Client: Open Query History…           | Searches recent queries and opens the selection in a tab   |
-| DB Client: Clear Query History           | Clears saved query history                                 |
-| DB Client: Restart Core                  | Restarts the core process; sessions must reconnect         |
+| Command                                  | What it does                                                       |
+| ---------------------------------------- | ------------------------------------------------------------------ |
+| DB Client: Add Connection…               | Adds a PostgreSQL, MySQL/MariaDB, or SQLite connection             |
+| DB Client: Edit Connection…              | Edits a saved connection profile                                   |
+| DB Client: Delete Connection…            | Deletes a saved connection and removes its stored password         |
+| DB Client: Test Connection…              | Tests a saved connection without opening a query editor            |
+| DB Client: Disconnect                    | Closes the active session for a saved connection                   |
+| DB Client: Open SQLite Database…         | Opens a SQLite file and binds the current SQL editor to it         |
+| DB Client: New Query                     | Opens a new SQL editor bound to a saved connection                 |
+| DB Client: Select Connection for Editor… | Binds or switches the connection for the active SQL editor         |
+| DB Client: Run Statement / Selection     | Runs the selection, or the statement under the cursor              |
+| DB Client: Run File                      | Runs every statement in the active SQL editor                      |
+| DB Client: Cancel Query                  | Cancels the running query                                          |
+| DB Client: Export Result…                | Opens Export Options to stream results as CSV, JSON/NDJSON, or SQL |
+| DB Client: Import Data (CSV / JSON)…     | Previews, maps, and streams CSV or JSON rows into a table          |
+| DB Client: Backup Database…              | Runs an online SQLite backup or PostgreSQL `pg_dump` archive       |
+| DB Client: Restore Database…             | Restores a PostgreSQL custom-format archive with confirmation      |
+| DB Client: Open Query History…           | Opens the Query History & Saved Queries workspace                  |
+| DB Client: Open Saved Queries…           | Opens pinned and saved reusable queries                            |
+| DB Client: Clear Query History           | Clears saved query history                                         |
+| DB Client: Restart Core                  | Restarts the core process; sessions must reconnect                 |
 
 ## Settings
 
