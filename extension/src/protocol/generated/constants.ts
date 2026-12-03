@@ -11,6 +11,7 @@ export const Methods = {
   sessionLost: "db/sessionLost",
   introspect: "db/introspect",
   execute: "db/execute",
+  browseTable: "db/browseTable",
   bindDocument: "db/bindDocument",
   refreshSchema: "db/refreshSchema",
   transaction: "db/transaction",

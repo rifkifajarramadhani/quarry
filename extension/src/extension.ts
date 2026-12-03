@@ -13,6 +13,7 @@ import { type OpenSqliteArgs, QueryRunner } from "./query/query-runner";
 import { sqlLanguage } from "./query/sql-language";
 import { RESULTS_VIEW_ID, ResultsPanel } from "./results/results-panel";
 import { type ConfirmWarning, confirmWarning } from "./shared/confirm-warning";
+import { TableDataViewManager } from "./tables/table-data-view";
 
 /** Hooks exposed only when VS Code runs the extension under test. */
 export interface TestApi {
@@ -79,14 +80,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
   const tree = vscode.window.createTreeView("dbclient.connections", {
     treeDataProvider: connectionsView,
   });
-  const results = new ResultsPanel(context.extensionUri, core, pageSize);
+  let tableViews: TableDataViewManager | undefined;
+  const results = new ResultsPanel(context.extensionUri, core, pageSize, (queryId) =>
+    Boolean(tableViews?.ownsQuery(queryId)),
+  );
+  tableViews = new TableDataViewManager(context.extensionUri, core, sessions, pageSize);
   const history = new HistoryStore(context.globalStorageUri.fsPath);
   const runner = new QueryRunner(core, sessions, results, output, history, ask);
   const liveSessions = sessions;
+  const liveTableViews = tableViews;
 
   context.subscriptions.push(
     output,
     results,
+    liveTableViews,
     runner,
     liveSessions,
     connectionEditor,
@@ -125,6 +132,27 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
       const profile = await runner.openSqlite(isOpenArgs(args) ? args : undefined);
       connectionsView.refresh();
       return profile;
+    }),
+    vscode.commands.registerCommand("dbclient.openTableView", async (arg?: unknown) => {
+      if (
+        typeof arg !== "object" ||
+        arg === null ||
+        !("profile" in arg) ||
+        !("node" in arg) ||
+        !("path" in arg) ||
+        !Array.isArray((arg as { path: unknown }).path)
+      ) {
+        return;
+      }
+      const entry = arg as {
+        profile: Profile;
+        path: string[];
+        node?: { kind?: string };
+      };
+      if (entry.node?.kind !== "table" && entry.node?.kind !== "view") {
+        return;
+      }
+      await liveTableViews.open(entry.profile, entry.path, entry.node.kind === "view");
     }),
     vscode.commands.registerCommand("dbclient.selectConnection", () => runner.selectConnection()),
     vscode.commands.registerCommand("dbclient.runStatement", () => runner.runStatement()),

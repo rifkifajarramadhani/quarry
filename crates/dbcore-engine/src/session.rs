@@ -441,6 +441,14 @@ impl SessionManager {
         lock(&self.shared.sessions).contains_key(session_id)
     }
 
+    /// Returns the SQL dialect for an active session.
+    pub fn session_dialect(&self, session_id: &SessionId) -> Result<Dialect, EngineError> {
+        lock(&self.shared.sessions)
+            .get(session_id)
+            .map(|handle| handle.dialect)
+            .ok_or_else(|| EngineError::SessionNotFound(session_id.to_string()))
+    }
+
     /// Cancels the running query, skips queued ones, and closes the session.
     /// Closing an unknown session succeeds, so retries are safe.
     pub async fn disconnect(&self, session_id: &SessionId) -> Result<(), EngineError> {

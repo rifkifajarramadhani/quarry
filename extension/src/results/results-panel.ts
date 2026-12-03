@@ -51,6 +51,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
     private readonly extensionUri: vscode.Uri,
     private readonly core: CoreClient,
     private readonly pageSize: () => number,
+    private readonly isExternalQuery?: (queryId: string) => boolean,
   ) {
     this.disposables.push(
       core.onQueryEvent((event) => this.onQueryEvent(event)),
@@ -193,6 +194,9 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
   private onQueryEvent(event: QueryEventParams): void {
     const state = this.state;
     if (!state || state.queryId !== event.queryId) {
+      if (this.isExternalQuery?.(event.queryId)) {
+        return;
+      }
       if (this.pendingExecutes > 0) {
         const list = this.earlyEvents.get(event.queryId);
         if (list) {

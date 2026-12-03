@@ -232,12 +232,17 @@ impl Server {
             return Flow::Continue;
         }
 
-        // Prepare `db/execute` synchronously on the reader loop so pipelined
-        // statements on one session preserve arrival order and the reply is
+        // Prepare `db/execute` and `db/browseTable` synchronously on the reader loop so
+        // pipelined statements on one session preserve arrival order and the reply is
         // queued before any query event can be emitted.
-        if method == methods::EXECUTE {
+        if method == methods::EXECUTE || method == methods::BROWSE_TABLE {
             let started = Instant::now();
-            match self.prepare_query(params) {
+            let outcome = if method == methods::EXECUTE {
+                self.prepare_query(params)
+            } else {
+                self.prepare_browse_table(params)
+            };
+            match outcome {
                 Ok((response, execution)) => {
                     self.out.respond(id, Ok(response));
                     execution.submit();
@@ -750,6 +755,63 @@ impl Server {
             query_id: accepted.query_id.to_string(),
             statement_range,
             statements,
+        })?;
+        Ok((response, execution))
+    }
+
+    fn prepare_browse_table(
+        &self,
+        params: Option<Value>,
+    ) -> Result<(Value, PreparedExecution), RpcError> {
+        let p: wire::BrowseTableParams = parse(params)?;
+        let session_id = SessionId::from(p.session_id);
+        let core = self.core()?;
+        let dialect = core.engine.session_dialect(&session_id)?;
+        let spec = dbcore_sql::BrowseTableSpec {
+            path: p.path,
+            filters: p
+                .filters
+                .unwrap_or_default()
+                .into_iter()
+                .map(|f| dbcore_sql::BrowseFilter {
+                    column: f.column,
+                    op: match f.operator {
+                        wire::FilterOperator::Eq => dbcore_sql::BrowseFilterOp::Eq,
+                        wire::FilterOperator::Neq => dbcore_sql::BrowseFilterOp::Neq,
+                        wire::FilterOperator::Lt => dbcore_sql::BrowseFilterOp::Lt,
+                        wire::FilterOperator::Lte => dbcore_sql::BrowseFilterOp::Lte,
+                        wire::FilterOperator::Gt => dbcore_sql::BrowseFilterOp::Gt,
+                        wire::FilterOperator::Gte => dbcore_sql::BrowseFilterOp::Gte,
+                        wire::FilterOperator::Like => dbcore_sql::BrowseFilterOp::Like,
+                        wire::FilterOperator::Ilike => dbcore_sql::BrowseFilterOp::Ilike,
+                        wire::FilterOperator::IsNull => dbcore_sql::BrowseFilterOp::IsNull,
+                        wire::FilterOperator::IsNotNull => dbcore_sql::BrowseFilterOp::IsNotNull,
+                        wire::FilterOperator::In => dbcore_sql::BrowseFilterOp::In,
+                    },
+                    value: f.value,
+                })
+                .collect(),
+            raw_where: p.raw_where,
+            sort: p
+                .sort
+                .unwrap_or_default()
+                .into_iter()
+                .map(|s| dbcore_sql::BrowseSort {
+                    column: s.column,
+                    descending: s.descending,
+                })
+                .collect(),
+            limit: p.limit,
+            offset: p.offset,
+        };
+        let sql =
+            dbcore_sql::build_browse_table_sql(&spec, dialect).map_err(RpcError::invalid_params)?;
+        let execution = core
+            .engine
+            .prepare_query(&session_id, &sql, ExecTarget::Script)?;
+        let response = to_value(&wire::BrowseTableResult {
+            query_id: execution.accepted().query_id.to_string(),
+            sql,
         })?;
         Ok((response, execution))
     }

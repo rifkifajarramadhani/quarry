@@ -5,10 +5,15 @@
 //! Classification uses `sqlparser` on a best-effort basis and falls back to
 //! `Unknown`.
 
+mod browse;
 mod classify;
 pub mod editor;
 pub mod offsets;
 mod split;
 
+pub use browse::{
+    BrowseFilter, BrowseFilterOp, BrowseSort, BrowseTableSpec, DEFAULT_BROWSE_LIMIT,
+    MAX_BROWSE_LIMIT, build_browse_table_sql, quote_ident, quote_literal, quote_relation_path,
+};
 pub use classify::{StatementKind, classify, is_destructive};
 pub use split::{Dialect, StatementSpan, split_statements, statement_at};

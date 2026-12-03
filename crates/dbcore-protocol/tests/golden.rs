@@ -7,12 +7,13 @@
 use std::path::PathBuf;
 
 use dbcore_protocol::{
-    BinaryPreview, CancelParams, Capabilities, Cell, Column, ConnectConfig, ConnectParams,
-    ConnectResult, DriverName, ErrorCode, ErrorData, ExecuteParams, ExecuteResult, FetchCellParams,
-    FetchCellResult, FetchRowsParams, FetchRowsResult, FullCell, InitializeParams,
-    InitializeResult, LspServerCapabilities, NetworkConnectConfig, Notice, NoticeSeverity,
-    QueryError, QueryEvent, QueryEventParams, ServerInfo, StatementKind, TestConnectionParams,
-    TestConnectionResult, TextRange, TlsMode, TlsSettings, TruncatedText,
+    BinaryPreview, BrowseTableParams, BrowseTableResult, CancelParams, Capabilities, Cell, Column,
+    ConnectConfig, ConnectParams, ConnectResult, DriverName, ErrorCode, ErrorData, ExecuteParams,
+    ExecuteResult, FetchCellParams, FetchCellResult, FetchRowsParams, FetchRowsResult,
+    FilterOperator, FullCell, InitializeParams, InitializeResult, LspServerCapabilities,
+    NetworkConnectConfig, Notice, NoticeSeverity, QueryError, QueryEvent, QueryEventParams,
+    ServerInfo, StatementKind, TableFilter, TableSort, TestConnectionParams, TestConnectionResult,
+    TextRange, TlsMode, TlsSettings, TruncatedText,
 };
 use secrecy::ExposeSecret;
 use serde::Serialize;
@@ -392,6 +393,36 @@ fn error_data() {
             code: ErrorCode::InvalidParams,
             sqlstate: None,
             position: None,
+        },
+    );
+}
+
+#[test]
+fn browse_table() {
+    assert_golden(
+        "browse_table_params",
+        &BrowseTableParams {
+            session_id: "s-1".into(),
+            path: vec!["app".into(), "public".into(), "users".into()],
+            filters: Some(vec![TableFilter {
+                column: "active".into(),
+                operator: FilterOperator::Eq,
+                value: Some("true".into()),
+            }]),
+            raw_where: None,
+            sort: Some(vec![TableSort {
+                column: "id".into(),
+                descending: true,
+            }]),
+            limit: Some(200),
+            offset: Some(0),
+        },
+    );
+    assert_golden(
+        "browse_table_result",
+        &BrowseTableResult {
+            query_id: "q-9".into(),
+            sql: "SELECT * FROM \"public\".\"users\" WHERE \"active\" = 'true' ORDER BY \"id\" DESC LIMIT 200".into(),
         },
     );
 }

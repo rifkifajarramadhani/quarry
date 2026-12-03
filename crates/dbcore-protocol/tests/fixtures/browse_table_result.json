@@ -1,0 +1,4 @@
+{
+  "queryId": "q-9",
+  "sql": "SELECT * FROM \"public\".\"users\" WHERE \"active\" = 'true' ORDER BY \"id\" DESC LIMIT 200"
+}

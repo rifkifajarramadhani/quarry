@@ -47,6 +47,7 @@ pub mod methods {
     pub const DID_CLOSE: &str = "textDocument/didClose";
     pub const DIAGNOSTICS: &str = "textDocument/publishDiagnostics";
     pub const EXECUTE: &str = "db/execute";
+    pub const BROWSE_TABLE: &str = "db/browseTable";
     pub const SPLIT: &str = "db/split";
     pub const QUERY_EVENT: &str = "db/queryEvent";
     pub const FETCH_ROWS: &str = "db/fetchRows";

@@ -1019,3 +1019,64 @@ fn test_connection_checks_connectivity_without_opening_a_session() {
     assert!(!stderr.contains("sentinel-probe-secret"));
     assert!(!stderr.contains("sentinel-bad-secret"));
 }
+
+#[test]
+fn browse_table_builds_dialect_sql_and_streams_rows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("browse.db");
+    let mut core = Core::spawn();
+    core.initialize();
+    let session = core.result(
+        "db/connect",
+        json!({
+            "profileId": "p-browse",
+            "config": { "driver": "sqlite", "path": db_path, "createIfMissing": true }
+        }),
+    )["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+
+    let setup = core.result(
+        "db/execute",
+        json!({
+            "sessionId": session,
+            "sql": "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO items VALUES (1, 'alpha'), (2, 'beta'), (3, 'gamma');"
+        }),
+    );
+    assert_eq!(
+        core.outcome(setup["queryId"].as_str().expect("q"))["kind"],
+        "finished"
+    );
+
+    let browse = core.result(
+        "db/browseTable",
+        json!({
+            "sessionId": session,
+            "path": ["main", "items"],
+            "filters": [{ "column": "name", "operator": "neq", "value": "alpha" }],
+            "sort": [{ "column": "id", "descending": true }],
+            "limit": 10,
+            "offset": 0
+        }),
+    );
+    assert!(
+        browse["sql"]
+            .as_str()
+            .is_some_and(|sql| sql.contains("ORDER BY \"id\" DESC LIMIT 10")),
+        "{browse}"
+    );
+    let outcome = core.outcome(browse["queryId"].as_str().expect("queryId"));
+    assert_eq!(outcome["kind"], "finished");
+    assert_eq!(outcome["rowCount"], 2);
+    let result_id = outcome["resultId"].as_str().expect("resultId");
+    let page = core.result(
+        "db/fetchRows",
+        json!({ "resultId": result_id, "offset": 0, "limit": 10 }),
+    );
+    assert_eq!(page["rows"], json!([[3, "gamma"], [2, "beta"]]));
+
+    core.call("shutdown", Value::Null);
+    core.notify("exit", Value::Null);
+    assert_eq!(core.finish().0, 0);
+}

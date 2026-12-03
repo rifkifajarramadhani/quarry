@@ -144,6 +144,13 @@ export class ConnectionsView implements vscode.TreeDataProvider<Entry>, vscode.D
       item.contextValue = node.kind;
       item.description = node.detail ?? "";
       item.iconPath = new vscode.ThemeIcon(NODE_ICONS[node.kind]);
+      if (node.kind === "table" || node.kind === "view") {
+        item.command = {
+          command: "dbclient.openTableView",
+          title: "Open Table Data View",
+          arguments: [entry],
+        };
+      }
       return item;
     }
     item.contextValue = "profile";

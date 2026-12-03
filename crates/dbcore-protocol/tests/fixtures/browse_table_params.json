@@ -1,0 +1,23 @@
+{
+  "filters": [
+    {
+      "column": "active",
+      "operator": "eq",
+      "value": "true"
+    }
+  ],
+  "limit": 200,
+  "offset": 0,
+  "path": [
+    "app",
+    "public",
+    "users"
+  ],
+  "sessionId": "s-1",
+  "sort": [
+    {
+      "column": "id",
+      "descending": true
+    }
+  ]
+}
