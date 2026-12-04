@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { SshSettings, TestConnectionParams, TlsMode } from "../protocol/generated";
 import {
+  type ConnectionEditorInit,
   type ConnectionFormDraft,
   createEmptyDraft,
   defaultPortForDriver,
@@ -406,4 +407,33 @@ function parseOneImportedProfile(raw: unknown): Profile | undefined {
     },
   };
   return profile;
+}
+
+/** Reports which secrets exist without ever reading their values. */
+export interface SecretPresence {
+  hasPassword(id: string): Promise<boolean>;
+  hasSshSecret(id: string): Promise<boolean>;
+}
+
+/**
+ * Builds the Connection Editor's `init` payload. Saved secrets stay in
+ * `SecretStorage`: the webview learns only whether each one exists.
+ */
+export async function buildConnectionEditorInit(
+  profile: Profile | undefined,
+  initialDraft: Profile | undefined,
+  secrets: SecretPresence,
+  knownProfiles: readonly Profile[],
+): Promise<ConnectionEditorInit> {
+  const target = profile ?? initialDraft;
+  const existingGroups = [
+    ...new Set(knownProfiles.map((p) => p.group?.trim()).filter((g): g is string => Boolean(g))),
+  ].sort((a, b) => a.localeCompare(b));
+  return {
+    mode: profile ? "edit" : "create",
+    draft: target ? profileToDraft(target) : createEmptyDraft("postgres"),
+    hasSavedPassword: profile ? await secrets.hasPassword(profile.id) : false,
+    hasSavedSshSecret: profile ? await secrets.hasSshSecret(profile.id) : false,
+    existingGroups,
+  };
 }

@@ -3,17 +3,15 @@ import { toCoreError } from "../core/core-error";
 import { resolveCoreHostPath } from "../core/host-path";
 import { attachSurfaceWebview } from "../results/webview-panel";
 import {
-  type ConnectionEditorInit,
   type ConnectionFileField,
   type ConnectionHostToWebview,
   type ConnectionWebviewToHost,
-  createEmptyDraft,
   parseConnectionWebviewToHost,
   validateConnectionDraft,
 } from "../shared/connection-messages";
 import type { ConnectionStore, Profile } from "./connection-store";
 import type { ConnectionsView } from "./connections-view";
-import { draftToProfile, draftToTestParams, profileToDraft } from "./profile-transfer";
+import { buildConnectionEditorInit, draftToProfile, draftToTestParams } from "./profile-transfer";
 import type { Sessions } from "./sessions";
 
 const FILE_PICKER_OPTIONS: Record<
@@ -94,29 +92,12 @@ export class ConnectionEditorManager implements vscode.Disposable {
     };
 
     const sendInit = async () => {
-      const target = currentProfile ?? options.initialDraft;
-      const hasSavedPassword = currentProfile
-        ? await this.store.hasPassword(currentProfile.id)
-        : false;
-      const hasSavedSshSecret = currentProfile
-        ? await this.store.hasSshSecret(currentProfile.id)
-        : false;
-      const existingGroups = [
-        ...new Set(
-          this.sessions
-            .profiles()
-            .map((p) => p.group?.trim())
-            .filter((g): g is string => Boolean(g)),
-        ),
-      ].sort((a, b) => a.localeCompare(b));
-
-      const payload: ConnectionEditorInit = {
-        mode: currentProfile ? "edit" : "create",
-        draft: target ? profileToDraft(target) : createEmptyDraft("postgres"),
-        hasSavedPassword,
-        hasSavedSshSecret,
-        existingGroups,
-      };
+      const payload = await buildConnectionEditorInit(
+        currentProfile,
+        options.initialDraft,
+        this.store,
+        this.sessions.profiles(),
+      );
       post({ type: "init", payload });
     };
 

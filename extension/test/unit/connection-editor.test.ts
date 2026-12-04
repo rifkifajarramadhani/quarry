@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { NetworkProfile, Profile } from "../../src/connections/connection-store";
 import {
+  buildConnectionEditorInit,
   draftToProfile,
   duplicateProfile,
   exportProfilesJson,
@@ -104,6 +105,40 @@ describe("zero-secret invariants and profile transfer", () => {
     const json = JSON.stringify(persisted);
     expect(json).not.toContain("super-secret-password");
     expect(json).not.toContain("super-secret-passphrase");
+  });
+
+  it("builds the editor payload from secret presence only", async () => {
+    const reads: string[] = [];
+    // Values a leaky implementation could reach through the profile or store.
+    const polluted = { ...sampleNetwork, password: "stored-db-password" } as Profile;
+    const secrets = {
+      hasPassword: async (id: string) => {
+        reads.push(`password:${id}`);
+        return true;
+      },
+      hasSshSecret: async (id: string) => {
+        reads.push(`ssh:${id}`);
+        return true;
+      },
+      getPassword: async () => "stored-db-password",
+      getSshSecret: async () => "stored-ssh-passphrase",
+    };
+    const payload = await buildConnectionEditorInit(polluted, undefined, secrets, [polluted]);
+    const json = JSON.stringify(payload);
+    expect(json).not.toContain("stored-db-password");
+    expect(json).not.toContain("stored-ssh-passphrase");
+    expect(payload).toMatchObject({
+      mode: "edit",
+      hasSavedPassword: true,
+      hasSavedSshSecret: true,
+      existingGroups: ["Production"],
+    });
+    expect(reads).toEqual(["password:pg-1", "ssh:pg-1"]);
+
+    const created = await buildConnectionEditorInit(undefined, polluted, secrets, []);
+    expect(created.mode).toBe("create");
+    expect(created.hasSavedPassword).toBe(false);
+    expect(JSON.stringify(created)).not.toContain("stored-db-password");
   });
 
   it("exports and re-imports profiles without ever including credentials", () => {
