@@ -67,7 +67,8 @@ async function run() {
     const document = await vscode.workspace.openTextDocument(join(workspace, "smoke.sql"));
     await vscode.window.showTextDocument(document);
     const database = { path: join(workspace, "smoke.sqlite") };
-    assert(await vscode.commands.executeCommand("dbclient.openSqlite", database));
+    const smokeProfile = await vscode.commands.executeCommand("dbclient.openSqlite", database);
+    assert(smokeProfile);
 
     const connection = sidebar.getByRole("treeitem", { name: /smoke\.sqlite/ });
     await connection.hover();
@@ -91,6 +92,26 @@ async function run() {
       vscode.window.activeTextEditor?.document.getText(),
       'SELECT * FROM "main"."Preview ""rows""" LIMIT 200;',
     );
+
+    // Table Data View tabs hold one result each and release it on close.
+    // Wait for each tab to load: opening the next one hides it.
+    for (const [index, table] of ["smoke", "counter"].entries()) {
+      await api.openTableView(smokeProfile, ["main", table], false);
+      await waitFor(
+        () => api.tableViewResultIds().length === index + 1,
+        `a result for the ${table} Table Data View`,
+      );
+    }
+    const tableResults = api.tableViewResultIds();
+    for (const resultId of tableResults) {
+      assert(await api.isResultLive(resultId), "an open tab's result must stay live");
+    }
+    await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+    assert.deepEqual(api.tableViewResultIds(), []);
+    await waitFor(async () => {
+      const live = await Promise.all(tableResults.map((id) => api.isResultLive(id)));
+      return live.every((isLive) => !isLive);
+    }, "the core to release closed Table Data View results");
 
     await vscode.window.showTextDocument(document);
     const completion = await waitFor(async () => {

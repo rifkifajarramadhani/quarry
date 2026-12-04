@@ -4,6 +4,7 @@ import type { ConnectionsView } from "../connections/connections-view";
 import type { Sessions } from "../connections/sessions";
 import type { CoreClient } from "../core/core-client";
 import { toCoreError } from "../core/core-error";
+import type { QueryStartGate } from "../core/query-start-gate";
 import {
   type DdlOperation,
   type DescribeTableParams,
@@ -55,22 +56,12 @@ export class TableDesignerManager implements vscode.Disposable {
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly core: CoreClient,
+    private readonly gate: QueryStartGate,
     private readonly sessions: Sessions,
     private readonly view: ConnectionsView,
     private readonly confirm: ConfirmWarning = confirmWarning,
   ) {
     this.disposables.push(
-      core.onQueryEvent((event: QueryEventParams) => {
-        const pending = this.pendingDdlQueries.get(event.queryId);
-        if (!pending) return;
-        if (event.kind === "finished") {
-          this.pendingDdlQueries.delete(event.queryId);
-          pending.resolve();
-        } else if (event.kind === "failed") {
-          this.pendingDdlQueries.delete(event.queryId);
-          pending.reject(new Error(event.error.message));
-        }
-      }),
       core.onDidLoseState(() => {
         for (const pending of this.pendingDdlQueries.values()) {
           pending.reject(new Error("The Quarry core restarted before DDL completed."));
@@ -80,8 +71,22 @@ export class TableDesignerManager implements vscode.Disposable {
     );
   }
 
-  ownsQuery(queryId: string): boolean {
-    return this.pendingDdlQueries.has(queryId);
+  private onDdlEvent(event: QueryEventParams): void {
+    if (
+      (event.kind === "columns" || event.kind === "finished" || event.kind === "statementDone") &&
+      event.resultId
+    ) {
+      this.core.notify(Methods.disposeResult, { resultId: event.resultId });
+    }
+    const pending = this.pendingDdlQueries.get(event.queryId);
+    if (!pending) return;
+    if (event.kind === "finished") {
+      this.pendingDdlQueries.delete(event.queryId);
+      pending.resolve();
+    } else if (event.kind === "failed") {
+      this.pendingDdlQueries.delete(event.queryId);
+      pending.reject(new Error(event.error.message));
+    }
   }
 
   async openViewDdl(profile: Profile, path: string[]): Promise<void> {
@@ -307,10 +312,22 @@ export class TableDesignerManager implements vscode.Disposable {
         confirmDestructive: false,
         destructiveConfirmed: true,
       };
-      const accepted = await this.core.request<ExecuteResult>(Methods.execute, execParams);
-      await new Promise<void>((resolve, reject) => {
-        this.pendingDdlQueries.set(accepted.queryId, { resolve, reject });
+      let settle: { resolve: () => void; reject: (err: Error) => void } | undefined;
+      const done = new Promise<void>((resolve, reject) => {
+        settle = { resolve, reject };
       });
+      // Register through the gate: a fast DDL can finish before the execute
+      // reply is processed, and that early `finished` event must not be lost.
+      await this.gate.start(
+        () => this.core.request<ExecuteResult>(Methods.execute, execParams),
+        (accepted) => {
+          if (settle) {
+            this.pendingDdlQueries.set(accepted.queryId, settle);
+          }
+          return (event) => this.onDdlEvent(event);
+        },
+      );
+      await done;
       this.core.request(Methods.refreshSchema, { sessionId }).catch(() => {});
       this.view.refresh();
       post({ type: "applied", statementsCount: plan.statements.length });

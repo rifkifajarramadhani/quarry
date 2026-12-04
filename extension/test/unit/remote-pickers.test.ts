@@ -57,6 +57,7 @@ const vscodeMock = vi.hoisted(() => {
 
 vi.mock("vscode", () => vscodeMock);
 
+import { QueryStartGate } from "../../src/core/query-start-gate";
 import { QueryRunner } from "../../src/query/query-runner";
 import { ResultsPanel } from "../../src/results/results-panel";
 
@@ -257,5 +258,71 @@ describe("remote file pickers", () => {
     );
 
     panel.dispose();
+  });
+});
+
+describe("query event ownership across surfaces", () => {
+  const columns = (queryId: string): QueryEventParams => ({
+    kind: "columns",
+    queryId,
+    resultId: `${queryId}-result`,
+    statementIndex: 0,
+    columns: [{ name: "n", typeName: "integer" }],
+  });
+
+  it("keeps another surface's early events and disposes only unclaimed ones", async () => {
+    const { core, notify, emitQueryEvent } = fakeCore();
+    const gate = new QueryStartGate((listener) => core.onQueryEvent(listener));
+    const panel = new ResultsPanel({} as vscode.Uri, core, () => 200, gate);
+    const routed: string[] = [];
+    let accept: (value: { queryId: string }) => void = () => {};
+    const browse = gate.start(
+      () =>
+        new Promise<{ queryId: string }>((resolve) => {
+          accept = resolve;
+        }),
+      () => (event) => routed.push(`${event.queryId}:${event.kind}`),
+    );
+    // Both arrive before the browse reply: one is the browse's, one is an
+    // orphan that nobody will claim.
+    emitQueryEvent(columns("browse"));
+    emitQueryEvent(columns("orphan"));
+    expect(notify).not.toHaveBeenCalled();
+    accept({ queryId: "browse" });
+    await browse;
+    expect(routed).toEqual(["browse:columns"]);
+    expect(notify.mock.calls).toEqual([[Methods.disposeResult, { resultId: "orphan-result" }]]);
+    // The browse's terminal event must not look orphaned to the panel.
+    emitQueryEvent({
+      kind: "finished",
+      queryId: "browse",
+      resultId: "browse-result",
+      rowCount: 1,
+      rowsAffected: null,
+      elapsedMs: 1,
+      truncated: false,
+    });
+    expect(routed).toEqual(["browse:columns", "browse:finished"]);
+    expect(notify).toHaveBeenCalledTimes(1);
+
+    // An ad-hoc query whose events arrive while a browse is pending is
+    // still shown by the results panel once it claims the query.
+    let acceptAgain: (value: { queryId: string }) => void = () => {};
+    const pending = gate.start(
+      () =>
+        new Promise<{ queryId: string }>((resolve) => {
+          acceptAgain = resolve;
+        }),
+      () => () => {},
+    );
+    panel.beginExecute();
+    emitQueryEvent(columns("adhoc"));
+    panel.beginQuery("adhoc", "SELECT 1", "s-1");
+    panel.endExecute();
+    acceptAgain({ queryId: "other" });
+    await pending;
+    expect(notify).toHaveBeenCalledTimes(1);
+    panel.dispose();
+    gate.dispose();
   });
 });

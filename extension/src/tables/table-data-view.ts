@@ -4,6 +4,7 @@ import type { Sessions } from "../connections/sessions";
 import type { CoreClient } from "../core/core-client";
 import { toCoreError } from "../core/core-error";
 import { resolveCoreHostPath } from "../core/host-path";
+import type { QueryStartGate } from "../core/query-start-gate";
 import {
   type ApplyTableEditsParams,
   type ApplyTableEditsResult,
@@ -42,6 +43,8 @@ interface TableTab {
   sessionId?: string | undefined;
   state?: TableQueryState | undefined;
   resultIds: Set<string>;
+  /** Increments per browse so a superseded start can tell it lost. */
+  browseSeq: number;
 }
 
 /**
@@ -49,18 +52,18 @@ interface TableTab {
  *
  * Each open table or view lives in its own `WebviewPanel` with
  * `retainContextWhenHidden: false`. Every `resultId` created for a tab is
- * strictly disposed via `db/disposeResult` on refresh or tab close.
+ * strictly disposed via `db/disposeResult` on refresh or tab close. A browse
+ * still running when it is replaced or its tab closes is cancelled, and the
+ * results it produces afterwards are disposed as they arrive.
  */
 export class TableDataViewManager implements vscode.Disposable {
   private readonly tabs = new Map<string, TableTab>();
-  private readonly queryToTab = new Map<string, TableTab>();
-  private readonly earlyEvents = new Map<string, QueryEventParams[]>();
-  private pendingBrowses = 0;
   private readonly disposables: vscode.Disposable[] = [];
 
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly core: CoreClient,
+    private readonly gate: QueryStartGate,
     private readonly sessions: Sessions,
     private readonly pageSize: () => number,
     private readonly confirm: ConfirmWarning = confirmWarning,
@@ -72,10 +75,7 @@ export class TableDataViewManager implements vscode.Disposable {
     }) => Promise<void>,
   ) {
     this.disposables.push(
-      core.onQueryEvent((event) => this.onQueryEvent(event)),
       core.onDidLoseState(() => {
-        this.earlyEvents.clear();
-        this.queryToTab.clear();
         for (const tab of this.tabs.values()) {
           tab.sessionId = undefined;
           tab.resultIds.clear();
@@ -116,11 +116,6 @@ export class TableDataViewManager implements vscode.Disposable {
     );
   }
 
-  /** Reports whether `queryId` belongs to a Table Data View tab (or a browse request is in flight). */
-  ownsQuery(queryId: string): boolean {
-    return this.queryToTab.has(queryId) || this.pendingBrowses > 0;
-  }
-
   async open(profile: Profile, path: string[], isView: boolean): Promise<void> {
     const key = JSON.stringify([profile.id, ...path]);
     const existing = this.tabs.get(key);
@@ -150,6 +145,7 @@ export class TableDataViewManager implements vscode.Disposable {
       path,
       isView,
       resultIds: new Set(),
+      browseSeq: 0,
     };
     this.tabs.set(key, tab);
 
@@ -162,24 +158,25 @@ export class TableDataViewManager implements vscode.Disposable {
 
     panel.onDidDispose(() => {
       listener.dispose();
+      tab.browseSeq += 1;
+      this.retireRunningQuery(tab);
       this.disposeTabResults(tab);
-      if (tab.state?.queryId) {
-        this.queryToTab.delete(tab.state.queryId);
-      }
       if (this.tabs.get(key) === tab) {
         this.tabs.delete(key);
       }
     });
   }
 
+  /** Result IDs held by open tabs; used by the packaged extension tests. */
+  liveResultIds(): string[] {
+    return [...this.tabs.values()].flatMap((tab) => [...tab.resultIds]);
+  }
+
   dispose(): void {
     for (const tab of [...this.tabs.values()]) {
-      this.disposeTabResults(tab);
       tab.panel.dispose();
     }
     this.tabs.clear();
-    this.queryToTab.clear();
-    this.earlyEvents.clear();
     for (const d of this.disposables) {
       d.dispose();
     }
@@ -354,11 +351,11 @@ export class TableDataViewManager implements vscode.Disposable {
       return;
     }
 
-    if (tab.state?.queryId) {
-      this.queryToTab.delete(tab.state.queryId);
-    }
+    this.retireRunningQuery(tab);
     this.disposeTabResults(tab);
     tab.sessionId = sessionId;
+    tab.browseSeq += 1;
+    const seq = tab.browseSeq;
 
     const params: BrowseTableParams = {
       sessionId,
@@ -370,37 +367,39 @@ export class TableDataViewManager implements vscode.Disposable {
       offset: message.offset,
     };
 
-    this.pendingBrowses += 1;
     try {
-      const accepted = await this.core.request<BrowseTableResult>(Methods.browseTable, params);
-      if (!this.tabs.has(tab.key)) {
-        // Tab closed while the browse request was in flight.
-        return;
+      await this.gate.start(
+        () => this.core.request<BrowseTableResult>(Methods.browseTable, params),
+        (accepted) => {
+          if (!this.tabs.has(tab.key) || tab.browseSeq !== seq) {
+            // The tab closed or a newer browse replaced this one in flight.
+            this.cancelQuery(accepted.queryId);
+            return this.drainEvent;
+          }
+          tab.state = {
+            queryId: accepted.queryId,
+            status: "running",
+            sql: accepted.sql,
+            resultId: null,
+            columns: [],
+            rowCount: 0,
+            elapsedMs: 0,
+            truncated: false,
+            error: null,
+          };
+          return (event) => this.onTabEvent(tab, event);
+        },
+      );
+      if (this.tabs.has(tab.key) && tab.browseSeq === seq && tab.state) {
+        this.post(tab, { type: "query", state: tab.state });
       }
-      tab.state = {
-        queryId: accepted.queryId,
-        status: "running",
-        sql: accepted.sql,
-        resultId: null,
-        columns: [],
-        rowCount: 0,
-        elapsedMs: 0,
-        truncated: false,
-        error: null,
-      };
-      this.queryToTab.set(accepted.queryId, tab);
-      const buffered = this.earlyEvents.get(accepted.queryId);
-      if (buffered) {
-        this.earlyEvents.delete(accepted.queryId);
-        for (const event of buffered) {
-          this.applyEvent(tab, event);
-        }
-      }
-      this.post(tab, { type: "query", state: tab.state });
     } catch (error) {
       const coreErr = toCoreError(error);
       if (coreErr.code === "SESSION_LOST") {
         this.sessions.forget(sessionId);
+      }
+      if (tab.browseSeq !== seq) {
+        return;
       }
       tab.state = {
         queryId: "local",
@@ -414,29 +413,43 @@ export class TableDataViewManager implements vscode.Disposable {
         error: { code: coreErr.code, message: coreErr.message, sqlstate: coreErr.sqlstate },
       };
       this.post(tab, { type: "query", state: tab.state });
-    } finally {
-      this.pendingBrowses = Math.max(0, this.pendingBrowses - 1);
-      if (this.pendingBrowses === 0 && this.earlyEvents.size > 0) {
-        this.earlyEvents.clear();
-      }
     }
   }
 
-  private onQueryEvent(event: QueryEventParams): void {
-    const tab = this.queryToTab.get(event.queryId);
-    if (!tab) {
-      if (this.pendingBrowses > 0) {
-        const list = this.earlyEvents.get(event.queryId) ?? [];
-        list.push(event);
-        this.earlyEvents.set(event.queryId, list);
-      }
+  private onTabEvent(tab: TableTab, event: QueryEventParams): void {
+    const state = tab.state;
+    if (state?.queryId !== event.queryId) {
+      this.drainEvent(event);
       return;
     }
     this.applyEvent(tab, event);
-    if (tab.state) {
-      this.post(tab, { type: "query", state: tab.state });
-    }
+    this.post(tab, { type: "query", state });
   }
+
+  /** Cancels a still-running browse and disposes the results it still produces. */
+  private retireRunningQuery(tab: TableTab): void {
+    const state = tab.state;
+    if (state?.status !== "running" || !this.gate.owns(state.queryId)) {
+      return;
+    }
+    this.gate.reroute(state.queryId, this.drainEvent);
+    this.cancelQuery(state.queryId);
+  }
+
+  private cancelQuery(queryId: string): void {
+    const params: CancelParams = { queryId };
+    this.core.request(Methods.cancel, params).catch(() => {});
+  }
+
+  private readonly drainEvent = (event: QueryEventParams): void => {
+    if (
+      (event.kind === "columns" || event.kind === "finished" || event.kind === "statementDone") &&
+      event.resultId
+    ) {
+      const params: DisposeResultParams = { resultId: event.resultId };
+      this.core.notify(Methods.disposeResult, params);
+    }
+  };
 
   private applyEvent(tab: TableTab, event: QueryEventParams): void {
     const state = tab.state;

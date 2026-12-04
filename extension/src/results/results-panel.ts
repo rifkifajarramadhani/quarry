@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import type { CoreClient } from "../core/core-client";
 import { toCoreError } from "../core/core-error";
 import { resolveCoreHostPath } from "../core/host-path";
+import type { QueryStartGate } from "../core/query-start-gate";
 import {
   type CancelParams,
   type DisposeResultParams,
@@ -51,7 +52,8 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
     private readonly extensionUri: vscode.Uri,
     private readonly core: CoreClient,
     private readonly pageSize: () => number,
-    private readonly isExternalQuery?: (queryId: string) => boolean,
+    /** Queries other surfaces started; their events are not this panel's. */
+    private readonly startGate?: QueryStartGate,
     private readonly onOpenExportGui?: (ctx: {
       resultId: string;
       rowCount: number;
@@ -61,6 +63,9 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
   ) {
     this.disposables.push(
       core.onQueryEvent((event) => this.onQueryEvent(event)),
+      // Events held while another surface started a query are disposed once
+      // every start settles, unless that surface claimed them.
+      startGate?.onDidSettle(() => this.flushEarlyEvents()) ?? { dispose: () => {} },
       core.onDidLoseState(() => {
         this.earlyEvents.clear();
         this.discardLostResult(
@@ -91,14 +96,22 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
   /** Balances `beginExecute()` and disposes any orphaned early events. */
   endExecute(): void {
     this.pendingExecutes = Math.max(0, this.pendingExecutes - 1);
-    if (this.pendingExecutes === 0 && this.earlyEvents.size > 0) {
-      for (const events of this.earlyEvents.values()) {
-        for (const event of events) {
-          this.disposeEventResult(event);
-        }
-      }
-      this.earlyEvents.clear();
+    this.flushEarlyEvents();
+  }
+
+  private flushEarlyEvents(): void {
+    if (this.pendingExecutes > 0 || this.startGate?.isPending || this.earlyEvents.size === 0) {
+      return;
     }
+    for (const [queryId, events] of this.earlyEvents) {
+      if (this.startGate?.owns(queryId)) {
+        continue;
+      }
+      for (const event of events) {
+        this.disposeEventResult(event);
+      }
+    }
+    this.earlyEvents.clear();
   }
 
   resolveWebviewView(view: vscode.WebviewView): void {
@@ -200,10 +213,12 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.Disposab
   private onQueryEvent(event: QueryEventParams): void {
     const state = this.state;
     if (!state || state.queryId !== event.queryId) {
-      if (this.isExternalQuery?.(event.queryId)) {
+      if (this.startGate?.owns(event.queryId)) {
         return;
       }
-      if (this.pendingExecutes > 0) {
+      // While another surface's start is in flight, an unknown query may be
+      // that surface's, so hold it instead of disposing it.
+      if (this.pendingExecutes > 0 || this.startGate?.isPending) {
         const list = this.earlyEvents.get(event.queryId);
         if (list) {
           list.push(event);

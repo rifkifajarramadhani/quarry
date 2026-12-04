@@ -338,6 +338,7 @@ Give tables and views their own multi-tab editor-area data workspace—like `dat
 - [x] Add an interactive GUI toolbar: column sort toggles on headers, visual filter builder (`column` / `operator` / `value` chips plus optional raw `WHERE` clause), page-size / row-limit selector, refresh button, SQL preview popover ("Open SQL in Editor"), and direct Export button
 - [x] Add a collapsible right-side Cell / Row Detail Inspector panel (formatted JSON viewer, full text via `db/fetchCell`, binary hex preview, copy cell/row as JSON or CSV)
 - [x] Add Playwright tests covering multi-tab table views, visual filter/sort interactions, SQL preview, cell inspector, and `disposeResult` cleanup on tab disposal
+- [x] Cancel a browse that is replaced or whose tab closes while it runs, and dispose the results it produces afterwards. Route early query events through one shared start gate so the results panel, Table Data View, and Table Designer neither drop nor leak them. The packaged VSIX smoke opens two Table Data View tabs and checks that the core releases both results on close
 
 ### Milestone 3.3: Safe inline grid data editing
 

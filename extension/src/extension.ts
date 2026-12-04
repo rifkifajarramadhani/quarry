@@ -5,9 +5,11 @@ import { ConnectionStore, type Profile } from "./connections/connection-store";
 import { ConnectionsView } from "./connections/connections-view";
 import { Sessions } from "./connections/sessions";
 import { CoreClient } from "./core/core-client";
+import { toCoreError } from "./core/core-error";
 import { collectDiagnostics } from "./core/diagnostics";
+import { QueryStartGate } from "./core/query-start-gate";
 import { OpsWorkspaceManager } from "./ops/ops-workspace";
-import { MAX_PAGE_LIMIT } from "./protocol/generated";
+import { MAX_PAGE_LIMIT, Methods } from "./protocol/generated";
 import { queryStatus, statementLenses } from "./query/editor-actions";
 import { HistoryStore } from "./query/history-store";
 import { type OpenSqliteArgs, QueryRunner } from "./query/query-runner";
@@ -23,6 +25,11 @@ export interface TestApi {
   saveProfile(profile: Profile, password?: string, sshSecret?: string): Promise<void>;
   bindEditor(uri: vscode.Uri, profileId: string): Promise<void>;
   setConfirmationHandler(handler: ConfirmWarning): void;
+  openTableView(profile: Profile, path: string[], isView: boolean): Promise<void>;
+  /** Result IDs held by open Table Data View tabs. */
+  tableViewResultIds(): string[];
+  /** Whether the core still serves pages for `resultId`. */
+  isResultLive(resultId: string): Promise<boolean>;
 }
 
 const LOG_LEVELS = new Set(["error", "warn", "info", "debug", "trace"]);
@@ -82,8 +89,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
   const tree = vscode.window.createTreeView("dbclient.connections", {
     treeDataProvider: connectionsView,
   });
-  let tableViews: TableDataViewManager | undefined;
-  let tableDesigner: TableDesignerManager | undefined;
   let opsWorkspace: OpsWorkspaceManager | undefined;
   const openExportGui = (ctx: {
     resultId: string;
@@ -91,24 +96,25 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
     columns: string[];
     defaultTableName: string;
   }) => opsWorkspace?.openExport(ctx) ?? Promise.resolve();
-  const results = new ResultsPanel(
-    context.extensionUri,
-    core,
-    pageSize,
-    (queryId) => Boolean(tableViews?.ownsQuery(queryId) || tableDesigner?.ownsQuery(queryId)),
-    openExportGui,
+  const startGate = new QueryStartGate((listener) => core.onQueryEvent(listener));
+  context.subscriptions.push(
+    startGate,
+    core.onDidLoseState(() => startGate.reset()),
   );
-  tableViews = new TableDataViewManager(
+  const results = new ResultsPanel(context.extensionUri, core, pageSize, startGate, openExportGui);
+  const tableViews = new TableDataViewManager(
     context.extensionUri,
     core,
+    startGate,
     sessions,
     pageSize,
     ask,
     openExportGui,
   );
-  tableDesigner = new TableDesignerManager(
+  const tableDesigner = new TableDesignerManager(
     context.extensionUri,
     core,
+    startGate,
     sessions,
     connectionsView,
     ask,
@@ -311,6 +317,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAp
       bindEditor: (uri, profileId) => liveSessions.bind(uri, profileId),
       setConfirmationHandler: (handler) => {
         confirm = handler;
+      },
+      openTableView: (profile, path, isView) => liveTableViews.open(profile, path, isView),
+      tableViewResultIds: () => liveTableViews.liveResultIds(),
+      isResultLive: async (resultId) => {
+        try {
+          await core.request(Methods.fetchRows, { resultId, offset: 0, limit: 1 });
+          return true;
+        } catch (error) {
+          if (toCoreError(error).code === "NOT_FOUND") {
+            return false;
+          }
+          throw error;
+        }
       },
       saveProfile: async (profile, password, sshSecret) => {
         await connections.save(profile, password, sshSecret);
