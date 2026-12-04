@@ -120,7 +120,8 @@ export class ConnectionEditorManager implements vscode.Disposable {
           if (!uri) {
             return;
           }
-          const resolved = resolveCoreHostPath(uri, vscode.env.remoteName, "openSqlite");
+          const purpose = message.field === "sqlitePath" ? "openSqlite" : "openFile";
+          const resolved = resolveCoreHostPath(uri, vscode.env.remoteName, purpose);
           if (!resolved.ok) {
             void vscode.window.showErrorMessage(resolved.message);
             return;

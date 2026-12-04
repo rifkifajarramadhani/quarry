@@ -87,6 +87,8 @@ try {
           });
         } else if (message.type === "pickBackupTarget") {
           send({ type: "backupTargetPicked", path: "/tmp/prod-backup.db" });
+        } else if (message.type === "pickRestoreSource") {
+          send({ type: "restoreSourcePicked", path: "/tmp/prod-backup.dump" });
         } else if (message.type === "startBackup") {
           send({
             type: "jobUpdate",
@@ -100,6 +102,18 @@ try {
               bytesWritten: 262144,
               targetPath: message.targetPath,
               message: "SQLite backup saved (262144 bytes, 64 pages)",
+            },
+          });
+        } else if (message.type === "startRestore") {
+          send({
+            type: "jobUpdate",
+            job: {
+              jobId: "job-res-1",
+              jobKind: "restore",
+              status: "finished",
+              completed: 2,
+              unit: "steps",
+              message: "PostgreSQL restore completed",
             },
           });
         } else if (message.type === "saveQuery") {
@@ -194,6 +208,45 @@ try {
   await page.getByRole("button", { name: "Choose Destination…" }).click();
   await page.getByRole("button", { name: "Start Backup" }).click();
   await page.getByText("SQLite backup saved (262144 bytes, 64 pages)").waitFor();
+
+  // 3b. PostgreSQL Backup & Restore mode (read-only lock + writable restore)
+  await page.evaluate(() => {
+    window.quarrySendFromHost({
+      type: "init",
+      context: {
+        mode: "backup",
+        profileId: "p-pg-ro",
+        profileLabel: "Prod Postgres",
+        driver: "postgres",
+        readOnly: true,
+        sourceSummary: "pg.internal:5432/prod",
+        supportsBackup: true,
+        supportsRestore: true,
+      },
+    });
+  });
+  await page.getByText("This profile is marked read-only. Restore is disabled").waitFor();
+  assert.equal(await page.getByRole("button", { name: "Browse Archive…" }).isDisabled(), true);
+  assert.equal(await page.getByRole("button", { name: "Restore Database…" }).isDisabled(), true);
+
+  await page.evaluate(() => {
+    window.quarrySendFromHost({
+      type: "init",
+      context: {
+        mode: "backup",
+        profileId: "p-pg-rw",
+        profileLabel: "Staging Postgres",
+        driver: "postgres",
+        readOnly: false,
+        sourceSummary: "pg.internal:5432/staging",
+        supportsBackup: true,
+        supportsRestore: true,
+      },
+    });
+  });
+  await page.getByRole("button", { name: "Browse Archive…" }).click();
+  await page.getByRole("button", { name: "Restore Database…" }).click();
+  await page.getByText("PostgreSQL restore completed").waitFor();
 
   // 4. Query History & Saved Queries mode
   await page.evaluate(() => {

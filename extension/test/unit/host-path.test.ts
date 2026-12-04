@@ -101,11 +101,39 @@ describe("resolveCoreHostPath", () => {
       ok: false,
       message: "Choose a valid database file path.",
     });
+    expect(resolveCoreHostPath({ scheme: "file", fsPath: "" }, undefined, "openFile")).toEqual({
+      ok: false,
+      message: "Choose a valid file path.",
+    });
     expect(
       resolveCoreHostPath({ scheme: "file", fsPath: "" }, "ssh-remote", "exportResult"),
     ).toEqual({
       ok: false,
       message: "Choose a valid destination file path.",
     });
+  });
+
+  it("uses generic file wording for openFile on remote Show Local and virtual filesystems", () => {
+    const remoteLocal = resolveCoreHostPath(
+      { scheme: "vscode-local", fsPath: "/Users/me/archive.dump" },
+      "ssh-remote",
+      "openFile",
+    );
+    expect(remoteLocal.ok).toBe(false);
+    if (!remoteLocal.ok) {
+      expect(remoteLocal.message).toContain("Choose a file on the remote workspace filesystem");
+      expect(remoteLocal.message).not.toContain("database path");
+    }
+
+    const localVfs = resolveCoreHostPath(
+      { scheme: "vscode-vfs", fsPath: "/repo/data.csv" },
+      undefined,
+      "openFile",
+    );
+    expect(localVfs.ok).toBe(false);
+    if (!localVfs.ok) {
+      expect(localVfs.message).toContain("Choose a file on the local filesystem");
+      expect(localVfs.message).not.toContain("database path");
+    }
   });
 });

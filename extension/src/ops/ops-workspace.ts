@@ -1,4 +1,5 @@
 import { stat } from "node:fs/promises";
+import { dirname } from "node:path";
 import * as vscode from "vscode";
 import type { ConnectionStore, Profile } from "../connections/connection-store";
 import type { Sessions } from "../connections/sessions";
@@ -41,6 +42,30 @@ import {
 } from "../shared/ops-messages";
 
 const LARGE_SQLITE_WARNING_BYTES = 512 * 1024 * 1024;
+/** Bounds early job events buffered while a job-start request is in flight. */
+const MAX_HELD_JOB_EVENTS = 64;
+
+function sanitizeSaveFileName(raw: string, fallback: string): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^[._-]+/, "");
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
+/**
+ * Anchors a save dialog's default URI to a real directory on the extension
+ * host (preferred directory or first workspace folder) so remote hosts never
+ * default to filesystem root `/`.
+ */
+function buildSaveDefaultUri(fileName: string, preferredDir?: string): vscode.Uri | undefined {
+  const safeName = sanitizeSaveFileName(fileName, "quarry-output");
+  if (preferredDir && preferredDir.length > 0) {
+    return vscode.Uri.joinPath(vscode.Uri.file(preferredDir), safeName);
+  }
+  const workspaceUri = vscode.workspace.workspaceFolders?.[0]?.uri;
+  if (workspaceUri && workspaceUri.scheme === "file") {
+    return vscode.Uri.joinPath(workspaceUri, safeName);
+  }
+  return undefined;
+}
 
 interface PanelEntry {
   key: string;
@@ -69,6 +94,8 @@ interface ActiveJobTracker {
 export class OpsWorkspaceManager implements vscode.Disposable {
   private readonly panels = new Map<string, PanelEntry>();
   private readonly jobs = new Map<string, ActiveJobTracker>();
+  private pendingJobStarts = 0;
+  private readonly earlyJobEvents = new Map<string, JobEventParams[]>();
   private readonly disposables: vscode.Disposable[] = [];
 
   constructor(
@@ -91,6 +118,7 @@ export class OpsWorkspaceManager implements vscode.Disposable {
       tracker.finish?.();
     }
     this.jobs.clear();
+    this.earlyJobEvents.clear();
     for (const entry of this.panels.values()) {
       entry.disposable.dispose();
       entry.panel.dispose();
@@ -321,7 +349,7 @@ export class OpsWorkspaceManager implements vscode.Disposable {
         if (!uri) {
           return;
         }
-        const hostPath = resolveCoreHostPath(uri, vscode.env.remoteName, "openSqlite");
+        const hostPath = resolveCoreHostPath(uri, vscode.env.remoteName, "openFile");
         if (!hostPath.ok) {
           this.post(entry, { type: "notice", tone: "error", message: hostPath.message });
           return;
@@ -364,11 +392,14 @@ export class OpsWorkspaceManager implements vscode.Disposable {
           entry.context.driver === "sqlite"
             ? { "SQLite Database": ["db", "sqlite", "sqlite3"], "All Files": ["*"] }
             : { "PostgreSQL Archive": ["dump", "backup", "pgdump"], "All Files": ["*"] };
-        const defaultName = `${entry.context.profileLabel.replace(/[^a-zA-Z0-9._-]+/g, "_")}-backup.${ext}`;
+        const defaultName = `${sanitizeSaveFileName(entry.context.profileLabel, "database")}-backup.${ext}`;
+        const preferredDir =
+          entry.profile?.driver === "sqlite" ? dirname(entry.profile.path) : undefined;
+        const defaultUri = buildSaveDefaultUri(defaultName, preferredDir);
         const uri = await vscode.window.showSaveDialog({
           saveLabel: "Save Backup",
           title: `Save Backup (${entry.context.profileLabel})`,
-          defaultUri: vscode.Uri.file(defaultName),
+          ...(defaultUri ? { defaultUri } : {}),
           filters,
         });
         if (!uri) {
@@ -395,7 +426,7 @@ export class OpsWorkspaceManager implements vscode.Disposable {
         if (!uri) {
           return;
         }
-        const hostPath = resolveCoreHostPath(uri, vscode.env.remoteName, "openSqlite");
+        const hostPath = resolveCoreHostPath(uri, vscode.env.remoteName, "openFile");
         if (!hostPath.ok) {
           this.post(entry, { type: "notice", tone: "error", message: hostPath.message });
           return;
@@ -492,10 +523,13 @@ export class OpsWorkspaceManager implements vscode.Disposable {
         : format === "json"
           ? { JSON: ["json", "ndjson"] }
           : { SQL: ["sql"] };
+    const defaultUri = buildSaveDefaultUri(
+      `${sanitizeSaveFileName(context.defaultTableName || "result", "result")}.${ext}`,
+    );
     const uri = await vscode.window.showSaveDialog({
       saveLabel: "Export",
       title: `Export as ${format.toUpperCase()}`,
-      defaultUri: vscode.Uri.file(`${context.defaultTableName || "result"}.${ext}`),
+      ...(defaultUri ? { defaultUri } : {}),
       filters,
     });
     if (!uri) {
@@ -579,8 +613,9 @@ export class OpsWorkspaceManager implements vscode.Disposable {
         mapping: message.mapping,
         options: message.options,
       };
-      const { jobId } = await this.core.request<StartJobResult>(Methods.importData, params);
-      this.trackJob(entry, jobId, "import", `Importing into ${context.tableName}`);
+      await this.runJobStart(entry, "import", `Importing into ${context.tableName}`, () =>
+        this.core.request<StartJobResult>(Methods.importData, params),
+      );
     } catch (error) {
       this.post(entry, {
         type: "notice",
@@ -598,8 +633,9 @@ export class OpsWorkspaceManager implements vscode.Disposable {
     try {
       const base = await this.buildProfileJobAuth(profile);
       const params: StartBackupParams = { ...base, targetPath };
-      const { jobId } = await this.sendJobStartWithSshTofu(Methods.startBackup, params, profile);
-      this.trackJob(entry, jobId, "backup", `Backing up ${profile.label}`);
+      await this.runJobStart(entry, "backup", `Backing up ${profile.label}`, () =>
+        this.sendJobStartWithSshTofu(Methods.startBackup, params, profile),
+      );
     } catch (error) {
       const err = toCoreError(error);
       if (err.code === "CANCELLED") {
@@ -638,8 +674,9 @@ export class OpsWorkspaceManager implements vscode.Disposable {
     try {
       const base = await this.buildProfileJobAuth(profile);
       const params: StartRestoreParams = { ...base, sourcePath, confirmed: true };
-      const { jobId } = await this.sendJobStartWithSshTofu(Methods.startRestore, params, profile);
-      this.trackJob(entry, jobId, "restore", `Restoring ${profile.label}`);
+      await this.runJobStart(entry, "restore", `Restoring ${profile.label}`, () =>
+        this.sendJobStartWithSshTofu(Methods.startRestore, params, profile),
+      );
     } catch (error) {
       const err = toCoreError(error);
       if (err.code === "CANCELLED") {
@@ -731,11 +768,32 @@ export class OpsWorkspaceManager implements vscode.Disposable {
     }
   }
 
+  private async runJobStart(
+    entry: PanelEntry,
+    jobKind: OpsJobState["jobKind"],
+    title: string,
+    startRequest: () => Promise<StartJobResult>,
+  ): Promise<void> {
+    this.pendingJobStarts += 1;
+    try {
+      const { jobId } = await startRequest();
+      const early = this.earlyJobEvents.get(jobId);
+      this.earlyJobEvents.delete(jobId);
+      this.trackJob(entry, jobId, jobKind, title, early);
+    } finally {
+      this.pendingJobStarts -= 1;
+      if (this.pendingJobStarts === 0) {
+        this.earlyJobEvents.clear();
+      }
+    }
+  }
+
   private trackJob(
     entry: PanelEntry,
     jobId: string,
     jobKind: OpsJobState["jobKind"],
     title: string,
+    earlyEvents?: JobEventParams[],
   ): void {
     const initial: OpsJobState = {
       jobId,
@@ -751,7 +809,18 @@ export class OpsWorkspaceManager implements vscode.Disposable {
     };
     this.jobs.set(jobId, tracker);
     entry.lastJob = initial;
-    this.post(entry, { type: "jobUpdate", job: initial });
+
+    if (earlyEvents && earlyEvents.length > 0) {
+      for (const event of earlyEvents) {
+        this.handleJobEvent(event);
+      }
+    } else {
+      this.post(entry, { type: "jobUpdate", job: initial });
+    }
+
+    if (!this.jobs.has(jobId)) {
+      return;
+    }
 
     void vscode.window.withProgress(
       {
@@ -787,6 +856,14 @@ export class OpsWorkspaceManager implements vscode.Disposable {
   private handleJobEvent(event: JobEventParams): void {
     const tracker = this.jobs.get(event.jobId);
     if (!tracker) {
+      if (this.pendingJobStarts > 0) {
+        const list = this.earlyJobEvents.get(event.jobId);
+        if (list) {
+          list.push(event);
+        } else if (this.earlyJobEvents.size < MAX_HELD_JOB_EVENTS) {
+          this.earlyJobEvents.set(event.jobId, [event]);
+        }
+      }
       return;
     }
     const next: OpsJobState = { ...tracker.state };
@@ -860,6 +937,7 @@ export class OpsWorkspaceManager implements vscode.Disposable {
   }
 
   private failAllJobs(reason: string): void {
+    this.earlyJobEvents.clear();
     for (const [jobId, tracker] of this.jobs.entries()) {
       const failed: OpsJobState = {
         ...tracker.state,

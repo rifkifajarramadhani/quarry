@@ -27,8 +27,23 @@ const vscodeMock = vi.hoisted(() => {
     }
   }
 
+  const registeredCommands = new Map<string, (...args: unknown[]) => unknown>();
+
   return {
+    registeredCommands,
     env: { remoteName: undefined as string | undefined },
+    commands: {
+      registerCommand: vi.fn((id: string, handler: (...args: unknown[]) => unknown) => {
+        registeredCommands.set(id, handler);
+        return { dispose: () => registeredCommands.delete(id) };
+      }),
+    },
+    workspace: {
+      fs: {
+        writeFile: vi.fn(),
+        readFile: vi.fn(),
+      },
+    },
     Disposable: {
       from: (...items: Array<{ dispose(): void }>) => ({
         dispose: () => {
@@ -57,6 +72,10 @@ const vscodeMock = vi.hoisted(() => {
 
 vi.mock("vscode", () => vscodeMock);
 
+import { registerConnectionCommands } from "../../src/connections/connection-commands";
+import type { ConnectionEditorManager } from "../../src/connections/connection-editor";
+import type { ConnectionStore } from "../../src/connections/connection-store";
+import type { ConnectionsView } from "../../src/connections/connections-view";
 import { QueryStartGate } from "../../src/core/query-start-gate";
 import { QueryRunner } from "../../src/query/query-runner";
 import { ResultsPanel } from "../../src/results/results-panel";
@@ -258,6 +277,50 @@ describe("remote file pickers", () => {
     );
 
     panel.dispose();
+  });
+
+  it("exports and imports non-secret connection profiles through vscode.workspace.fs for Show Local URIs", async () => {
+    vscodeMock.registeredCommands.clear();
+    const savedProfile: SqliteProfile = {
+      id: "sqlite:/workspace/app.sqlite",
+      driver: "sqlite",
+      path: "/workspace/app.sqlite",
+      label: "app.sqlite",
+    };
+    const save = vi.fn().mockResolvedValue(undefined);
+    const store = { save } as unknown as ConnectionStore;
+    const sessions = {
+      profiles: vi.fn().mockReturnValue([savedProfile]),
+      notifyProfilesChanged: vi.fn(),
+    } as unknown as Sessions;
+    const view = { refresh: vi.fn(), setFilter: vi.fn() } as unknown as ConnectionsView;
+    const runner = {} as unknown as QueryRunner;
+    const editor = {} as unknown as ConnectionEditorManager;
+
+    registerConnectionCommands(store, sessions, view, runner, editor);
+
+    const desktopTarget = { scheme: "vscode-local", fsPath: "/Users/me/profiles.json" };
+    vscodeMock.window.showSaveDialog.mockResolvedValue(desktopTarget);
+    let writtenBytes: Uint8Array | undefined;
+    vscodeMock.workspace.fs.writeFile.mockImplementation(
+      async (_uri: unknown, data: Uint8Array) => {
+        writtenBytes = data;
+      },
+    );
+
+    await vscodeMock.registeredCommands.get("dbclient.exportConnections")?.();
+    expect(vscodeMock.workspace.fs.writeFile).toHaveBeenCalledWith(
+      desktopTarget,
+      expect.any(Uint8Array),
+    );
+    expect(writtenBytes).toBeDefined();
+
+    vscodeMock.window.showOpenDialog.mockResolvedValue([desktopTarget]);
+    vscodeMock.workspace.fs.readFile.mockResolvedValue(writtenBytes);
+
+    await vscodeMock.registeredCommands.get("dbclient.importConnections")?.();
+    expect(vscodeMock.workspace.fs.readFile).toHaveBeenCalledWith(desktopTarget);
+    expect(save).toHaveBeenCalledWith(savedProfile);
   });
 });
 

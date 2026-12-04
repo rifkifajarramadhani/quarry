@@ -146,9 +146,7 @@ export function OpsWorkspaceApp() {
           context={context}
           notice={notice}
           targetPath={backupTargetPath}
-          setTargetPath={setBackupTargetPath}
           sourcePath={restoreSourcePath}
-          setSourcePath={setRestoreSourcePath}
           job={job}
           send={(m) => bridge.post(m)}
         />
@@ -658,18 +656,14 @@ function BackupView({
   context,
   notice,
   targetPath,
-  setTargetPath,
   sourcePath,
-  setSourcePath,
   job,
   send,
 }: {
   context: OpsBackupContext;
   notice: NoticeState | null;
   targetPath: string;
-  setTargetPath: (v: string) => void;
   sourcePath: string;
-  setSourcePath: (v: string) => void;
   job: OpsJobState | null;
   send: (msg: OpsWebviewToHost) => void;
 }) {
@@ -718,9 +712,9 @@ function BackupView({
               <div className="ops-path-row">
                 <TextInput
                   id="backup-target-path"
+                  readOnly
                   value={targetPath}
                   disabled={running}
-                  onChange={(e) => setTargetPath(e.target.value)}
                   placeholder="Choose a new file path for the backup…"
                 />
                 <Button disabled={running} onClick={() => send({ type: "pickBackupTarget" })}>
@@ -760,9 +754,9 @@ function BackupView({
               <div className="ops-path-row">
                 <TextInput
                   id="restore-source-path"
+                  readOnly
                   value={sourcePath}
                   disabled={running || context.readOnly}
-                  onChange={(e) => setSourcePath(e.target.value)}
                   placeholder="Choose a PostgreSQL custom-format (.dump) archive…"
                 />
                 <Button

@@ -3,7 +3,7 @@ export interface PickedUri {
   readonly fsPath: string;
 }
 
-export type HostPathPurpose = "openSqlite" | "exportResult";
+export type HostPathPurpose = "openSqlite" | "openFile" | "exportResult";
 
 export type HostPathResult =
   | { readonly ok: true; readonly path: string }
@@ -32,7 +32,9 @@ export function resolveCoreHostPath(
         message:
           purpose === "openSqlite"
             ? "Choose a valid database file path."
-            : "Choose a valid destination file path.",
+            : purpose === "openFile"
+              ? "Choose a valid file path."
+              : "Choose a valid destination file path.",
       };
     }
     return { ok: true, path: uri.fsPath };
@@ -45,7 +47,9 @@ export function resolveCoreHostPath(
         message:
           purpose === "openSqlite"
             ? "Choose a database path on the remote workspace filesystem: the Quarry core runs remotely and cannot open a local desktop file path."
-            : "Choose a path on the remote workspace filesystem: the Quarry core runs remotely and cannot write to a local file path.",
+            : purpose === "openFile"
+              ? "Choose a file on the remote workspace filesystem: the Quarry core runs remotely and cannot open a local desktop file path."
+              : "Choose a path on the remote workspace filesystem: the Quarry core runs remotely and cannot write to a local file path.",
       };
     }
     return {
@@ -53,7 +57,9 @@ export function resolveCoreHostPath(
       message:
         purpose === "openSqlite"
           ? "Choose a database path on the remote workspace filesystem: the Quarry core runs remotely."
-          : "Choose a path on the remote workspace filesystem: the Quarry core runs remotely and cannot write to that location.",
+          : purpose === "openFile"
+            ? "Choose a file on the remote workspace filesystem: the Quarry core runs remotely."
+            : "Choose a path on the remote workspace filesystem: the Quarry core runs remotely and cannot write to that location.",
     };
   }
 
@@ -62,6 +68,8 @@ export function resolveCoreHostPath(
     message:
       purpose === "openSqlite"
         ? "Choose a database path on the local filesystem: the Quarry core cannot open virtual filesystem paths."
-        : "Choose a path on the local filesystem: the Quarry core cannot write to virtual filesystem paths.",
+        : purpose === "openFile"
+          ? "Choose a file on the local filesystem: the Quarry core cannot open virtual filesystem paths."
+          : "Choose a path on the local filesystem: the Quarry core cannot write to virtual filesystem paths.",
   };
 }

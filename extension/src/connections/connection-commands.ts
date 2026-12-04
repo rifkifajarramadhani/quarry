@@ -1,4 +1,3 @@
-import { readFile, writeFile } from "node:fs/promises";
 import * as vscode from "vscode";
 import { toCoreError } from "../core/core-error";
 import type { TlsMode } from "../protocol/generated";
@@ -186,7 +185,10 @@ export function registerConnectionCommands(
       if (!target) {
         return;
       }
-      await writeFile(target.fsPath, exportProfilesJson(profiles), "utf8");
+      await vscode.workspace.fs.writeFile(
+        target,
+        new TextEncoder().encode(exportProfilesJson(profiles)),
+      );
       void vscode.window.showInformationMessage(
         `Exported ${profiles.length} non-secret ${profiles.length === 1 ? "profile" : "profiles"} (passwords and SSH secrets excluded).`,
       );
@@ -201,7 +203,7 @@ export function registerConnectionCommands(
       if (!uri) {
         return;
       }
-      const raw = await readFile(uri.fsPath, "utf8");
+      const raw = new TextDecoder("utf-8").decode(await vscode.workspace.fs.readFile(uri));
       const imported = parseImportedProfilesJson(raw);
       for (const profile of imported) {
         await store.save(profile);
