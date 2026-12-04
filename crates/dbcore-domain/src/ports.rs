@@ -75,8 +75,10 @@ pub trait DbConnection: Send + std::fmt::Debug {
         ))
     }
 
-    /// Executes a single parameterized DML statement and returns the affected
-    /// row count.
+    /// Executes a single parameterized DML statement and returns the number
+    /// of rows it matched. Drivers whose servers report only changed rows
+    /// (MySQL without `CLIENT_FOUND_ROWS`) must report matched rows instead,
+    /// so rewriting a value with itself still counts.
     async fn execute_parameterized(
         &mut self,
         statement: &ParameterizedStatement,

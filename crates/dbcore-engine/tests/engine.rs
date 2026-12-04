@@ -690,3 +690,48 @@ async fn test_connection_pings_and_closes_without_registering_a_session() {
     assert!(!info.tls_active);
     assert_eq!(h.manager.session_count(), 0);
 }
+
+fn keyed(sql: &str, expected_rows: Option<u64>) -> dbcore_domain::ParameterizedStatement {
+    dbcore_domain::ParameterizedStatement {
+        sql: sql.into(),
+        params: Vec::new(),
+        expected_rows,
+    }
+}
+
+#[tokio::test]
+async fn edit_batches_roll_back_when_a_keyed_row_is_missing() {
+    let h = harness(EngineConfig::default());
+    let session = connect(&h).await;
+    let counts = h
+        .manager
+        .execute_dml_batch(
+            &session,
+            vec![keyed("matched 1", Some(1)), keyed("matched 7", None)],
+        )
+        .await
+        .expect("matching batch");
+    assert_eq!(counts, [1, 7]);
+    assert_eq!(
+        std::mem::take(&mut *h.driver.log.lock().expect("log")),
+        ["BEGIN", "matched 1", "matched 7", "COMMIT"]
+    );
+
+    let error = h
+        .manager
+        .execute_dml_batch(
+            &session,
+            vec![keyed("matched 1", Some(1)), keyed("matched 0", Some(1))],
+        )
+        .await
+        .expect_err("a vanished row must fail the batch");
+    let EngineError::Db(error) = error else {
+        panic!("expected a database error, got {error:?}");
+    };
+    assert_eq!(error.code, ErrorCode::SqlError);
+    assert!(error.message.contains("edit 2 matched 0 rows"), "{error:?}");
+    assert_eq!(
+        *h.driver.log.lock().expect("log"),
+        ["BEGIN", "matched 1", "matched 0", "ROLLBACK"]
+    );
+}

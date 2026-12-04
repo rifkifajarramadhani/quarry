@@ -41,6 +41,8 @@ pub struct PlannedDmlStatement {
     pub preview_sql: String,
     pub parameterized_sql: String,
     pub params: Vec<SqlValue>,
+    /// Rows the statement must match: one for each primary-key keyed edit.
+    pub expected_rows: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -110,6 +112,7 @@ pub fn plan_table_edits(
                         param_placeholders.join(", ")
                     ),
                     params,
+                    expected_rows: 1,
                 });
                 inserts += 1;
             }
@@ -156,6 +159,7 @@ pub fn plan_table_edits(
                         param_where.join(" AND ")
                     ),
                     params,
+                    expected_rows: 1,
                 });
                 updates += 1;
             }
@@ -182,6 +186,7 @@ pub fn plan_table_edits(
                         param_where.join(" AND ")
                     ),
                     params,
+                    expected_rows: 1,
                 });
                 deletes += 1;
             }

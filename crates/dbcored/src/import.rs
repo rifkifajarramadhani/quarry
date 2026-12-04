@@ -4,7 +4,7 @@
 //! fully into memory, batches inserts through `SessionManager::execute_dml_batch`,
 //! and honors cancellation between batches.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Component, Path};
@@ -17,7 +17,7 @@ use dbcore_protocol::{
     PreviewImportParams, PreviewImportResult, QueryError,
 };
 use dbcore_sql::{Dialect, quote_ident, quote_relation_path};
-use serde_json::{Map, Value as JsonValue};
+use serde_json::{Value as JsonValue, value::RawValue};
 
 use crate::jobs::{ActiveJob, ProgressThrottle};
 use crate::rpc::RpcError;
@@ -195,6 +195,7 @@ where
                     batch_statements.push(ParameterizedStatement {
                         sql: insert_sql.clone(),
                         params: cell_params,
+                        expected_rows: Some(1),
                     });
                 }
                 Ok(None) => break,
@@ -296,7 +297,7 @@ enum SourceRecord {
         headers: Vec<String>,
         fields: Vec<String>,
     },
-    Json(Map<String, JsonValue>),
+    Json(JsonRecord),
 }
 
 fn build_row_params(
@@ -372,29 +373,61 @@ fn csv_cell_to_value(raw: Option<&str>, data_type: &str, nullable: bool) -> Cell
     CellValue::Text(s.to_owned())
 }
 
-fn json_cell_to_value(value: Option<&JsonValue>, data_type: &str) -> CellValue {
-    let Some(val) = value else {
-        return CellValue::Null;
-    };
+/// One JSON object from an import file. Numbers keep their exact source
+/// text so decimals and integers beyond `f64` precision survive the import.
+type JsonRecord = BTreeMap<String, JsonField>;
+
+#[derive(Debug, Clone, PartialEq)]
+enum JsonField {
+    Number(String),
+    Value(JsonValue),
+}
+
+fn parse_json_record(raw: &str) -> Result<JsonRecord, String> {
+    let fields: BTreeMap<String, Box<RawValue>> =
+        serde_json::from_str(raw).map_err(|err| format!("invalid JSON object: {err}"))?;
+    fields
+        .into_iter()
+        .map(|(key, value)| {
+            let text = value.get();
+            let field = if text.starts_with(|c: char| c == '-' || c.is_ascii_digit()) {
+                JsonField::Number(text.to_owned())
+            } else {
+                JsonField::Value(
+                    serde_json::from_str(text)
+                        .map_err(|err| format!("invalid JSON value: {err}"))?,
+                )
+            };
+            Ok((key, field))
+        })
+        .collect()
+}
+
+fn json_cell_to_value(value: Option<&JsonField>, data_type: &str) -> CellValue {
     let lower = data_type.trim().to_ascii_lowercase();
+    let val = match value {
+        None => return CellValue::Null,
+        Some(JsonField::Number(text)) => {
+            return if is_decimal_type(&lower) {
+                CellValue::Decimal(text.clone())
+            } else if let Ok(i) = text.parse::<i64>() {
+                CellValue::Int(i)
+            } else if is_float_type(&lower)
+                && let Ok(f) = text.parse::<f64>()
+                && f.is_finite()
+            {
+                CellValue::Float(f)
+            } else {
+                // Exact text; the database parses it for the target type.
+                CellValue::Decimal(text.clone())
+            };
+        }
+        Some(JsonField::Value(val)) => val,
+    };
     match val {
         JsonValue::Null => CellValue::Null,
         JsonValue::Bool(b) => CellValue::Bool(*b),
-        JsonValue::Number(n) => {
-            if is_decimal_type(&lower) {
-                CellValue::Decimal(n.to_string())
-            } else if let Some(i) = n.as_i64() {
-                CellValue::Int(i)
-            } else if let Some(f) = n.as_f64() {
-                if f.is_finite() {
-                    CellValue::Float(f)
-                } else {
-                    CellValue::Text(n.to_string())
-                }
-            } else {
-                CellValue::Decimal(n.to_string())
-            }
-        }
+        JsonValue::Number(n) => CellValue::Decimal(n.to_string()),
         JsonValue::String(s) => {
             if is_json_type(&lower) {
                 CellValue::Json(s.clone())
@@ -417,7 +450,8 @@ fn is_textual_type(lower: &str) -> bool {
 }
 
 fn is_bool_type(lower: &str) -> bool {
-    lower == "bool" || lower == "boolean"
+    // MySQL and MariaDB report `BOOLEAN` columns as `tinyint(1)`.
+    lower == "bool" || lower == "boolean" || lower.starts_with("tinyint(1)")
 }
 
 fn is_integer_type(lower: &str) -> bool {
@@ -558,7 +592,7 @@ fn preview_csv(
 
 fn preview_json(path: &Path, max_rows: usize) -> Result<PreviewImportResult, RpcError> {
     let mut stream = RecordStream::open(path, ImportFormat::Json, None, true)?;
-    let mut objects: Vec<Map<String, JsonValue>> = Vec::with_capacity(max_rows);
+    let mut objects: Vec<JsonRecord> = Vec::with_capacity(max_rows);
     let mut headers: Vec<String> = Vec::new();
     let mut seen_headers: HashSet<String> = HashSet::new();
 
@@ -592,7 +626,11 @@ fn preview_json(path: &Path, max_rows: usize) -> Result<PreviewImportResult, Rpc
     Ok(PreviewImportResult { headers, rows })
 }
 
-fn json_value_preview(value: &JsonValue) -> Option<String> {
+fn json_value_preview(field: &JsonField) -> Option<String> {
+    let value = match field {
+        JsonField::Number(text) => return Some(text.clone()),
+        JsonField::Value(value) => value,
+    };
     match value {
         JsonValue::Null => None,
         JsonValue::String(s) => Some(s.clone()),
@@ -750,7 +788,7 @@ impl<R: BufRead> JsonObjectStream<R> {
         }
     }
 
-    fn next_object(&mut self) -> Result<Option<Map<String, JsonValue>>, String> {
+    fn next_object(&mut self) -> Result<Option<JsonRecord>, String> {
         if self.done {
             return Ok(None);
         }
@@ -772,12 +810,12 @@ impl<R: BufRead> JsonObjectStream<R> {
                 if trimmed.is_empty() {
                     continue;
                 }
-                let val: JsonValue = serde_json::from_str(trimmed)
-                    .map_err(|err| format!("invalid NDJSON object: {err}"))?;
-                let JsonValue::Object(map) = val else {
+                if !trimmed.starts_with('{') {
                     return Err("each NDJSON line must be a JSON object".into());
-                };
-                return Ok(Some(map));
+                }
+                return parse_json_record(trimmed)
+                    .map(Some)
+                    .map_err(|err| format!("invalid NDJSON object: {err}"));
             },
             JsonMode::Array => {
                 let Some(next) = skip_whitespace(&mut self.reader)? else {
@@ -803,12 +841,9 @@ impl<R: BufRead> JsonObjectStream<R> {
                 }
 
                 let raw = read_balanced_json_object(&mut self.reader)?;
-                let val: JsonValue = serde_json::from_slice(&raw)
-                    .map_err(|err| format!("invalid JSON object: {err}"))?;
-                let JsonValue::Object(map) = val else {
-                    return Err("JSON array elements must be objects".into());
-                };
-                Ok(Some(map))
+                let raw = String::from_utf8(raw)
+                    .map_err(|_| "JSON object is not valid UTF-8".to_owned())?;
+                parse_json_record(&raw).map(Some)
             }
         }
     }
@@ -1039,5 +1074,44 @@ mod tests {
         assert_eq!(nd.headers, vec!["id", "label"]);
         assert_eq!(nd.rows.len(), 2);
         assert_eq!(nd.rows[0], vec![Some("10".into()), Some("x".into())]);
+    }
+
+    #[test]
+    fn csv_booleans_follow_mysql_tinyint_one_columns() {
+        assert_eq!(
+            csv_cell_to_value(Some("true"), "tinyint(1)", true),
+            CellValue::Bool(true)
+        );
+        assert_eq!(
+            csv_cell_to_value(Some("0"), "tinyint(1) unsigned", true),
+            CellValue::Bool(false)
+        );
+        assert_eq!(
+            csv_cell_to_value(Some("7"), "tinyint(4)", true),
+            CellValue::Int(7)
+        );
+    }
+
+    #[test]
+    fn json_numbers_keep_their_exact_text() {
+        let record =
+            parse_json_record(r#"{"amount": 12345678901234.000001, "id": 9007199254740995}"#)
+                .expect("record");
+        assert_eq!(
+            json_cell_to_value(record.get("amount"), "numeric(30,6)"),
+            CellValue::Decimal("12345678901234.000001".into())
+        );
+        assert_eq!(
+            json_cell_to_value(record.get("amount"), "text"),
+            CellValue::Decimal("12345678901234.000001".into())
+        );
+        assert_eq!(
+            json_cell_to_value(record.get("id"), "bigint"),
+            CellValue::Int(9_007_199_254_740_995)
+        );
+        assert_eq!(
+            json_value_preview(record.get("amount").expect("amount")).as_deref(),
+            Some("12345678901234.000001")
+        );
     }
 }

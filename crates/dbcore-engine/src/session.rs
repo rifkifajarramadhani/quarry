@@ -942,8 +942,23 @@ async fn run_dml_batch(
         .await?;
 
     let mut counts = Vec::with_capacity(statements.len());
-    for stmt in statements {
-        match conn.execute_parameterized(stmt).await {
+    for (index, stmt) in statements.iter().enumerate() {
+        let outcome =
+            conn.execute_parameterized(stmt)
+                .await
+                .and_then(|matched| match stmt.expected_rows {
+                    Some(expected) if matched != expected => Err(DbError::new(
+                        ErrorCode::SqlError,
+                        format!(
+                            "edit {} matched {matched} rows instead of {expected}; the row changed \
+                         or was deleted since it was loaded. No edits were applied. Refresh \
+                         and try again",
+                            index + 1
+                        ),
+                    )),
+                    _ => Ok(matched),
+                });
+        match outcome {
             Ok(affected) => counts.push(affected),
             Err(error) => {
                 if manual {

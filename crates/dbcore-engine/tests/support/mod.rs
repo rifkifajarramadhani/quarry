@@ -9,18 +9,22 @@
 //! | `dml`            | no rows, three rows affected                       |
 //! | `fail`           | a `SQL_ERROR`                                      |
 //! | `panic`          | panics inside `execute`                            |
+//! | `BEGIN` etc.     | transaction control, recorded in `FakeDriver::log` |
+//!
+//! Parameterized statements of the form `matched N` report `N` matched rows
+//! and are recorded in the log too.
 
 #![allow(dead_code)] // Each test binary uses a different subset.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use dbcore_domain::{
     CancelHandle, Capabilities, CellValue, ColumnMeta, ConnectConfig, Credentials, DatabaseDriver,
-    DbConnection, DbError, DriverKind, ExecSummary, IntrospectQuery, RowSink, SchemaNode,
-    SqliteConfig, Statement,
+    DbConnection, DbError, DriverKind, ExecSummary, IntrospectQuery, ParameterizedStatement,
+    RowSink, SchemaNode, SqliteConfig, Statement,
 };
 use dbcore_engine::{
     DriverRegistry, EngineConfig, QueryEvent, QueryEventKind, QueryEventSink, QueryId, ResultStore,
@@ -32,6 +36,8 @@ use tokio::sync::mpsc;
 pub struct FakeDriver {
     /// Cancellations requested through any connection's handle.
     pub cancels: Arc<AtomicUsize>,
+    /// Transaction control and parameterized statements, in order.
+    pub log: Arc<Mutex<Vec<String>>>,
 }
 
 #[async_trait]
@@ -55,6 +61,7 @@ impl DatabaseDriver for FakeDriver {
         Ok(Box::new(FakeConnection {
             interrupted: Arc::new(FakeCancel(AtomicBool::new(false), self.cancels.clone())),
             cancels: self.cancels.clone(),
+            log: self.log.clone(),
         }))
     }
 }
@@ -63,6 +70,7 @@ impl DatabaseDriver for FakeDriver {
 struct FakeConnection {
     interrupted: Arc<FakeCancel>,
     cancels: Arc<AtomicUsize>,
+    log: Arc<Mutex<Vec<String>>>,
 }
 
 /// Behaves like `sqlite3_interrupt`: the flag only affects a statement that
@@ -121,6 +129,17 @@ impl DbConnection for FakeConnection {
             }
             ["fail"] => return Err(DbError::sql("near \"fail\": syntax error", None)),
             ["panic"] => panic!("fake driver panic"),
+            [
+                "BEGIN" | "COMMIT" | "ROLLBACK" | "SAVEPOINT" | "RELEASE",
+                ..,
+            ] => {
+                self.log.lock().expect("log").push(statement.sql.clone());
+                return Ok(ExecSummary {
+                    rows_returned: 0,
+                    rows_affected: None,
+                    returns_rows: false,
+                });
+            }
             _ => return Err(DbError::sql("unknown fake statement", None)),
         };
 
@@ -159,6 +178,22 @@ impl DbConnection for FakeConnection {
             detail: None,
             has_children: true,
         }])
+    }
+
+    async fn execute_parameterized(
+        &mut self,
+        statement: &ParameterizedStatement,
+    ) -> Result<u64, DbError> {
+        self.log.lock().expect("log").push(statement.sql.clone());
+        match statement
+            .sql
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["matched", n] => Ok(n.parse().expect("matched count")),
+            _ => Err(DbError::sql("unknown fake statement", None)),
+        }
     }
 
     async fn ping(&mut self) -> Result<(), DbError> {

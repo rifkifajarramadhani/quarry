@@ -135,6 +135,10 @@ impl Notice {
 pub struct ParameterizedStatement {
     pub sql: String,
     pub params: Vec<crate::CellValue>,
+    /// The exact number of rows the statement must match. A primary-key
+    /// keyed `UPDATE` or `DELETE` expects one; any other count means the row
+    /// changed or vanished since it was read, and the batch rolls back.
+    pub expected_rows: Option<u64>,
 }
 
 /// Detailed metadata for one column of a table or view.

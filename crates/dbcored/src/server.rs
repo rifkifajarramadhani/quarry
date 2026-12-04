@@ -957,6 +957,7 @@ impl Server {
             .map(|s| dbcore_domain::ParameterizedStatement {
                 sql: s.parameterized_sql,
                 params: s.params.into_iter().map(sql_value_to_cell).collect(),
+                expected_rows: Some(s.expected_rows),
             })
             .collect();
         self.core()?

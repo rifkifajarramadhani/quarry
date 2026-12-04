@@ -95,19 +95,23 @@ fn node(kind: Kind, name: String, detail: Option<String>, has_children: bool) ->
     }
 }
 
-pub(super) async fn describe_table(conn: &mut Conn, path: &[String]) -> Result<TableDescription> {
+/// Describes `[database, table]` or `[table]` in the current database.
+/// Returns `None` when the path does not name an existing table or view, so
+/// callers never plan edits or imports against an empty description.
+pub(super) async fn describe_table(
+    conn: &mut Conn,
+    path: &[String],
+) -> Result<Option<TableDescription>> {
     let (database, table) = match path {
         [database, table] => (database.clone(), table.clone()),
         [table] => {
             let current: Option<String> = conn.query_first("SELECT DATABASE()").await?;
-            (current.unwrap_or_default(), table.clone())
+            let Some(current) = current else {
+                return Ok(None);
+            };
+            (current, table.clone())
         }
-        _ => {
-            return Ok(TableDescription {
-                name: path.last().cloned().unwrap_or_default(),
-                ..TableDescription::default()
-            });
-        }
+        _ => return Ok(None),
     };
 
     let meta: Option<(String, Option<String>)> = conn
@@ -117,7 +121,9 @@ pub(super) async fn describe_table(conn: &mut Conn, path: &[String]) -> Result<T
             (&database, &table),
         )
         .await?;
-    let (table_type, comment) = meta.unwrap_or_else(|| ("BASE TABLE".into(), None));
+    let Some((table_type, comment)) = meta else {
+        return Ok(None);
+    };
     let is_view = table_type == "VIEW" || table_type == "SYSTEM VIEW";
 
     let columns: Vec<TableColumnInfo> = conn
@@ -245,7 +251,7 @@ pub(super) async fn describe_table(conn: &mut Conn, path: &[String]) -> Result<T
         .and_then(|row| row.get::<String, usize>(1))
         .unwrap_or_default();
 
-    Ok(TableDescription {
+    Ok(Some(TableDescription {
         schema: (!database.is_empty()).then_some(database),
         name: table,
         is_view,
@@ -256,5 +262,5 @@ pub(super) async fn describe_table(conn: &mut Conn, path: &[String]) -> Result<T
         constraints,
         comment: comment.filter(|c| !c.is_empty()),
         ddl,
-    })
+    }))
 }

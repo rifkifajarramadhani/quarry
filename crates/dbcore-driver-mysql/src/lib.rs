@@ -402,7 +402,18 @@ impl DbConnection for MysqlConnection {
         let conn = self.conn.as_mut().ok_or_else(lost_connection)?;
         let password = self.credentials.password();
         match tokio::time::timeout(DEADLINE, metadata::describe_table(conn, path)).await {
-            Ok(result) => result.map_err(|error| map_error(error, true, password)),
+            Ok(Ok(Some(description))) => Ok(description),
+            Ok(Ok(None)) => Err(DbError::new(
+                ErrorCode::SqlError,
+                format!(
+                    "table {} does not exist",
+                    path.iter()
+                        .map(|part| format!("`{}`", part.replace('`', "``")))
+                        .collect::<Vec<_>>()
+                        .join(".")
+                ),
+            )),
+            Ok(Err(error)) => Err(map_error(error, true, password)),
             Err(_) => {
                 self.conn.take();
                 Err(DbError::new(
@@ -423,7 +434,10 @@ impl DbConnection for MysqlConnection {
         conn.exec_drop(&statement.sql, Params::Positional(params))
             .await
             .map_err(|error| map_error(error, true, password))?;
-        Ok(conn.affected_rows())
+        // Without CLIENT_FOUND_ROWS the server counts changed rows, so an
+        // UPDATE that rewrites a value with itself reports zero. The OK
+        // packet's info string carries the matched count for UPDATE.
+        Ok(matched_rows(&conn.info()).unwrap_or_else(|| conn.affected_rows()))
     }
 
     async fn ping(&mut self) -> Result<(), DbError> {
@@ -447,6 +461,12 @@ impl MysqlConnection {
             killed: AtomicBool::new(false),
         })
     }
+}
+
+/// Reads `Rows matched: N` from an UPDATE's OK-packet info string.
+fn matched_rows(info: &str) -> Option<u64> {
+    let rest = info.strip_prefix("Rows matched:")?;
+    rest.split_whitespace().next()?.parse().ok()
 }
 
 fn cell_to_mysql(value: &CellValue) -> MysqlValue {
@@ -591,5 +611,24 @@ fn map_error(error: Error, connected: bool, password: Option<&str>) -> DbError {
         ),
         _ if connected => lost_connection(),
         _ => DbError::new(ErrorCode::Network, "Could not open MySQL connection"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matched_rows;
+
+    #[test]
+    fn reads_matched_rows_from_update_info() {
+        assert_eq!(
+            matched_rows("Rows matched: 1  Changed: 0  Warnings: 0"),
+            Some(1)
+        );
+        assert_eq!(
+            matched_rows("Rows matched: 0  Changed: 0  Warnings: 0"),
+            Some(0)
+        );
+        assert_eq!(matched_rows(""), None);
+        assert_eq!(matched_rows("Records: 2  Duplicates: 0  Warnings: 0"), None);
     }
 }
