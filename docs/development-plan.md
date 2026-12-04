@@ -349,7 +349,8 @@ Enable spreadsheet-like inline editing in `TableDataView` with strict primary-ke
   - [x] Preserve exact types (bigints > 2^53, decimals, `NULL` vs `""`, JSON, booleans, temporal strings) via parameterized execution in Rust
   - [x] `db/planTableEdits` returns human-readable dialect-correct SQL preview statements plus destructive-change flags; `db/applyTableEdits` executes all staged edits inside a single transaction and rolls back completely if any statement fails
 - [x] Wire inline editing UX in `TableDataView`: double-click / Enter to edit cell, set `NULL`, Add Row, Duplicate Row, Delete Row, visual dirty-cell and staged-row highlights, Undo/Discard staged edits, and an explicit **Review SQL & Apply** modal honoring `readOnly` profiles and `dbclient.confirmDestructive`
-- [x] Add driver integration tests across PostgreSQL, MySQL/MariaDB, and SQLite proving PK-keyed `UPDATE`/`INSERT`/`DELETE`, exact decimal/bigint round-tripping, full rollback on constraint violation, and database-enforced rejection on read-only profiles (SQLite verified via `dbcored` stdio suite; PostgreSQL and MySQL/MariaDB drivers implement full typed `describe_table` and `execute_parameterized`)
+- [x] Add driver integration tests across PostgreSQL, MySQL/MariaDB, and SQLite proving PK-keyed `UPDATE`/`INSERT`/`DELETE`, exact decimal/bigint round-tripping, full rollback on constraint violation, and database-enforced rejection on read-only profiles. The `dbcored` stdio suites cover SQLite in every CI run and PostgreSQL 13–17, MySQL 8.4, and MariaDB 11.4 in Driver conformance CI (`*_table_workspace_round_trips`)
+- [x] Fail and roll back a staged edit batch when a PK-keyed `UPDATE` or `DELETE` matches no row (deleted or re-keyed since it was loaded) instead of reporting success. MySQL counts matched rather than changed rows, so rewriting an unchanged value still applies
 
 ### Milestone 3.4: Visual table designer, DDL viewer, and GUI object operations
 
@@ -360,7 +361,7 @@ Replace hand-written boilerplate DDL and modal object prompts with a visual Tabl
 - [x] Add **View DDL** action on tables and views opening a read-only formatted SQL document bound to the profile
 - [x] Build `TableDesigner` (`WebviewPanel`) with visual tabs for **Columns**, **Indexes**, **Foreign Keys**, and **SQL Preview** supporting both **Create Table** and **Alter Table** flows; apply changes only after previewing generated DDL and passing `readOnly` / `confirmDestructive` gates
 - [x] Replace remaining native input dialogs for explorer object operations with lightweight GUI forms/modals (Create Database, Create Schema, Rename Table, Truncate Table, Drop Table/View) plus one-click context actions (**Copy Qualified Name**, **Copy as SELECT / INSERT / UPDATE**)
-- [x] Add Rust unit tests for dialect DDL generation (Postgres, MySQL, SQLite identifier quoting and edge cases) and driver integration tests for visual Create/Alter/Drop Table round trips
+- [x] Add Rust unit tests for dialect DDL generation (Postgres, MySQL, SQLite identifier quoting and edge cases) and driver integration tests for visual Create/Alter/Drop Table round trips, including foreign keys and `describeTable` on all three engines
 
 ### Milestone 3.5: GUI export, import, backup/restore, and query history workspace
 
@@ -437,13 +438,19 @@ cross-engine migration as separate product decisions.
   between the tool and disk, bound stderr output to 64 KiB with redaction, stop
   and reap the child process on cancellation, and surface partial restore state
   when failure occurs.
-- [ ] Run a disposable PostgreSQL container round trip covering schema, rows,
-  constraints, sequence state, binary data, and `verify-full` over an SSH tunnel
-  in CI, and verify remote-workspace (Remote-SSH / WSL / Dev Container) file
-  selection and tool discovery.
-- [ ] Evaluate MySQL and MariaDB separately when demand warrants it. Establish
-  supported tool and server versions, consistency guarantees, and restore tests
-  for each before making a support commitment.
+- [x] Run a disposable PostgreSQL round trip in CI covering schema, rows,
+  constraints, sequence state, binary data, destination collisions,
+  all-or-nothing restore failure, and read-only refusal on PostgreSQL 13–17
+  (`postgres_backup_restore_round_trip`), plus `verify-full` through an
+  OpenSSH bastion to a certificate that names only the database's private host
+  (`postgres_backup_restore_verify_full_over_ssh`).
+- [ ] Verify remote-workspace (Remote-SSH / WSL / Dev Container) backup file
+  selection and `pg_dump`/`pg_restore` discovery on the remote host, and record
+  the run under `docs/tests/`.
+
+MySQL and MariaDB backup and restore moved to the
+[Phase 4 backlog](#phase-4-deferred-backlog-v3). Build them only when demand
+warrants it.
 
 ### Phase 3 exit gate
 
@@ -480,6 +487,7 @@ Do not start any item below until Phase 3's exit gate is met and user demand jus
 | MessagePack row pages | Profiling proves JSON paging is a bottleneck | Negotiate via `initialize` capabilities; keep JSON fallback |
 | Standalone CLI or Tauri desktop app | Multi-surface reuse | Enabled by keeping `dbcore-engine` free of LSP types from Phase 0 |
 | Oracle driver (`ODPI-C`) | Only if strategic | Breaks single static binary model; requires explicit packaging strategy |
+| MySQL/MariaDB backup and restore | Users asking for engine-native dumps | Establish supported `mysqldump`/`mariadb-dump` and server versions, consistency guarantees (`--single-transaction` on InnoDB only), and restore tests per engine before committing to support |
 
 ---
 

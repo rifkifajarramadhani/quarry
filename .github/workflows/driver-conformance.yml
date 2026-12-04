@@ -47,17 +47,31 @@ jobs:
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # pg_dump refuses servers newer than itself, so install the newest
+      # client the matrix needs from the PostgreSQL Apt repository.
+      - name: Install PostgreSQL 17 client tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-client-17
+          pg_dump --version
+          pg_restore --version
       - run: |
           cargo test --locked -p dbcore-conformance --test postgres -- --test-threads=1
-          cargo test --locked -p dbcored --test stdio postgres_
+          cargo test --locked -p dbcored --test stdio postgres_ -- --test-threads=1
         env:
           QUARRY_REQUIRE_DATABASES: "1"
+          QUARRY_REQUIRE_PG_TOOLS: "1"
           QUARRY_TEST_POSTGRES_URL: postgres://quarry:disposable@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/quarry
-      - name: Exercise Testcontainers and TLS fixtures
+      - name: Exercise Testcontainers, TLS, and SSH backup fixtures
         if: matrix.version == '17'
+        env:
+          QUARRY_REQUIRE_PG_TOOLS: "1"
         run: |
           cargo test --locked -p dbcore-conformance --test testcontainers -- --ignored
           cargo test --locked -p dbcore-conformance --test openssh -- --ignored openssh_forwarding_and_trust
+          cargo test --locked -p dbcored --test stdio -- --ignored postgres_backup_restore_verify_full_over_ssh
 
   mysql:
     runs-on: ubuntu-24.04
@@ -90,7 +104,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: |
           cargo test --locked -p dbcore-conformance --test mysql -- --test-threads=1
-          cargo test --locked -p dbcored --test stdio mysql_cancel_rpc_stops_server_work
+          cargo test --locked -p dbcored --test stdio mysql_ -- --test-threads=1
         env:
           QUARRY_REQUIRE_DATABASES: "1"
           QUARRY_TEST_MYSQL_URL: mysql://quarry:disposable@127.0.0.1:${{ job.services.database.ports['3306'] }}/quarry
