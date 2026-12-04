@@ -442,8 +442,10 @@ cross-engine migration as separate product decisions.
 - [x] Run a disposable PostgreSQL round trip in CI covering schema, rows,
   constraints, sequence state, binary data, destination collisions,
   all-or-nothing restore failure, and read-only refusal on PostgreSQL 13–17
-  (`postgres_backup_restore_round_trip`), plus `verify-full` through an
-  OpenSSH bastion to a certificate that names only the database's private host
+  (`postgres_backup_restore_round_trip`). Each matrix job runs `pg_dump` and
+  `pg_restore` from the same major version as its server. The PostgreSQL 17 job
+  also tests `verify-full` through an OpenSSH bastion to a certificate that
+  names only the database's private host
   (`postgres_backup_restore_verify_full_over_ssh`).
 - [x] Verify remote-workspace (Remote-SSH / WSL / Dev Container) backup file
   selection and `pg_dump`/`pg_restore` discovery on the remote host, and record

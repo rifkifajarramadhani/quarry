@@ -47,16 +47,19 @@ jobs:
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # pg_dump refuses servers newer than itself, so install the newest
-      # client the matrix needs from the PostgreSQL Apt repository.
-      - name: Install PostgreSQL 17 client tools
+      # Newer pg_restore clients can emit SQL the target server does not support.
+      - name: Install PostgreSQL ${{ matrix.version }} client tools
+        env:
+          PG_MAJOR: ${{ matrix.version }}
         run: |
           sudo apt-get update
           sudo apt-get install -y postgresql-common
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-client-17
-          pg_dump --version
-          pg_restore --version
+          sudo apt-get install -y "postgresql-client-${PG_MAJOR}"
+          pg_bin="/usr/lib/postgresql/${PG_MAJOR}/bin"
+          echo "$pg_bin" >> "$GITHUB_PATH"
+          "$pg_bin/pg_dump" --version
+          "$pg_bin/pg_restore" --version
       - run: |
           cargo test --locked -p dbcore-conformance --test postgres -- --test-threads=1
           cargo test --locked -p dbcored --test stdio postgres_ -- --test-threads=1
