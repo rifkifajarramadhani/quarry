@@ -106,6 +106,7 @@ jobs:
       - name: Check extension and grid
         if: matrix.target == 'linux-x64'
         run: |
+          bash test/ci/publish-vsix.sh
           pnpm --include-workspace-root -r check
           pnpm --include-workspace-root -r typecheck
           pnpm --include-workspace-root -r test

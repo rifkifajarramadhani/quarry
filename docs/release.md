@@ -8,8 +8,9 @@ verifies platform-specific VSIX packages before publishing them.
 [v0.1.1](https://github.com/rifkifajarramadhani/quarry/releases/tag/v0.1.1)
 published `linux-x64`, `linux-arm64`, and `alpine-x64` on 2026-12-03 to the
 [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=quarry-dev.quarry-db)
-and GitHub. Keep the repository Actions variable `QUARRY_LINUX_RELEASE_TAG`
-set to `v0.1.1` for retries of that release. The `quarry-dev` publisher uses
+and GitHub. For a Linux-only release, set the repository Actions variable
+`QUARRY_LINUX_RELEASE_TAG` before pushing the tag. Keep the same value until
+publication finishes, including any retries. The `quarry-dev` publisher uses
 [Marketplace Trusted Publishing](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#publish-with-github-actions-and-trusted-publishing)
 for `release.yml` in the GitHub `release` environment. The VSIX includes Quarry's
 [Apache-2.0 license](../LICENSE).
@@ -73,16 +74,21 @@ outcomes before closing the clean install gate.
 ## Recover a partial publication
 
 The publish job stages the selected VSIX files and `SHA256SUMS` in a draft
-GitHub Release. The configured registries receive those exact files. An existing
-registry version fails the first publication attempt. A retry verifies the
-staged checksums. If an upload fails, it downloads that exact platform and
-version from the registry and proceeds only if the VSIX matches the staged
-file byte for byte. A mismatch or failed download leaves the GitHub Release
-in draft. If the draft has an incomplete asset set, complete the staged set
-from the same successful build before retrying.
+GitHub Release. The configured registries receive those exact files. Each
+Marketplace package gets up to three publish attempts when its OIDC token
+exchange returns HTTP 429 or 5xx. An existing registry version fails the first
+publication attempt.
 
-After publication, confirm the full version and all seven platform packages in
-the Marketplace, Open VSX, and GitHub. Start the 30-day observation window when
+After a publish job fails, rerun only the failed jobs with
+`gh run rerun RUN_ID --failed`. GitHub uses the commit from the original run.
+A retry verifies the staged checksums. If an upload fails, the job downloads
+that exact platform and version from the registry and proceeds only if the
+VSIX matches the staged file byte for byte. A mismatch or failed download
+leaves the GitHub Release in draft. If the draft has an incomplete asset set,
+complete the staged set from the same successful build before retrying.
+
+After publication, confirm the version and all selected platform packages in
+the configured registries and GitHub. Start the 30-day observation window when
 the full version is available in both registries. Record the publication date,
 release run, clean-machine results, and any data-loss or credential-leak
 reports with the [Phase 2 exit gate](development-plan.md#phase-2-exit-gate).

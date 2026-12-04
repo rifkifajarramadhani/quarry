@@ -25,8 +25,29 @@ esac
 
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
+
+publish_package() {
+  local package=$1 attempt delay output
+  # The pinned vsce CLI identifies token exchange errors separately from upload errors.
+  local exchange_error='Marketplace OIDC token exchange failed with (429|5[0-9]{2})([[:space:]:.]|$)'
+  for attempt in 1 2 3; do
+    if output=$(pnpm --dir "$extension_dir" exec "${publish[@]}" --packagePath "$package" 2>&1); then
+      printf '%s\n' "$output"
+      return 0
+    fi
+    if [[ "$registry" != marketplace || "$attempt" -eq 3 || ! "$output" =~ $exchange_error ]]; then
+      printf '%s\n' "$output" >&2
+      return 1
+    fi
+    delay=$((attempt * 5))
+    printf 'Marketplace OIDC exchange for %s returned HTTP %s. Retrying in %s seconds.\n' \
+      "${package##*/}" "${BASH_REMATCH[1]}" "$delay" >&2
+    sleep "$delay" || return 1
+  done
+}
+
 for package in "$@"; do
-  if pnpm --dir "$extension_dir" exec "${publish[@]}" --packagePath "$package"; then
+  if publish_package "$package"; then
     continue
   fi
   if [[ "$retry" != true ]]; then
