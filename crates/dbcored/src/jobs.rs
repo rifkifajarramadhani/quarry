@@ -33,6 +33,7 @@ struct JobEntry {
 #[derive(Debug, Default)]
 pub struct JobManager {
     active: Mutex<HashMap<String, JobEntry>>,
+    drained: Notify,
 }
 
 impl JobManager {
@@ -106,11 +107,34 @@ impl JobManager {
         }
     }
 
+    /// Cancels every active job and waits up to `timeout` for them to release
+    /// their slots (killing child processes and dropping staging/pgpass guards).
+    pub async fn cancel_and_wait(&self, timeout: Duration) {
+        self.cancel_all();
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let notified = self.drained.notified();
+            {
+                let active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+                if active.is_empty() {
+                    return;
+                }
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return;
+            }
+        }
+    }
+
     fn release(&self, job_id: &str) {
-        self.active
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(job_id);
+        let is_empty = {
+            let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+            active.remove(job_id);
+            active.is_empty()
+        };
+        if is_empty {
+            self.drained.notify_waiters();
+        }
     }
 }
 
@@ -237,5 +261,29 @@ mod tests {
         assert!(throttle.should_emit(true));
         std::thread::sleep(Duration::from_millis(60));
         assert!(throttle.should_emit(false));
+    }
+
+    #[tokio::test]
+    async fn cancel_and_wait_waits_for_active_jobs_to_drop() {
+        let manager = Arc::new(JobManager::new());
+        let job = manager.start("prof-a".into()).expect("starts");
+        let cancel_notify = job.cancel_notify();
+        let cleaned = Arc::new(AtomicBool::new(false));
+        let cleaned_clone = Arc::clone(&cleaned);
+
+        tokio::spawn(async move {
+            if !job.is_cancelled() {
+                cancel_notify.notified().await;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            cleaned_clone.store(true, Ordering::SeqCst);
+            drop(job);
+        });
+
+        manager.cancel_and_wait(Duration::from_secs(1)).await;
+        assert!(
+            cleaned.load(Ordering::SeqCst),
+            "shutdown wait must observe job teardown before returning"
+        );
     }
 }

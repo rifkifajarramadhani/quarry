@@ -165,7 +165,7 @@ where
         )));
     }
 
-    let compression_arg = detect_pg_dump_compression().await?;
+    let (pg_dump_bin, compression_arg) = detect_pg_dump_compression().await?;
 
     if active_job.is_cancelled() {
         return Err(PgJobFailure::Cancelled);
@@ -175,7 +175,7 @@ where
         .map_err(PgJobFailure::Error)?;
     let staging = DumpStagingGuard::create(target_parent).map_err(PgJobFailure::Error)?;
 
-    let mut cmd = Command::new("pg_dump");
+    let mut cmd = Command::new(&pg_dump_bin);
     cmd.kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -249,7 +249,7 @@ where
             format!("pg_dump failed ({code_info}): {stderr_text}")
         };
         return Err(PgJobFailure::Error(QueryError {
-            code: ErrorCode::SqlError,
+            code: classify_pg_tool_error(&stderr_text),
             message: detail,
             sqlstate: None,
             position: None,
@@ -293,7 +293,10 @@ where
         )));
     }
 
-    verify_pg_binary("pg_restore").await?;
+    let target_db = resolve_restore_database(&req.config)
+        .map_err(PgJobFailure::Error)?
+        .to_owned();
+    let (pg_restore_bin, _) = verify_pg_binary("pg_restore").await?;
 
     if active_job.is_cancelled() {
         return Err(PgJobFailure::Cancelled);
@@ -302,18 +305,17 @@ where
     let pgpass = create_pgpass_if_needed(&req.pgpass_dir, &req.config, req.secret.as_ref())
         .map_err(PgJobFailure::Error)?;
 
-    let mut cmd = Command::new("pg_restore");
+    let mut cmd = Command::new(&pg_restore_bin);
     cmd.kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .arg("--single-transaction")
         .arg("--exit-on-error")
-        .arg("--no-password");
-    if let Some(db) = req.config.database.as_deref().filter(|d| !d.is_empty()) {
-        cmd.arg("-d").arg(db);
-    }
-    cmd.arg(&req.source_path);
+        .arg("--no-password")
+        .arg("-d")
+        .arg(&target_db)
+        .arg(&req.source_path);
     apply_pg_env(
         &mut cmd,
         &req.config,
@@ -383,7 +385,7 @@ where
             )
         };
         return Err(PgJobFailure::Error(QueryError {
-            code: ErrorCode::SqlError,
+            code: classify_pg_tool_error(&stderr_text),
             message: detail,
             sqlstate: None,
             position: None,
@@ -393,13 +395,39 @@ where
     Ok(())
 }
 
+/// Resolves the target database for `pg_restore -d`.
+///
+/// `pg_restore` ignores `PGDATABASE` unless `-d` is passed (otherwise it writes
+/// SQL to stdout instead of restoring). Fall back to `config.user` to match
+/// PostgreSQL's default database convention when `database` is left blank.
+pub fn resolve_restore_database(config: &NetworkConfig) -> Result<&str, QueryError> {
+    if let Some(db) = config
+        .database
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+    {
+        return Ok(db);
+    }
+    let user = config.user.trim();
+    if !user.is_empty() {
+        return Ok(user);
+    }
+    Err(QueryError {
+        code: ErrorCode::InvalidParams,
+        message: "PostgreSQL restore requires a target database name (set Database or User on the connection profile)".into(),
+        sqlstate: None,
+        position: None,
+    })
+}
+
 /// Checks that `pg_dump` is installed and selects `--compress=zstd:1` on PG 16+
-/// (when zstd support is advertised) or `-Z 1` fallback on older builds.
-async fn detect_pg_dump_compression() -> Result<String, PgJobFailure> {
-    let version_text = verify_pg_binary("pg_dump").await?;
+/// (when zstd support is advertised) or `-Z1` fallback on older builds.
+async fn detect_pg_dump_compression() -> Result<(PathBuf, String), PgJobFailure> {
+    let (binary_path, version_text) = verify_pg_binary("pg_dump").await?;
     let major = parse_pg_major_version(&version_text);
     if major >= Some(16) {
-        let help = Command::new("pg_dump")
+        let help = Command::new(&binary_path)
             .arg("--help")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -410,15 +438,16 @@ async fn detect_pg_dump_compression() -> Result<String, PgJobFailure> {
         if let Some(out) = help {
             let text = String::from_utf8_lossy(&out.stdout);
             if text.contains("zstd") {
-                return Ok("--compress=zstd:1".into());
+                return Ok((binary_path, "--compress=zstd:1".into()));
             }
         }
     }
-    Ok("-Z1".into())
+    Ok((binary_path, "-Z1".into()))
 }
 
-async fn verify_pg_binary(binary: &str) -> Result<String, PgJobFailure> {
-    let output = Command::new(binary)
+async fn verify_pg_binary(binary: &str) -> Result<(PathBuf, String), PgJobFailure> {
+    let binary_path = resolve_pg_binary(binary);
+    let output = Command::new(&binary_path)
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -427,7 +456,7 @@ async fn verify_pg_binary(binary: &str) -> Result<String, PgJobFailure> {
         .await
         .map_err(|err| {
             PgJobFailure::Error(io_err(format!(
-                "'{binary}' was not found on PATH ({err}). Install PostgreSQL client tools to use PostgreSQL backup and restore."
+                "'{binary}' was not found on PATH or standard PostgreSQL client locations ({err}). Install PostgreSQL client tools on the workspace host to use PostgreSQL backup and restore."
             )))
         })?;
     if !output.status.success() {
@@ -435,20 +464,177 @@ async fn verify_pg_binary(binary: &str) -> Result<String, PgJobFailure> {
             "'{binary} --version' failed; verify your PostgreSQL client tools installation"
         ))));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    Ok((
+        binary_path,
+        String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+    ))
 }
 
-/// Parses the major version number from `pg_dump (PostgreSQL) 16.4` or `18.6`.
+/// Resolves `pg_dump` / `pg_restore` from `PATH` first, then falls back to
+/// standard platform PostgreSQL client install directories (important in
+/// non-interactive Remote-SSH / Dev Container / WSL extension hosts).
+pub fn resolve_pg_binary(binary: &str) -> PathBuf {
+    if let Some(found) = find_on_path(binary) {
+        return found;
+    }
+    for dir in standard_pg_bin_dirs() {
+        let candidate = binary_in_dir(&dir, binary);
+        if is_executable_file(&candidate) {
+            return candidate;
+        }
+    }
+    PathBuf::from(binary)
+}
+
+fn find_on_path(binary: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = binary_in_dir(&dir, binary);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn binary_in_dir(dir: &Path, binary: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if !binary.ends_with(".exe") {
+            return dir.join(format!("{binary}.exe"));
+        }
+    }
+    dir.join(binary)
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn standard_pg_bin_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(unix)]
+    {
+        // Debian/Ubuntu PGDG installs versioned tools under /usr/lib/postgresql/<major>/bin.
+        // Sort newest major version first so pg_dump stays compatible with newer servers.
+        let mut versioned: Vec<(u32, PathBuf)> = fs::read_dir("/usr/lib/postgresql")
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                let major = name.to_str()?.parse::<u32>().ok()?;
+                Some((major, entry.path().join("bin")))
+            })
+            .collect();
+        versioned.sort_by_key(|a| std::cmp::Reverse(a.0));
+        dirs.extend(versioned.into_iter().map(|(_, path)| path));
+
+        for static_dir in [
+            "/opt/homebrew/opt/libpq/bin",
+            "/usr/local/opt/libpq/bin",
+            "/opt/homebrew/bin",
+            "/usr/local/pgsql/bin",
+            "/usr/local/bin",
+        ] {
+            dirs.push(PathBuf::from(static_dir));
+        }
+    }
+    #[cfg(windows)]
+    {
+        for root_env in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(root) = std::env::var_os(root_env) {
+                let pg_root = PathBuf::from(root).join("PostgreSQL");
+                let mut versioned: Vec<(u32, PathBuf)> = fs::read_dir(pg_root)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter_map(|entry| {
+                        let name = entry.file_name();
+                        let major = name.to_str()?.parse::<u32>().ok()?;
+                        Some((major, entry.path().join("bin")))
+                    })
+                    .collect();
+                versioned.sort_by_key(|a| std::cmp::Reverse(a.0));
+                dirs.extend(versioned.into_iter().map(|(_, path)| path));
+            }
+        }
+    }
+    dirs
+}
+
+/// Parses the PostgreSQL major version from `pg_dump (PostgreSQL) 16.4 (Ubuntu 24.04)`
+/// without confusing trailing distro OS versions for the PostgreSQL version.
 pub fn parse_pg_major_version(version_output: &str) -> Option<u32> {
-    for token in version_output.split_whitespace().rev() {
-        let major_part = token.split('.').next()?;
-        if let Ok(major) = major_part.parse::<u32>()
-            && major >= 9
-        {
+    let tokens: Vec<&str> = version_output.split_whitespace().collect();
+    if let Some(pos) = tokens.iter().position(|t| *t == "(PostgreSQL)")
+        && let Some(token) = tokens.get(pos + 1)
+        && let Some(major) = parse_leading_major(token)
+    {
+        return Some(major);
+    }
+    for token in tokens {
+        if token.starts_with('(') || token.ends_with(')') {
+            continue;
+        }
+        if let Some(major) = parse_leading_major(token) {
             return Some(major);
         }
     }
     None
+}
+
+fn parse_leading_major(token: &str) -> Option<u32> {
+    let digits: String = token.chars().take_while(char::is_ascii_digit).collect();
+    let major = digits.parse::<u32>().ok()?;
+    (major >= 9).then_some(major)
+}
+
+/// Classifies `pg_dump` / `pg_restore` stderr into stable Quarry error codes.
+pub fn classify_pg_tool_error(stderr: &str) -> ErrorCode {
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("password authentication failed")
+        || lower.contains("fe_sendauth")
+        || lower.contains("no password supplied")
+        || lower.contains("authentication failed")
+    {
+        return ErrorCode::AuthFailed;
+    }
+    if lower.contains("ssl error")
+        || lower.contains("certificate verify failed")
+        || lower.contains("server does not support ssl")
+        || lower.contains("ssl connection is required")
+        || lower.contains("could not load root certificate")
+        || lower.contains("sslmode")
+    {
+        return ErrorCode::Tls;
+    }
+    if lower.contains("could not connect to server")
+        || lower.contains("connection to server")
+        || lower.contains("connection refused")
+        || lower.contains("could not translate host name")
+        || lower.contains("network is unreachable")
+        || lower.contains("operation timed out")
+    {
+        return ErrorCode::Network;
+    }
+    ErrorCode::SqlError
 }
 
 /// Builds the libpq environment variables for a `NetworkConfig` (direct or SSH-tunneled).
@@ -548,6 +734,11 @@ impl PgPassGuard {
         user: &str,
         password: &str,
     ) -> Result<Self, QueryError> {
+        validate_pgpass_field("host", host)?;
+        validate_pgpass_field("database", database)?;
+        validate_pgpass_field("user", user)?;
+        validate_pgpass_field("password", password)?;
+
         fs::create_dir_all(dir)
             .map_err(|err| io_err(format!("cannot create pgpass directory: {err}")))?;
         #[cfg(unix)]
@@ -609,6 +800,20 @@ impl Drop for PgPassGuard {
         }
         let _ = fs::remove_file(&self.path);
     }
+}
+
+fn validate_pgpass_field(field: &str, value: &str) -> Result<(), QueryError> {
+    if value.contains(['\n', '\r', '\0']) {
+        return Err(QueryError {
+            code: ErrorCode::InvalidParams,
+            message: format!(
+                "connection {field} contains a newline or NUL character unsupported by PostgreSQL pgpass authentication"
+            ),
+            sqlstate: None,
+            position: None,
+        });
+    }
+    Ok(())
 }
 
 /// Escapes `\` and `:` per libpq `.pgpass` syntax.
@@ -706,7 +911,7 @@ impl DumpStagingGuard {
             )),
             Err(err)
                 if err.kind() == io::ErrorKind::Unsupported
-                    || matches!(err.raw_os_error(), Some(1 | 38 | 95)) =>
+                    || matches!(err.raw_os_error(), Some(1 | 13 | 38 | 95)) =>
             {
                 let mut dst_opts = OpenOptions::new();
                 dst_opts.write(true).create_new(true);
@@ -868,12 +1073,96 @@ mod tests {
             Some(16)
         );
         assert_eq!(
+            parse_pg_major_version("pg_dump (PostgreSQL) 15.8 (Ubuntu 24.04)"),
+            Some(15)
+        );
+        assert_eq!(
+            parse_pg_major_version("pg_dump (PostgreSQL) 16.4 (Rocky 9.4)"),
+            Some(16)
+        );
+        assert_eq!(
+            parse_pg_major_version("pg_dump (PostgreSQL) 17beta2"),
+            Some(17)
+        );
+        assert_eq!(
             parse_pg_major_version("pg_dump (PostgreSQL) 15.8"),
             Some(15)
         );
         assert_eq!(
             redact_secret("auth failed for s3cr3t!", Some("s3cr3t!")),
             "auth failed for [REDACTED]"
+        );
+    }
+
+    #[test]
+    fn pgpass_rejects_newlines_and_nul_without_leaking_secret() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let err = PgPassGuard::create(
+            dir.path(),
+            "db.example.com",
+            5432,
+            "app",
+            "alice",
+            "secret\n*:*:*:*:injected",
+        )
+        .err()
+        .expect("newline in password must fail");
+        assert_eq!(err.code, ErrorCode::InvalidParams);
+        assert!(!err.message.contains("injected"));
+        assert!(!err.message.contains("secret"));
+    }
+
+    #[test]
+    fn restore_database_defaults_to_user_and_rejects_when_both_empty() {
+        let mut config = NetworkConfig {
+            host: "127.0.0.1".into(),
+            port: 5432,
+            database: Some("app_db".into()),
+            user: "quarry".into(),
+            tls: TlsConfig::default(),
+            read_only: false,
+            forward_address: None,
+        };
+        assert_eq!(resolve_restore_database(&config).expect("db"), "app_db");
+
+        config.database = None;
+        assert_eq!(
+            resolve_restore_database(&config).expect("user fallback"),
+            "quarry"
+        );
+
+        config.database = Some("   ".into());
+        assert_eq!(
+            resolve_restore_database(&config).expect("trimmed fallback"),
+            "quarry"
+        );
+
+        config.user.clear();
+        let err = resolve_restore_database(&config).expect_err("must reject empty db and user");
+        assert_eq!(err.code, ErrorCode::InvalidParams);
+    }
+
+    #[test]
+    fn classifies_pg_tool_stderr_into_stable_error_codes() {
+        assert_eq!(
+            classify_pg_tool_error(
+                "pg_dump: error: FATAL: password authentication failed for user \"a\""
+            ),
+            ErrorCode::AuthFailed
+        );
+        assert_eq!(
+            classify_pg_tool_error("pg_dump: error: SSL error: certificate verify failed"),
+            ErrorCode::Tls
+        );
+        assert_eq!(
+            classify_pg_tool_error(
+                "pg_dump: error: connection to server at \"10.0.0.5\", port 5432 failed: Connection refused"
+            ),
+            ErrorCode::Network
+        );
+        assert_eq!(
+            classify_pg_tool_error("pg_restore: error: relation \"users\" already exists"),
+            ErrorCode::SqlError
         );
     }
 }

@@ -489,8 +489,8 @@ fn is_hard_link_unsupported(err: &io::Error) -> bool {
     if err.kind() == io::ErrorKind::Unsupported {
         return true;
     }
-    // Unix EPERM (1) or EOPNOTSUPP (95) or ENOSYS (38) on non-POSIX filesystems.
-    matches!(err.raw_os_error(), Some(1 | 38 | 95))
+    // Unix EPERM (1), EACCES (13 on DrvFs/FUSE/SMB), ENOSYS (38), or EOPNOTSUPP (95).
+    matches!(err.raw_os_error(), Some(1 | 13 | 38 | 95))
 }
 
 #[cfg(test)]

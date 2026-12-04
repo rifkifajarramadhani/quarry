@@ -8,7 +8,9 @@ use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+const JOB_SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 
 use dbcore_domain::{Credentials, SecretString};
 use dbcore_engine::{
@@ -168,7 +170,7 @@ where
     };
 
     if let Some(core) = server.core.get() {
-        core.jobs.cancel_all();
+        core.jobs.cancel_and_wait(JOB_SHUTDOWN_WAIT).await;
         core.engine.disconnect_all().await;
         core.results.clear();
     }
@@ -228,7 +230,7 @@ impl Server {
             methods::SHUTDOWN => {
                 self.shutdown_requested.store(true, Ordering::SeqCst);
                 if let Some(core) = self.core.get() {
-                    core.jobs.cancel_all();
+                    core.jobs.cancel_and_wait(JOB_SHUTDOWN_WAIT).await;
                     core.engine.disconnect_all().await;
                 }
                 self.out.respond(id, Ok(Value::Null));
