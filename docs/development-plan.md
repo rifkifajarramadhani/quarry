@@ -445,9 +445,16 @@ cross-engine migration as separate product decisions.
   (`postgres_backup_restore_round_trip`), plus `verify-full` through an
   OpenSSH bastion to a certificate that names only the database's private host
   (`postgres_backup_restore_verify_full_over_ssh`).
-- [ ] Verify remote-workspace (Remote-SSH / WSL / Dev Container) backup file
+- [x] Verify remote-workspace (Remote-SSH / WSL / Dev Container) backup file
   selection and `pg_dump`/`pg_restore` discovery on the remote host, and record
-  the run under `docs/tests/`.
+  the run under `docs/tests/`. On 2026-12-04/05, the packaged `linux-x64` VSIX
+  from `71931f9` passed all remote backup/restore, `Show Local` rejection,
+  `pg_dump`/`pg_restore` discovery (missing-tool fast failure, non-PATH
+  `/usr/lib/postgresql/17/bin`, and `PATH`), WSL DrvFs fallback, SQLite WAL
+  backup, multi-tab Table Data View, zero-secret, and window-close teardown
+  checks across Remote-SSH (Ubuntu 24.04), Dev Containers (Debian Bookworm), and
+  WSL 2 (Windows 11 + Ubuntu 26.04.1). See
+  [Phase 3 remote workspace verification](tests/2026-12-04T21-02-00-0800/phase-3-remote-qa.md).
 
 MySQL and MariaDB backup and restore moved to the
 [Phase 4 backlog](#phase-4-deferred-backlog-v3). Build them only when demand

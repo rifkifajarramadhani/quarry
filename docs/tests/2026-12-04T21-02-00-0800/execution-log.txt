@@ -1,0 +1,79 @@
+Quarry Phase 3 remote backup, restore, and picker QA
+Git revision: 71931f966022f9304d9399847cab5b60087e10b6
+Package: Quarry 0.2.1 (quarry-linux-x64-0.2.1.vsix, 7.87 MB; dbcored 16.59 MiB, initialize median 4.0 ms)
+Package SHA-256: 7b90b24dfac0ab323ad35198c7b01a73337fe922f10290f87989d59540839e9e
+Desktop (containers): VS Code 1.148.0 on Linux x64 (headless Xvfb container), isolated profile
+Desktop (WSL 2): VS Code 1.148.0 on Windows 11 (build 26200.8037), isolated profile
+Extensions: ms-vscode-remote.remote-ssh@0.128.0, ms-vscode-remote.remote-containers@0.486.0, ms-vscode-remote.remote-wsl@1.104.7
+PostgreSQL server: PostgreSQL 17.12 (Debian 17.12-1.pgdg13+1) with scram-sha-256 password authentication
+
+[remote-ssh]
+Host: Ubuntu 24.04 container (non-root user quarryuser, private workspace network 172.18.0.3)
+Client tools: initially absent (P3R-03), then pg_dump / pg_restore 17.12 installed under /usr/lib/postgresql/17/bin with /usr/bin symlinks removed (non-PATH discovery)
+[2026-12-04T22:35:36.036Z] PASS connected to remote host (ssh)
+[2026-12-04T22:35:36.845Z] PASS installed packaged VSIX on remote host: Extension 'quarry.vsix' was successfully installed.
+[2026-12-04T22:35:41.320Z] PASS Quarry 0.2.1 active in remote workbench
+[2026-12-04T22:36:05.198Z] PASS Connection Editor created 3 PostgreSQL profiles with live Test Connection (PostgreSQL 17.12) and zero DOM password leak
+[2026-12-04T22:36:05.319Z] PASS remote sidecar running in quarry-p3-ssh: 39320|/home/quarryuser/.vscode-server/extensions/quarry-dev.quarry-db-0.2.1/bin/dbcored --stdio
+[2026-12-04T22:36:08.186Z] CHECK ssh backup default picker path: /workspace/QA_Postgres-backup.dump
+[2026-12-04T22:36:08.598Z] PASS P3R-03 missing pg_dump failed immediately without UI hang and left no file
+[2026-12-04T22:36:08.881Z] PASS non-PATH setup verified (which pg_dump -> NOT_ON_PATH; fallback -> pg_dump (PostgreSQL) 17.12 (Ubuntu 17.12-1.pgdg24.04+1))
+[2026-12-04T22:36:12.202Z] PASS P3R-02 backup picker rejected Show Local desktop path with zero files created
+[2026-12-04T22:36:13.585Z] CHECK ssh backup default picker path: /workspace/QA_Postgres-backup.dump
+[2026-12-04T22:36:14.008Z] PASS P3R-01 PostgreSQL backup succeeded on remote host (4793 bytes, sha256=d03ec667eede)
+[2026-12-04T22:36:14.413Z] PASS P3R-01 destination collision preserved existing archive with 0 leftover staging files
+[2026-12-04T22:36:15.912Z] PASS P3R-04 read-only profile disables Restore UI controls
+[2026-12-04T22:36:18.805Z] PASS P3R-04 restore picker opened remote workspace (/workspace/) and selected /workspace/qa-pg-backup.dump
+[2026-12-04T22:36:19.355Z] PASS P3R-04 restored schema, exact decimals, bigint > 2^53, and bytea verified via psql
+[2026-12-04T22:36:20.195Z] PASS P3R-04 duplicate restore rolled back atomically, redacted password, and sequence state preserved (next id=4)
+[2026-12-04T22:36:32.941Z] PASS P3R-08 remote SQLite WAL backup verified (default=/workspace/QA_SQLite_WAL-backup.db, integrity=ok, rows=205)
+[2026-12-04T22:36:52.253Z] PASS P3R-11 opened 2 remote Table Data View tabs and closed cleanly
+[2026-12-04T22:37:09.224Z] PASS P3R-11 Export Connection Profiles via Show Local wrote desktop JSON with zero secrets
+[2026-12-04T22:37:15.034Z] PASS P3R-05 post-reload PostgreSQL backup succeeded using desktop SecretStorage without prompting
+[2026-12-04T22:37:15.292Z] PASS P3R-05 security audit: desktop state.vscdb has 3 encrypted entries & 0 plaintext; remote scan checked 1078 files (0 leaks, 0 pgpass files, 0 proc leaks)
+[2026-12-04T22:37:18.218Z] PASS P3R-09 window close stopped remote sidecar, 0 orphan pg tools, 0 PG sessions from 172.18.0.3
+
+[dev-containers]
+Host: Debian Bookworm container (non-root user vscode, private workspace network 172.18.0.4)
+Client tools: pg_dump / pg_restore 17.12 on PATH (postgresql-client-17)
+[2026-12-04T22:42:49.323Z] PASS fixture rejects passwordless PostgreSQL clients over the workspace network
+[2026-12-04T22:42:54.140Z] PASS connected to remote host (dev)
+[2026-12-04T22:42:54.999Z] PASS installed packaged VSIX on remote host: Extension 'quarry.vsix' was successfully installed.
+[2026-12-04T22:43:00.255Z] PASS Quarry 0.2.1 active in remote workbench
+[2026-12-04T22:43:17.033Z] PASS Connection Editor created 3 PostgreSQL profiles with live Test Connection (PostgreSQL 17.12) and zero DOM password leak
+[2026-12-04T22:43:17.276Z] PASS remote sidecar running in quarry-p3-dev: 4699|/home/vscode/.vscode-server/extensions/quarry-dev.quarry-db-0.2.1/bin/dbcored --stdio
+[2026-12-04T22:43:20.258Z] PASS P3R-02 backup picker rejected Show Local desktop path with zero files created
+[2026-12-04T22:43:21.457Z] CHECK dev backup default picker path: /workspace/QA_Postgres-backup.dump
+[2026-12-04T22:43:21.861Z] PASS P3R-01 PostgreSQL backup succeeded on remote host (4790 bytes, sha256=ee7fd52e98d0)
+[2026-12-04T22:43:22.262Z] PASS P3R-01 destination collision preserved existing archive with 0 leftover staging files
+[2026-12-04T22:43:23.747Z] PASS P3R-04 read-only profile disables Restore UI controls
+[2026-12-04T22:43:26.621Z] PASS P3R-04 restore picker opened remote workspace (/workspace/) and selected /workspace/qa-pg-backup.dump
+[2026-12-04T22:43:27.115Z] PASS P3R-04 restored schema, exact decimals, bigint > 2^53, and bytea verified via psql
+[2026-12-04T22:43:27.754Z] PASS P3R-04 duplicate restore rolled back atomically, redacted password, and sequence state preserved (next id=4)
+[2026-12-04T22:43:40.465Z] PASS P3R-08 remote SQLite WAL backup verified (default=/workspace/QA_SQLite_WAL-backup.db, integrity=ok, rows=205)
+[2026-12-04T22:43:59.528Z] PASS P3R-11 opened 2 remote Table Data View tabs and closed cleanly
+[2026-12-04T22:44:16.491Z] PASS P3R-11 Export Connection Profiles via Show Local wrote desktop JSON with zero secrets
+[2026-12-04T22:44:25.539Z] PASS P3R-05 post-reload PostgreSQL backup succeeded using desktop SecretStorage without prompting
+[2026-12-04T22:44:25.791Z] PASS P3R-05 security audit: desktop state.vscdb has 3 encrypted entries & 0 plaintext; remote scan checked 99 files (0 leaks, 0 pgpass files, 0 proc leaks)
+[2026-12-04T22:44:30.289Z] PASS P3R-09 window close stopped remote sidecar, 0 orphan pg tools (verified via /proc), 0 PG sessions from 172.18.0.4
+
+[wsl-2]
+Host: Windows 11 (build 26200.8037) + Ubuntu 26.04.1 LTS under WSL 2
+Client tools: initially absent (P3R-03), then pg_dump / pg_restore 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1) on WSL login PATH (~/.local/bin)
+[2026-12-05T04:59:51.701Z] PASS installed packaged VSIX in WSL: Extension 'quarry-linux-x64-0.2.1.vsix' was successfully installed.
+[2026-12-05T04:59:57.702Z] PASS connected to WSL: Ubuntu and Quarry 0.2.1 active
+[2026-12-05T05:00:16.033Z] PASS Connection Editor created 3 PG profiles; sidecar in WSL: 117857|/home/overhaul/.vscode-server/extensions/quarry-dev.quarry-db-0.2.1/bin/dbcored --stdio
+[2026-12-05T05:00:19.829Z] CHECK wsl backup default picker path: /tmp/quarry-wsl-qa/workspace/QA_Postgres-backup.dump
+[2026-12-05T05:00:20.644Z] PASS P3R-03 missing pg_dump failed immediately in WSL without UI hang
+[2026-12-05T05:00:20.670Z] PASS WSL PG tools available on PATH: pg_dump (PostgreSQL) 18.6 (Ubuntu 18.6-0ubuntu0.26.04.1)
+[2026-12-05T05:00:23.443Z] PASS P3R-02 backup picker rejected Windows Show Local path with zero files created
+[2026-12-05T05:00:25.838Z] PASS P3R-01 WSL ext4 PostgreSQL backup succeeded (5286 bytes via pg_dump 18.6)
+[2026-12-05T05:00:26.665Z] PASS P3R-01 destination collision preserved existing WSL archive
+[2026-12-05T05:00:29.703Z] PASS P3R-12 WSL DrvFs (/mnt/c) PostgreSQL backup succeeded cleanly (5286 bytes)
+[2026-12-05T05:00:32.423Z] PASS P3R-04 read-only profile disables Restore UI controls in WSL
+[2026-12-05T05:00:39.179Z] PASS P3R-04 WSL pg_restore 18.6 round trip, rollback, and sequence (next id=4) verified
+[2026-12-05T05:00:58.877Z] PASS P3R-08 WSL SQLite WAL backup verified (integrity=ok, rows=205)
+[2026-12-05T05:01:02.063Z] PASS P3R-11 Export Connection Profiles via Show Local wrote Windows JSON with zero secrets
+[2026-12-05T05:01:13.390Z] PASS P3R-05 post-reload WSL PostgreSQL backup reused Windows SecretStorage without prompting
+[2026-12-05T05:01:13.417Z] PASS P3R-05 security audit: Windows state.vscdb has 3 encrypted entries & 0 plaintext; 0 leftover WSL pgpass files
+[2026-12-05T05:01:17.067Z] PASS P3R-09 WSL window close stopped dbcored cleanly
